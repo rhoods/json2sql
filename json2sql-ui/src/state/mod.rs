@@ -37,6 +37,9 @@
 //! - struct `UiState` — état de layout réservé (largeurs de panneaux, à venir)
 //! - struct `AppState` — état racine partagé entre tous les écrans via `Signal<AppState>`
 //! - fn `AppState::load_snapshot` — recharge un `SchemaSnapshot` sauvegardé (dédoublonne les tables)
+//! - fn `AppState::take_choices` — les choix d'un ancien snapshot de l'IHM vont dans le TOML du projet (#217)
+//! - fn `AppState::check_source` — compare la source du projet à celle du snapshot : source reprise s'il n'y en a pas, avertissement sinon (#217 U4)
+//! - fn `AppState::source_changed` — autre fichier source choisi : le TOML reste, avertissement si un schéma est en mémoire (#217 U4)
 //! - fn `AppState::pass1_snapshot` — la Pass 1 du projet en snapshot, sans aucun choix : ce qu'écrit « Save project as » (#217 U4)
 //! - fn `AppState::clear_snapshot` — retire un snapshot chargé, revient au flux Pass 1 par défaut
 //! - fn `AppState::ready_to_start` — vrai si le projet est prêt à lancer un import
@@ -63,7 +66,9 @@ use crate::worker_client::WorkerKillHandle;
 
 mod project_toml;
 mod selection;
-pub use project_toml::{save_project, set_table_groups, set_table_strategy, toml_strategies};
+pub use project_toml::{
+    project_snapshot, save_project, set_table_groups, set_table_strategy, toml_strategies,
+};
 pub use selection::select_children_visible;
 
 // ---------------------------------------------------------------------------
@@ -446,6 +451,9 @@ pub struct SchemaState {
     pub overflow_warnings: Vec<OverflowWarning>,
     /// Number of the last recompute asked (`rederive`): a result for an older one is dropped (#217 U3).
     pub generation: u64,
+    /// The Pass 1 in memory may not match the source file: a snapshot made from another file, or a source chosen
+    /// since (#217 U4). Cleared by a new Pass 1.
+    pub source_warning: Option<String>,
     /// Presence and values of the wide tables in the Pass 1 sample (#91, phase 2): kept for the snapshot and the
     /// data signals of the column groups.
     pub pass1_samples: Vec<json2sql::schema::grouping::sample::StoredSample>,
@@ -473,6 +481,7 @@ impl SchemaState {
         self.stats.clone_from(&stats);
         self.pass1_schemas = schemas;
         self.pass1_stats = stats;
+        self.source_warning = None;
     }
 
     /// A new recompute is asked: its number, to give back to `set_derived_for` (#217 U3).
@@ -556,6 +565,7 @@ pub struct AppState {
 impl AppState {
     /// Populate `AppState` from a loaded `SchemaSnapshot`.
     pub fn load_snapshot(&mut self, snapshot: json2sql::schema::persistence::SchemaSnapshot) {
+        let source = snapshot.source.clone();
         // Dedup defensively: snapshots saved before the finalizer fix may contain
         // duplicate table names → add_constraints() would fail with 42P16.
         let mut seen = std::collections::HashSet::new();
@@ -565,24 +575,10 @@ impl AppState {
             .filter(|s| seen.insert(s.name.clone()))
             .collect();
         self.schema.set_pass1(schemas, snapshot.stats);
-        // The choices an older snapshot of the UI holds go to the TOML of the project, where they now live (#217).
-        for (table, choice) in &snapshot.strategy_overrides {
-            match choice_name(choice) {
-                Some(name) => set_table_strategy(&mut self.project.toml_doc, table, Some(name)),
-                None => eprintln!(
-                    "json2sql-ui: the flatten choice of '{table}' in the snapshot is not kept"
-                ),
-            }
-        }
+        self.take_choices(&snapshot.strategy_overrides, &snapshot.group_columns);
         self.schema.truncated_names = snapshot.truncated_names;
         self.schema.column_collisions = snapshot.column_collisions;
-        // The tables an older snapshot of the UI ticked for column groups go to the TOML as "auto" (#217).
-        for table in &snapshot.group_columns {
-            set_table_groups(&mut self.project.toml_doc, table, true, false);
-        }
-        if !snapshot.strategy_overrides.is_empty() || !snapshot.group_columns.is_empty() {
-            self.project.toml_dirty = true;
-        }
+        self.check_source(source.as_ref());
         self.schema.pass1_samples = snapshot.samples;
         self.schema.pass1_progress.rows_scanned = snapshot.total_rows;
         self.schema.pass1_progress.done = true;
@@ -590,6 +586,61 @@ impl AppState {
         self.schema.selected_tables = HashSet::new();
         self.schema.last_selected = String::new();
         self.schema.detected_format = snapshot.detected_format;
+    }
+
+    /// The choices an older snapshot of the UI holds (strategies, tables ticked for column groups) go to the TOML of the
+    /// project, where they now live; the project is then to save (#217).
+    fn take_choices(
+        &mut self,
+        strategies: &std::collections::HashMap<String, UserOverride>,
+        ticked: &[String],
+    ) {
+        for (table, choice) in strategies {
+            match choice_name(choice) {
+                Some(name) => set_table_strategy(&mut self.project.toml_doc, table, Some(name)),
+                None => eprintln!(
+                    "json2sql-ui: the flatten choice of '{table}' in the snapshot is not kept"
+                ),
+            }
+        }
+        for table in ticked {
+            set_table_groups(&mut self.project.toml_doc, table, true, false);
+        }
+        if !strategies.is_empty() || !ticked.is_empty() {
+            self.project.toml_dirty = true;
+        }
+    }
+
+    /// Compare the source file of the project with the one the snapshot was made from (`fingerprint`, #217 U4): a
+    /// project opened without a source takes that of its snapshot when it still exists; another file (size or date)
+    /// gives the warning to show.
+    pub fn check_source(
+        &mut self,
+        fingerprint: Option<&json2sql::schema::persistence::SourceFingerprint>,
+    ) {
+        let Some(fingerprint) = fingerprint else {
+            return;
+        };
+        if self.project.source_file.is_none() && fingerprint.path.exists() {
+            self.project.source_file = Some(fingerprint.path.clone());
+        }
+        self.schema.source_warning = self
+            .project
+            .source_file
+            .as_deref()
+            .and_then(|path| fingerprint.differs_from(path));
+    }
+
+    /// Another source file was chosen: the TOML of the project stays, and a schema in memory comes from the old file
+    /// until « Start Analysis » reads the new one (#217 U4).
+    pub fn source_changed(&mut self) {
+        if !self.schema.pass1_schemas.is_empty() {
+            self.schema.source_warning = Some(
+                "the schema comes from the previous source file: Start Analysis to read the new one (the TOML of the \
+                 project stays)"
+                    .to_string(),
+            );
+        }
     }
 
     /// The Pass 1 of the project as a snapshot, without any choice (they live in the TOML): what « Save project as »
@@ -1090,6 +1141,63 @@ mod tests {
             "the grid is refused with a warning"
         );
         assert_eq!(names(&s.schemas), ["items", "items_wide"]);
+    }
+
+    /// An older snapshot of `n` empty tables made from `source`.
+    fn snapshot_from(
+        source: Option<json2sql::schema::persistence::SourceFingerprint>,
+    ) -> json2sql::schema::persistence::SchemaSnapshot {
+        json2sql::schema::persistence::SchemaSnapshot {
+            version: 2,
+            total_rows: 1,
+            schemas: vec![TableSchema::new("t".to_string(), vec!["t".to_string()], 0)],
+            truncated_names: vec![],
+            column_collisions: vec![],
+            stats: vec![],
+            strategy_overrides: HashMap::new(),
+            overflow_warnings: vec![],
+            detected_format: None,
+            group_columns: vec![],
+            samples: vec![],
+            source,
+        }
+    }
+
+    /// #217 U4: a snapshot made from another file than the source of the project (size or date) gives a warning; a
+    /// project opened without a source takes that of its snapshot.
+    #[test]
+    fn the_source_of_a_snapshot_is_checked_against_the_project() {
+        let input = TempFile::with("rows.jsonl", "{\"id\": 1}\n");
+        let fingerprint = json2sql::schema::persistence::SourceFingerprint::of(&input.0);
+
+        let mut s = AppState::default();
+        s.load_snapshot(snapshot_from(fingerprint.clone()));
+        assert_eq!(
+            s.project.source_file.as_deref(),
+            Some(input.0.as_path()),
+            "the source of the snapshot"
+        );
+        assert_eq!(s.schema.source_warning, None, "same file");
+
+        std::fs::write(&input.0, "{\"id\": 1}\n{\"id\": 2}\n").expect("change the file");
+        let mut s = AppState::default();
+        s.project.source_file = Some(input.0.clone());
+        s.load_snapshot(snapshot_from(fingerprint));
+        assert!(
+            s.schema.source_warning.is_some(),
+            "the file changed since the snapshot"
+        );
+    }
+
+    /// #217 U4: choosing another source keeps the TOML and warns that the schema in memory comes from the old one.
+    #[test]
+    fn changing_the_source_warns_when_a_pass1_is_there() {
+        let mut s = AppState::default();
+        s.source_changed();
+        assert_eq!(s.schema.source_warning, None, "no schema yet");
+        s.load_snapshot(snapshot_from(None));
+        s.source_changed();
+        assert!(s.schema.source_warning.is_some());
     }
 
     // --- Sub-struct defaults ---

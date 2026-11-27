@@ -253,7 +253,11 @@ pub fn SetupScreen(mut state: Signal<AppState>) -> Element {
                                             picking_source.set(false);
                                             match result {
                                                 PickResult::Selected(path) => {
-                                                    state.write().project.source_file = Some(path);
+                                                    {
+                                                        let mut s = state.write();
+                                                        s.project.source_file = Some(path);
+                                                        s.source_changed();
+                                                    }
                                                     crate::config::try_save(&state.read().project);
                                                     active_step.set(if state.read().project.pg.is_complete() { 3 } else { 2 });
                                                 }
@@ -384,13 +388,20 @@ pub fn SetupScreen(mut state: Signal<AppState>) -> Element {
                                                     }).await;
                                                     match res {
                                                         Ok(Ok(doc)) => {
+                                                            // Opening a project: its pass1.json when there is one (#217 U4)
+                                                            let pass1 = crate::state::project_snapshot(&path, &doc);
                                                             {
                                                                 let mut s = state.write();
                                                                 s.project.schema_config = Some(path);
                                                                 s.project.toml_doc = doc;
+                                                                s.project.toml_dirty = false;
                                                             }
                                                             crate::config::try_save(&state.read().project);
-                                                            toml_error.set(crate::screens::rederive(state).await);
+                                                            let err = match pass1 {
+                                                                Some(pass1) => load_snapshot_into(state, pass1).await.unwrap_or_else(Some),
+                                                                None => crate::screens::rederive(state).await,
+                                                            };
+                                                            toml_error.set(err);
                                                         }
                                                         Ok(Err(e)) => toml_error.set(Some(format!("Failed: {e}"))),
                                                         Err(_) => toml_error.set(Some("Task panicked".to_string())),
@@ -420,6 +431,9 @@ pub fn SetupScreen(mut state: Signal<AppState>) -> Element {
                                             "✕"
                                         }
                                     }
+                                }
+                                if let Some(warning) = state.read().schema.source_warning.clone() {
+                                    p { style: "color:var(--warning);font-size:var(--fs-xs);margin:6px 0 0;", "⚠ Source file: {warning}" }
                                 }
                                 if let Some(ref err) = toml_error() {
                                     p { style: "color:var(--danger);font-size:var(--fs-xs);margin:6px 0 0;", "{err}" }

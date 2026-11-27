@@ -9,6 +9,7 @@
 //! - fn `toml_strategies` — les tables dont la section a une `strategy` que l'écran Strategy sait montrer
 //! - fn `set_table_groups` — coche ou décoche les groupes de colonnes d'une table dans le TOML, selon le réglage global
 //! - fn `remove_if_empty` — retire une section vidée
+//! - fn `project_snapshot` — le snapshot que nomme la clé `snapshot` d'un TOML, s'il existe : ce qu'ouvrir le projet charge (#217 U4)
 //! - fn `save_project` — enregistre le projet : le TOML avec sa clé `snapshot`, et la Pass 1 dans ce snapshot (#217 U4)
 use std::collections::HashMap;
 
@@ -74,6 +75,16 @@ fn remove_if_empty(doc: &mut toml_edit::Document, table: &str) {
     {
         doc.remove(table);
     }
+}
+
+/// The snapshot the `snapshot` key of the TOML at `toml_path` names, when that file exists: opening the project loads
+/// it as its Pass 1; otherwise the Pass 1 runs with « Start Analysis » (#217 U4).
+pub fn project_snapshot(
+    toml_path: &std::path::Path,
+    doc: &toml_edit::Document,
+) -> Option<std::path::PathBuf> {
+    let config: json2sql::schema::config::SchemaConfig = toml::from_str(&doc.to_string()).ok()?;
+    config.snapshot_path(toml_path).filter(|p| p.exists())
 }
 
 /// Save the project at `toml_path` (#217 U4): `snapshot` (the Pass 1 alone, no choice) in the file the `snapshot` key of
@@ -251,6 +262,21 @@ mod tests {
         let pass1 = config.snapshot_path(&toml).expect("the key");
         let back = json2sql::schema::persistence::load(&pass1).expect("pass1.json loads");
         assert_eq!(back.schemas.len(), 1);
+    }
+
+    /// #217 U4: opening a saved project finds its Pass 1; a missing file means a Pass 1 to run.
+    #[test]
+    fn opening_a_project_finds_its_pass1() {
+        let dir = TempDir::new("open");
+        let toml = dir.0.join("json2sql.toml");
+        let saved = save_project(&toml, &doc(""), &snapshot_of(&["items"])).expect("save");
+        assert_eq!(
+            project_snapshot(&toml, &saved),
+            Some(dir.0.join("pass1.json"))
+        );
+        std::fs::remove_file(dir.0.join("pass1.json")).expect("remove");
+        assert_eq!(project_snapshot(&toml, &saved), None);
+        assert_eq!(project_snapshot(&toml, &doc("[items]\n")), None, "no key");
     }
 
     /// A `snapshot` key already in the TOML is kept, and its file is the one written.

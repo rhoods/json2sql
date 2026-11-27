@@ -56,6 +56,8 @@ Méthodes de lifecycle :
 
 Fonctions du TOML (#217, `state/mod.rs`) :
 - `read_toml_doc(path)` — lit le TOML du projet (`ProjectState.schema_config`, gardé dans `last_project.toml`) en document, gardé dans `ProjectState.toml_doc` ; refusé s'il n'est pas du TOML ou pas une config de schéma
+- `project_snapshot(toml_path, doc)` — le snapshot que nomme la clé `snapshot` du TOML, s'il existe : charger un TOML dans Setup ouvre ce projet (sa Pass 1 sans la relire) ; sans lui, la Pass 1 se lance par « Start Analysis » (#217 U4)
+- `AppState::check_source` / `AppState::source_changed` — l'empreinte du fichier source (taille, date) : un snapshot fait sur un autre fichier, ou une source choisie après la Pass 1, donnent `SchemaState.source_warning`, affiché dans Setup et Strategy ; un projet ouvert sans source reprend celle de son snapshot. Le TOML du projet reste
 - `derive(pass1_schemas, pass1_stats, toml, registry)` — le schéma montré : une copie de la Pass 1 (ou du snapshot), puis le TOML, puis le split des tables larges ; le split a lieu même si le TOML échoue. La Pass 1 (`SchemaState.pass1_schemas`, `pass1_stats`) n'est jamais modifiée
 - `rederive(state)` (`screens/common/overrides.rs`) — lance `derive` hors du rendu après une Pass 1, un Load ou un changement de TOML, et pose le résultat (`SchemaState::set_derived`). Les avertissements vont dans `SchemaState.config_warnings` (bannière de Strategy)
 

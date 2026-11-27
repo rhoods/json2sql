@@ -157,6 +157,7 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
     let schemas = display_schemas(&originals, &pass1);
     let overflow_warnings = state.read().schema.overflow_warnings.clone();
     let config_warnings = state.read().schema.config_warnings.clone();
+    let source_warning = state.read().schema.source_warning.clone();
     // The selection is kept by name (#217 U2): its positions in the list shown; a group table no longer listed (column
     // groups unticked) drops out (#91).
     let selected_indices = state.read().schema.selected_positions(&schemas);
@@ -403,6 +404,13 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
                         onclick: move |_| { cfg_banner_dismissed.set(true); },
                         "×"
                     }
+                }
+            }
+
+            // ── Source banner (#217 U4): the schema may not match the source file ─
+            if let Some(ref warning) = source_warning {
+                div { style: "padding:6px 16px;background:#2A1A00;border-bottom:1px solid rgba(240,176,114,.2);",
+                    span { style: "color:var(--warning);font-size:var(--fs-xs);", "⚠ Source file: {warning}" }
                 }
             }
 

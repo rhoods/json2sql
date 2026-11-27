@@ -71,6 +71,9 @@ symbols:
   - set_table_groups
   - save_project
   - AppState::pass1_snapshot
+  - AppState::check_source
+  - AppState::source_changed
+  - project_snapshot
   - group_preview
   - skip_cascade_names
   - build_table_rows
@@ -155,8 +158,10 @@ main : CSS (design_css) + scripts, fenêtre
        └─ match sur AppScreen (sans cas par défaut) → un écran, qui reçoit le Signal<AppState>
 
 SetupScreen : chaque champ modifié → try_save ; TOML (Schema config) lu au choix par read_toml_doc, gardé en
-             document (ProjectState.toml_doc, chemin dans schema_config) ; snapshot → AppState::load_snapshot (couche
-             Pass 1) → rederive ; changer de TOML → rederive, sans relire le snapshot (#217 U2)
+             document (ProjectState.toml_doc, chemin dans schema_config) ; ouvrir un projet : son pass1.json
+             (project_snapshot, clé snapshot du TOML) → AppState::load_snapshot (couche Pass 1, check_source : source
+             reprise, ou avertissement d'empreinte) → rederive ; sans pass1.json → rederive, Pass 1 par Start Analysis
+             (#217 U4) ; changer de source → AppState::source_changed (le TOML reste, avertissement)
   └─ AnalysisScreen : Pass 1 dans l'IHM (Pass1Config + pass1_registry_config → run_before_split /
        run_parallel_before_split) → SchemaState::set_pass1, puis derive ; avertissements du TOML → config_warnings
        ├─ ProgressEvent → AppState::apply_progress_event
