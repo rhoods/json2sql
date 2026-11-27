@@ -21,6 +21,8 @@ symbols:
   - absorbed_names
   - AppState
   - AppState::cancel
+  - AppState::start_analysis
+  - AppState::worker_exited
   - AppState::load_snapshot
   - pass1_registry_config
   - split_wide_tables
@@ -123,7 +125,7 @@ Les écrans, un par variante d'`AppScreen` :
 | `AppScreen` | Composant | On y arrive depuis |
 |---|---|---|
 | `Setup` | `SetupScreen` (`setup.rs`) | le démarrage ; `AppState::cancel` (depuis Analysis, Import, Resume) ; le fil d'Ariane de Strategy et Preview, **sans** `AppState::cancel` |
-| `Analysis` | `AnalysisScreen` (`analysis.rs`) | Setup « Start Analysis » ; Strategy « ‹ Analysis » (relance la Pass 1) |
+| `Analysis` | `AnalysisScreen` (`analysis.rs`) | Setup « Start Analysis » (`AppState::start_analysis`, relance la Pass 1) ; Strategy « ‹ Analysis » (garde la Pass 1 finie, #140) |
 | `Strategy` | `StrategyScreen` (`strategy.rs`) | Analysis « Review schema » ; Setup quand un snapshot est chargé ; Preview |
 | `Preview` | `PreviewScreen` (`preview.rs`) | Strategy « Preview SQL schema » ; le fil d'Ariane d'Import |
 | `Import` | `ImportScreen` (`import.rs`) | Preview « Start Import » ; Resume « Reprendre » |
@@ -288,9 +290,9 @@ Vues en écrivant la fiche, pas tranchées.
    `verbose_logs` n'est pas sauvé ; `temp_dir` est sauvé et relu, mais aucun écran ne le règle et `WorkerConfig`
    ne le transmet pas.
 2. **Navigation sans règle de remise à zéro.** Le fil d'Ariane « Setup » fait `AppState::cancel` depuis Analysis et
-   Import, mais pas depuis Strategy et Preview. « ‹ Analysis » relance la Pass 1, y compris après un snapshot. Lu
-   dans le code, pas reproduit : `resume_socket` reste rempli après un import terminé, donc Import → Preview →
-   Import tenterait de se reconnecter à l'ancien worker au lieu d'en lancer un. Voir aussi #70.
+   Import, mais pas depuis Strategy et Preview. Voir aussi #70. Réglé par #217 (U1) : « ‹ Analysis » ne relance
+   plus la Pass 1 (seul « Start Analysis » la remet à zéro, `AppState::start_analysis`), et `resume_socket` est vidé
+   avec le worker à la fin de l'import (`AppState::worker_exited`).
 3. **`SchemaState::clear` recopie `Default` champ par champ.** `AppState::load_snapshot` ne relit pas
    `overflow_warnings`, pourtant écrit dans le snapshot : les avertissements de débordement disparaissent au
    rechargement.

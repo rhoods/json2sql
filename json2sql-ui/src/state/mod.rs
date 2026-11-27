@@ -34,6 +34,8 @@
 //! - fn `AppState::clear_snapshot` — retire un snapshot chargé, revient au flux Pass 1 par défaut
 //! - fn `AppState::ready_to_start` — vrai si le projet est prêt à lancer un import
 //! - fn `AppState::cancel` — annule la tâche en cours, tue le worker, réinitialise l'état transitoire
+//! - fn `AppState::start_analysis` — nouvelle analyse depuis Setup : la Pass 1 repart de zéro (#140)
+//! - fn `AppState::worker_exited` — oublie le worker terminé et son socket : le prochain import en lance un neuf (#140)
 //! - fn `AppState::apply_worker_result` — applique le résultat lu depuis le fichier JSON du worker
 //! - fn `AppState::apply_progress_event` — dispatch un `ProgressEvent` vers l'état correspondant
 
@@ -545,6 +547,20 @@ impl AppState {
         // drop_existing is reset intentionally — it is destructive and must be re-enabled explicitly.
         self.project.drop_existing = false;
         self.screen = AppScreen::Setup;
+    }
+
+    /// A new analysis from Setup: the Pass 1 runs again. Coming back to Analysis from Strategy keeps the finished one
+    /// (#140).
+    pub fn start_analysis(&mut self) {
+        self.schema.pass1_progress = Pass1Progress::default();
+        self.screen = AppScreen::Analysis;
+    }
+
+    /// The worker of the import is gone: forget it and its socket, so that the next import starts a new worker instead
+    /// of reconnecting to the old socket (#140).
+    pub fn worker_exited(&mut self) {
+        self.worker_kill = WorkerKillHandle::default();
+        self.resume_socket = None;
     }
 
     /// Apply a `WorkerResult` read from the result file after an unexpected EOF.
@@ -1142,6 +1158,27 @@ mod tests {
         // source_file and pg preserved
         assert!(s.project.source_file.is_some());
         assert_eq!(s.project.pg.host, "myhost");
+    }
+
+    /// « Start Analysis » runs the Pass 1 again; coming back to Analysis from Strategy keeps the finished one (#140).
+    #[test]
+    fn start_analysis_runs_the_pass1_again() {
+        let mut s = AppState::default();
+        s.schema.pass1_progress.done = true;
+        s.start_analysis();
+        assert!(!s.schema.pass1_progress.done);
+        assert_eq!(s.screen, AppScreen::Analysis);
+    }
+
+    /// Once the worker is gone, the next import starts a new one instead of reconnecting to its socket (#140).
+    #[test]
+    fn a_finished_worker_is_forgotten_with_its_socket() {
+        let mut s = AppState {
+            resume_socket: Some(PathBuf::from("/tmp/j2s.sock")),
+            ..Default::default()
+        };
+        s.worker_exited();
+        assert!(s.resume_socket.is_none());
     }
 
     #[test]

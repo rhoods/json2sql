@@ -859,7 +859,7 @@ pub fn SetupScreen(mut state: Signal<AppState>) -> Element {
                             button {
                                 class: "btn primary lg",
                                 disabled: !ready || snapshot_loaded,
-                                onclick: move |_| { state.write().screen = AppScreen::Analysis; },
+                                onclick: move |_| { state.write().start_analysis(); },
                                 "Start Analysis ›"
                             }
                         }

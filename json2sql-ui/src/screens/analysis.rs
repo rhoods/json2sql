@@ -49,7 +49,8 @@ pub fn AnalysisScreen(mut state: Signal<AppState>) -> Element {
             return;
         }
         once.set(true);
-        if state.read().abort_handle.is_some() {
+        // Back from Strategy (« ‹ Analysis »): the finished Pass 1 stays, only « Start Analysis » runs it again (#140).
+        if state.read().abort_handle.is_some() || state.read().schema.pass1_progress.done {
             return;
         }
         state.write().schema.pass1_progress = crate::state::Pass1Progress::default();

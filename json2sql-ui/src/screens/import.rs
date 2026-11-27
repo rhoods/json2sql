@@ -324,7 +324,7 @@ pub fn ImportScreen(mut state: Signal<AppState>) -> Element {
 
         // Keep the kill handle while the process lives, so Cancel still reaches it.
         if state.read().worker_kill.has_exited() {
-            state.write().worker_kill = WorkerKillHandle::default();
+            state.write().worker_exited();
         }
     });
 
