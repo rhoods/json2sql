@@ -70,15 +70,16 @@ pub async fn pick_folder() -> PickResult {
     option_to_pick_result(handle.map(|h| h.path().to_path_buf()))
 }
 
+/// A file to save: the TOML of the project (#217 U4). The system dialog asks before replacing a file.
 pub async fn pick_save_file(default_name: &str) -> PickResult {
     if PICKER_ACTIVE.swap(true, std::sync::atomic::Ordering::AcqRel) {
         return PickResult::Cancelled;
     }
     let _guard = PickerGuard;
     let handle = rfd::AsyncFileDialog::new()
-        .set_title("Save schema as")
+        .set_title("Save project as")
         .set_file_name(default_name)
-        .add_filter("JSON", &["json"])
+        .add_filter("Project (TOML)", &["toml"])
         .save_file()
         .await;
     option_to_pick_result(handle.map(|h| h.path().to_path_buf()))

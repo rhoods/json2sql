@@ -123,6 +123,7 @@ fn edit_toml(
         for table in tables {
             if s.schema.pass1_schemas.iter().any(|t| &t.name == table) {
                 edit(&mut s.project.toml_doc, table, s.project.group_columns);
+                s.project.toml_dirty = true;
             }
         }
     }
@@ -302,50 +303,54 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
                     if overflow_count > 0 {
                         span { class: "badge warn sq", "⚠ {overflow_count} overflow" }
                     }
-                    // Save schema
+                    // Save project as (#217 U4): the TOML of the choices and its pass1.json; the TOML loaded is only
+                    // replaced when the dialog picks it, and the system dialog asks before.
                     button {
-                        class: "btn ghost sm",
+                        class: if state.read().project.toml_dirty { "btn primary sm" } else { "btn ghost sm" },
                         disabled: picking_save(),
+                        title: "Save the TOML of the project and its pass1.json (the Pass 1) in a folder",
                         onclick: move |_| {
                             if picking_save() { return; }
-                            let s = state.read();
-                            let snapshot = json2sql::schema::persistence::SchemaSnapshot {
-                                version: json2sql::schema::persistence::format_version(&s.schema.schemas),
-                                schemas: s.schema.schemas.clone(),
-                                total_rows: s.schema.pass1_progress.rows_scanned,
-                                truncated_names: s.schema.truncated_names.clone(),
-                                column_collisions: s.schema.column_collisions.clone(),
-                                stats: s.schema.stats.clone(),
-                                // the choices live in the TOML (#217 U3); a snapshot loaded gives them back to it
-                                strategy_overrides: crate::state::toml_strategies(&s.project.toml_doc),
-                                overflow_warnings: s.schema.overflow_warnings.clone(),
-                                detected_format: s.schema.detected_format.clone(),
-                                group_columns: crate::state::toml_auto_groups(&s.project.toml_doc),
-                                samples: s.schema.pass1_samples.clone(),
-                                source: s.project.source_file.as_deref().and_then(json2sql::schema::persistence::SourceFingerprint::of),
+                            let (snapshot, doc, default_name) = {
+                                let s = state.read();
+                                let name = s.project.schema_config.as_deref()
+                                    .and_then(|p| p.file_name())
+                                    .and_then(|n| n.to_str())
+                                    .unwrap_or("json2sql.toml")
+                                    .to_string();
+                                (s.pass1_snapshot(), s.project.toml_doc.clone(), name)
                             };
-                            drop(s);
                             spawn(async move {
                                 picking_save.set(true);
                                 save_feedback.set(None);
-                                if let PickResult::Selected(path) = pick_save_file("schema.json").await {
+                                if let PickResult::Selected(path) = pick_save_file(&default_name).await {
                                     let filename = path.file_name()
                                         .and_then(|n| n.to_str())
-                                        .unwrap_or("schema.json")
+                                        .unwrap_or("json2sql.toml")
                                         .to_string();
+                                    let target = path.clone();
                                     let result = tokio::task::spawn_blocking(move || {
-                                        json2sql::schema::persistence::write_snapshot(&snapshot, &path, true)
+                                        crate::state::save_project(&target, &doc, &snapshot)
                                     }).await;
                                     match result {
-                                        Ok(Ok(())) => save_feedback.set(Some(Ok(filename))),
-                                        Ok(Err(e)) => save_feedback.set(Some(Err(e.to_string()))),
+                                        Ok(Ok(saved)) => {
+                                            {
+                                                let mut s = state.write();
+                                                s.project.toml_doc = saved;
+                                                s.project.schema_config = Some(path);
+                                                s.project.toml_dirty = false;
+                                            }
+                                            crate::config::try_save(&state.read().project);
+                                            save_feedback.set(Some(Ok(filename)));
+                                        }
+                                        Ok(Err(e)) => save_feedback.set(Some(Err(e))),
                                         Err(e)     => save_feedback.set(Some(Err(format!("Save failed: {e}")))),
                                     }
                                 }
                                 picking_save.set(false);
                             });
                         },
-                        if picking_save() { "Saving…" } else { "💾 Save" }
+                        if picking_save() { "Saving…" } else if state.read().project.toml_dirty { "💾 Save project as… (changed)" } else { "💾 Save project as…" }
                     }
                     if let Some(ref fb) = *save_feedback.read() {
                         match fb {

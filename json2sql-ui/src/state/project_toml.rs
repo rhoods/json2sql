@@ -8,8 +8,8 @@
 //!   disparaît
 //! - fn `toml_strategies` — les tables dont la section a une `strategy` que l'écran Strategy sait montrer
 //! - fn `set_table_groups` — coche ou décoche les groupes de colonnes d'une table dans le TOML, selon le réglage global
-//! - fn `toml_auto_groups` — les tables dont la section dit `column_groups = "auto"`
 //! - fn `remove_if_empty` — retire une section vidée
+//! - fn `save_project` — enregistre le projet : le TOML avec sa clé `snapshot`, et la Pass 1 dans ce snapshot (#217 U4)
 use std::collections::HashMap;
 
 use json2sql::schema::table_schema::UserOverride;
@@ -65,19 +65,6 @@ pub fn set_table_groups(doc: &mut toml_edit::Document, table: &str, on: bool, al
     remove_if_empty(doc, table);
 }
 
-/// The tables whose section says `column_groups = "auto"`.
-pub fn toml_auto_groups(doc: &toml_edit::Document) -> Vec<String> {
-    doc.iter()
-        .filter(|(_, item)| {
-            item.as_table_like()
-                .and_then(|t| t.get("column_groups"))
-                .and_then(toml_edit::Item::as_str)
-                == Some("auto")
-        })
-        .map(|(table, _)| table.to_string())
-        .collect()
-}
-
 /// Remove the section of `table` when it holds nothing any more.
 fn remove_if_empty(doc: &mut toml_edit::Document, table: &str) {
     if doc
@@ -87,6 +74,29 @@ fn remove_if_empty(doc: &mut toml_edit::Document, table: &str) {
     {
         doc.remove(table);
     }
+}
+
+/// Save the project at `toml_path` (#217 U4): `snapshot` (the Pass 1 alone, no choice) in the file the `snapshot` key of
+/// the TOML names, relative to its folder, `pass1.json` when the key is absent (it is then added); then the TOML, its
+/// comments kept. Returns the document as written.
+pub fn save_project(
+    toml_path: &std::path::Path,
+    doc: &toml_edit::Document,
+    snapshot: &json2sql::schema::persistence::SchemaSnapshot,
+) -> Result<toml_edit::Document, String> {
+    let mut doc = doc.clone();
+    if doc.get("snapshot").is_none() {
+        doc.insert("snapshot", toml_edit::value("pass1.json"));
+    }
+    let config: json2sql::schema::config::SchemaConfig =
+        toml::from_str(&doc.to_string()).map_err(|e| e.to_string())?;
+    let pass1 = config
+        .snapshot_path(toml_path)
+        .ok_or_else(|| "the snapshot key is not a path".to_string())?;
+    json2sql::schema::persistence::write_snapshot(snapshot, &pass1, true)
+        .map_err(|e| e.to_string())?;
+    std::fs::write(toml_path, doc.to_string()).map_err(|e| e.to_string())?;
+    Ok(doc)
 }
 
 /// The tables whose section of the TOML has a `strategy` the Strategy screen shows as a choice (Pivot, Jsonb, Skip,
@@ -161,7 +171,6 @@ mod tests {
         let mut d = doc("");
         set_table_groups(&mut d, "items", true, false);
         assert_eq!(d.to_string(), "[items]\ncolumn_groups = \"auto\"\n");
-        assert_eq!(toml_auto_groups(&d), ["items"]);
         set_table_groups(&mut d, "items", false, false);
         assert_eq!(d.to_string().trim(), "");
     }
@@ -175,6 +184,84 @@ mod tests {
         assert_eq!(d.to_string().trim(), "[items]\ncolumn_groups = {}");
         set_table_groups(&mut d, "items", true, true);
         assert_eq!(d.to_string().trim(), "");
+    }
+
+    /// An empty folder in the temp dir, unique per test, removed on drop.
+    struct TempDir(std::path::PathBuf);
+    impl TempDir {
+        fn new(name: &str) -> Self {
+            let path =
+                std::env::temp_dir().join(format!("j2s-ui-project-{}-{name}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir_all(&path).expect("create the temp dir");
+            Self(path)
+        }
+    }
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn snapshot_of(tables: &[&str]) -> json2sql::schema::persistence::SchemaSnapshot {
+        json2sql::schema::persistence::SchemaSnapshot {
+            version: 2,
+            total_rows: 3,
+            schemas: tables
+                .iter()
+                .map(|t| {
+                    json2sql::schema::table_schema::TableSchema::new(
+                        (*t).to_string(),
+                        vec![(*t).to_string()],
+                        0,
+                    )
+                })
+                .collect(),
+            truncated_names: vec![],
+            column_collisions: vec![],
+            stats: vec![],
+            strategy_overrides: HashMap::new(),
+            overflow_warnings: vec![],
+            detected_format: None,
+            group_columns: vec![],
+            samples: vec![],
+            source: None,
+        }
+    }
+
+    /// #217 U4: the project is the TOML with its choices and a `snapshot` key, next to `pass1.json`, the Pass 1.
+    #[test]
+    fn a_project_is_saved_as_its_toml_and_its_pass1() {
+        let dir = TempDir::new("save");
+        let toml = dir.0.join("json2sql.toml");
+        let d = doc("# my rules\n[items]\nstrategy = \"jsonb\"\n");
+        let saved = save_project(&toml, &d, &snapshot_of(&["items"])).expect("save");
+        let text = std::fs::read_to_string(&toml).expect("the TOML is written");
+        assert!(
+            text.contains("snapshot = \"pass1.json\"") && text.contains("# my rules"),
+            "{text}"
+        );
+        assert!(
+            text.find("snapshot") < text.find("[items]"),
+            "a root key, before the tables: {text}"
+        );
+        assert_eq!(saved.to_string(), text);
+        let config: json2sql::schema::config::SchemaConfig =
+            toml::from_str(&text).expect("a schema config");
+        let pass1 = config.snapshot_path(&toml).expect("the key");
+        let back = json2sql::schema::persistence::load(&pass1).expect("pass1.json loads");
+        assert_eq!(back.schemas.len(), 1);
+    }
+
+    /// A `snapshot` key already in the TOML is kept, and its file is the one written.
+    #[test]
+    fn the_snapshot_key_of_the_toml_is_kept() {
+        let dir = TempDir::new("keep");
+        let toml = dir.0.join("other.toml");
+        let d = doc("snapshot = \"off.pass1.json\"\n");
+        save_project(&toml, &d, &snapshot_of(&["a"])).expect("save");
+        assert!(dir.0.join("off.pass1.json").exists());
+        assert!(!dir.0.join("pass1.json").exists());
     }
 
     #[test]

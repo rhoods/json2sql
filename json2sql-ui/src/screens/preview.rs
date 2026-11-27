@@ -358,8 +358,15 @@ pub fn PreviewScreen(mut state: Signal<AppState>) -> Element {
                     "← Back to Strategies"
                 }
                 span { class: "grow" }
+                // The project must be saved before the import when its TOML changed (#217 U4)
+                if state.read().project.toml_dirty {
+                    span { style: "color:var(--warning);font-size:var(--fs-xs);margin-right:8px;",
+                        "The choices changed: save the project (Strategy › Save project as…) before the import"
+                    }
+                }
                 button {
                     class: "btn primary",
+                    disabled: state.read().project.toml_dirty,
                     onclick: move |_| { state.write().screen = AppScreen::Import; },
                     "Start Import →"
                 }

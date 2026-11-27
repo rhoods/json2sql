@@ -69,7 +69,8 @@ symbols:
   - display_schemas
   - grouped_tables
   - set_table_groups
-  - toml_auto_groups
+  - save_project
+  - AppState::pass1_snapshot
   - group_preview
   - skip_cascade_names
   - build_table_rows

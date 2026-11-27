@@ -37,6 +37,7 @@
 //! - struct `UiState` — état de layout réservé (largeurs de panneaux, à venir)
 //! - struct `AppState` — état racine partagé entre tous les écrans via `Signal<AppState>`
 //! - fn `AppState::load_snapshot` — recharge un `SchemaSnapshot` sauvegardé (dédoublonne les tables)
+//! - fn `AppState::pass1_snapshot` — la Pass 1 du projet en snapshot, sans aucun choix : ce qu'écrit « Save project as » (#217 U4)
 //! - fn `AppState::clear_snapshot` — retire un snapshot chargé, revient au flux Pass 1 par défaut
 //! - fn `AppState::ready_to_start` — vrai si le projet est prêt à lancer un import
 //! - fn `AppState::cancel` — annule la tâche en cours, tue le worker, réinitialise l'état transitoire
@@ -62,7 +63,7 @@ use crate::worker_client::WorkerKillHandle;
 
 mod project_toml;
 mod selection;
-pub use project_toml::{set_table_groups, set_table_strategy, toml_auto_groups, toml_strategies};
+pub use project_toml::{save_project, set_table_groups, set_table_strategy, toml_strategies};
 pub use selection::select_children_visible;
 
 // ---------------------------------------------------------------------------
@@ -358,6 +359,9 @@ pub struct ProjectState {
     pub schema_config: Option<PathBuf>,
     /// The document of `schema_config`, kept in memory (empty without one): what the derived schema applies (#217 U2).
     pub toml_doc: toml_edit::Document,
+    /// The TOML was changed since it was loaded or saved (Strategy, an older snapshot converted): the project must be
+    /// saved before the import (#217 U4).
+    pub toml_dirty: bool,
     /// Optional directory for Pass 2 temporary files (default: system temp dir).
     pub temp_dir: Option<PathBuf>,
     /// True while the "Test connection" check is in flight.
@@ -394,6 +398,7 @@ impl Default for ProjectState {
             anomaly_dir: None,
             schema_config: None,
             toml_doc: toml_edit::Document::new(),
+            toml_dirty: false,
             temp_dir: None,
             pg_testing: false,
             pg_ok: None,
@@ -575,6 +580,9 @@ impl AppState {
         for table in &snapshot.group_columns {
             set_table_groups(&mut self.project.toml_doc, table, true, false);
         }
+        if !snapshot.strategy_overrides.is_empty() || !snapshot.group_columns.is_empty() {
+            self.project.toml_dirty = true;
+        }
         self.schema.pass1_samples = snapshot.samples;
         self.schema.pass1_progress.rows_scanned = snapshot.total_rows;
         self.schema.pass1_progress.done = true;
@@ -582,6 +590,30 @@ impl AppState {
         self.schema.selected_tables = HashSet::new();
         self.schema.last_selected = String::new();
         self.schema.detected_format = snapshot.detected_format;
+    }
+
+    /// The Pass 1 of the project as a snapshot, without any choice (they live in the TOML): what « Save project as »
+    /// writes next to the TOML (#217 U4).
+    pub fn pass1_snapshot(&self) -> json2sql::schema::persistence::SchemaSnapshot {
+        let schema = &self.schema;
+        json2sql::schema::persistence::SchemaSnapshot {
+            version: json2sql::schema::persistence::format_version(&schema.pass1_schemas),
+            total_rows: schema.pass1_progress.rows_scanned,
+            schemas: schema.pass1_schemas.clone(),
+            truncated_names: schema.truncated_names.clone(),
+            column_collisions: schema.column_collisions.clone(),
+            stats: schema.pass1_stats.clone(),
+            strategy_overrides: std::collections::HashMap::new(),
+            overflow_warnings: Vec::new(),
+            detected_format: schema.detected_format.clone(),
+            group_columns: Vec::new(),
+            samples: schema.pass1_samples.clone(),
+            source: self
+                .project
+                .source_file
+                .as_deref()
+                .and_then(json2sql::schema::persistence::SourceFingerprint::of),
+        }
     }
 
     /// Remove a loaded snapshot and restore the default Pass 1 flow.
@@ -1136,7 +1168,10 @@ mod tests {
             samples: Vec::new(),
             source: None,
         });
-        assert_eq!(toml_auto_groups(&s.project.toml_doc), ["products"]);
+        assert_eq!(
+            s.project.toml_doc.to_string(),
+            "[products]\ncolumn_groups = \"auto\"\n"
+        );
     }
 
     #[test]
@@ -1191,6 +1226,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)] // a snapshot literal, then the checks of the load
     fn load_snapshot_populates_schema_state_and_sets_flag() {
         use json2sql::schema::persistence::SchemaSnapshot;
 
@@ -1222,6 +1258,15 @@ mod tests {
             toml_strategies(&s.project.toml_doc).get("t"),
             Some(&UserOverride::Jsonb),
             "#217: the choices of an older snapshot go to the TOML"
+        );
+        assert!(
+            s.project.toml_dirty,
+            "#217 U4: the TOML changed, the project must be saved"
+        );
+        let saved = s.pass1_snapshot();
+        assert!(
+            saved.strategy_overrides.is_empty() && saved.group_columns.is_empty(),
+            "#217 U4: the snapshot of the project holds the Pass 1 alone"
         );
     }
 

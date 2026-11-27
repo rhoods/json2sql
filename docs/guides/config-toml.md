@@ -207,7 +207,9 @@ IHM : Pass 1 (AnalysisScreen : run_before_split) ou Load (setup.rs : persistence
     schéma sans lui
   changer de TOML recalcule le schéma depuis la Pass 1 en mémoire (rederive), sans relire le snapshot
   StrategyScreen : boutons Pivot / Jsonb / Skip / Reset → `strategy` dans le TOML en mémoire (set_table_strategy,
-    toml_edit, commentaires gardés) → rederive ; Save → SchemaSnapshot (choix repris du TOML) → write_snapshot
+    toml_edit, commentaires gardés, toml_dirty) → rederive ; « Save project as » → save_project : le TOML (clé
+    snapshot ajoutée si absente) et la Pass 1 seule (AppState::pass1_snapshot) dans ce snapshot ; import refusé tant
+    que toml_dirty (#217 U4)
   build_effective_schemas : copie du schéma dérivé (choix déjà appliqués), puis groupes cochés → le worker
 ```
 
