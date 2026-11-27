@@ -35,7 +35,7 @@ json2sql-ui/assets/
 - L'état de navigation (`screen: AppScreen`)
 - La config PostgreSQL (`pg: PgConfig`)
 - Les résultats de Pass 1 (`schemas`, `pass1_progress`, métadonnées)
-- Les overrides utilisateur (`strategy_overrides: HashMap<String, WideStrategy>`)
+- Le TOML du projet (`ProjectState.toml_doc`), où l'écran Strategy écrit les choix de l'utilisateur (#217) ; plus de `strategy_overrides`
 - L'état de Pass 2 (`pass2_progress`)
 - Le handle d'annulation (`abort_handle: Option<tokio::task::AbortHandle>`)
 

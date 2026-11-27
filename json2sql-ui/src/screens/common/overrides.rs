@@ -1,8 +1,8 @@
 //! Application des overrides utilisateur aux schémas inférés.
 //!
 //! Fonctions :
-//! - fn `build_effective_schemas` — applique les overrides utilisateur à une copie des schémas (déduplique défensivement, retire aussi la table `_wide` compagnon si le parent est skip), puis découpe les tables cochées en groupes de colonnes (#91)
-//! - fn `display_schemas` — tables de l'écran Strategy : les tables d'origine (indexées), puis les tables de groupe des tables cochées.
+//! - fn `build_effective_schemas` — le schéma importé : une copie du schéma dérivé (choix du TOML déjà appliqués, #217), dédupliquée défensivement, puis les tables cochées découpées en groupes de colonnes (#91)
+//! - fn `display_schemas` — tables de l'écran Strategy : le schéma dérivé, les tables de groupe des tables cochées, puis les tables de la Pass 1 que le TOML retire (Skip, cascade, absorbées), pour pouvoir revenir dessus.
 //! - fn `splittable_tables` — tables que les noms de colonnes permettent de découper : ce que coche l'option de Setup.
 //! - enum `GroupPreview` — aperçu des groupes de colonnes d'une table : tables de groupe et leurs colonnes, ou raison de leur absence.
 //! - struct `PreviewGroup` — une table de groupe d'un aperçu : nom, colonnes et colonnes candidates à confirmer.
@@ -11,8 +11,8 @@
 //! - fn `not_splittable` — raison pour laquelle une table du schéma effectif ne peut pas être découpée, s'il y en a une.
 //! - fn `skip_cascade_names` — noms des vrais enfants retirés par cascade d'un `Skip` (#47),
 //!   pour affichage (badges, récapitulatif) sans muter les schémas.
-//! - fn `absorbed_names` — noms des tables enfants absorbées par un parent Pivot/Jsonb (#130) :
-//!   absentes du schéma effectif sans être retirées par un `Skip`.
+//! - fn `absorbed_names` — noms des tables de la Pass 1 absorbées par un parent (Pivot, Jsonb, flatten, #130) :
+//!   absentes du schéma dérivé sans être retirées par un `Skip`.
 //! - fn `rederive` — recalcule, hors du rendu, le schéma montré à partir de la Pass 1 gardée en mémoire et du TOML du
 //!   projet (#217 U2).
 use json2sql::schema::grouping::auto::{apply_name_groups, name_proposals};
@@ -32,12 +32,13 @@ use crate::state::AppState;
 /// apply, to show.
 #[allow(clippy::future_not_send)] // Dioxus signals are not Send: the handlers run on the local executor
 pub async fn rederive(mut state: Signal<AppState>) -> Option<String> {
-    let (pass1, pass1_stats, toml, registry) = {
-        let s = state.read();
+    let (generation, pass1, pass1_stats, toml, registry) = {
+        let mut s = state.write();
         if s.schema.pass1_schemas.is_empty() {
             return None;
         }
         (
+            s.schema.next_generation(),
             s.schema.pass1_schemas.clone(),
             s.schema.pass1_stats.clone(),
             s.project.toml_doc.clone(),
@@ -50,26 +51,19 @@ pub async fn rederive(mut state: Signal<AppState>) -> Option<String> {
     .await;
     derived.map_or_else(
         |_| Some("Task panicked".to_string()),
-        |derived| state.write().schema.set_derived(derived),
+        |derived| state.write().schema.set_derived_for(generation, derived),
     )
 }
 
-/// Apply user strategy overrides (`Pivot | Jsonb | Skip`) to a copy of `schemas`.
-///
-/// Delegates to `json2sql::schema::config::apply_user_overrides` so both the GUI
-/// and CLI paths produce identical output for the same overrides. `Skip` removes the
-/// table and — for `AutoSplit` tables — also removes the companion `_wide` table.
-/// The original slice is never mutated. The tables in `group_columns` are then split into the column groups their
-/// names confirm (#91), after the overrides, so that a `Pivot`, `Jsonb` or `Skip` wins: the CLI does the same with a
-/// snapshot that holds these switches.
+/// The schema imported: a copy of the derived schema, where the choices of the TOML (Pivot, Jsonb, Skip…) are already
+/// applied (#217 U3), deduplicated defensively, then the tables in `group_columns` split into the column groups their
+/// names confirm (#91). The original slice is never mutated.
 pub fn build_effective_schemas(
     schemas: &[TableSchema],
-    strategy_overrides: &HashMap<String, UserOverride>,
     group_columns: &BTreeSet<String>,
     samples: &[StoredSample],
 ) -> Vec<TableSchema> {
     let mut result = schemas.to_vec();
-    json2sql::schema::config::apply_user_overrides(&mut result, strategy_overrides);
     // Defensive dedup: stale snapshots saved before the finalizer fix may contain
     // duplicate table names, which would cause add_constraints() to fail with 42P16.
     let mut seen = std::collections::HashSet::new();
@@ -84,16 +78,17 @@ pub fn build_effective_schemas(
     result
 }
 
-/// The tables the Strategy screen lists: the original tables, which its indices point into (a split table as the import
-/// will have it, without the columns that moved), then the group tables of the ticked tables, which the tree shows
-/// under their parent and which are read-only there.
+/// The tables the Strategy screen lists: the derived tables (a split table as the import will have it, without the
+/// columns that moved), the group tables of the ticked tables, which the tree shows under their parent and which are
+/// read-only there, then the tables of the Pass 1 the TOML removes (Skip, cascade, absorbed), still listed so that the
+/// user can come back on a choice (#217 U3).
 pub fn display_schemas(
     schemas: &[TableSchema],
-    strategy_overrides: &HashMap<String, UserOverride>,
+    pass1: &[TableSchema],
     group_columns: &BTreeSet<String>,
     samples: &[StoredSample],
 ) -> Vec<TableSchema> {
-    let effective = build_effective_schemas(schemas, strategy_overrides, group_columns, samples);
+    let effective = build_effective_schemas(schemas, group_columns, samples);
     let groups: HashSet<&str> = effective
         .iter()
         .flat_map(|t| t.column_groups.iter().map(String::as_str))
@@ -116,17 +111,19 @@ pub fn display_schemas(
             })
             .cloned(),
     );
+    let removed: Vec<TableSchema> = pass1
+        .iter()
+        .filter(|t| !shown.iter().any(|s| s.name == t.name))
+        .cloned()
+        .collect();
+    shown.extend(removed);
     shown
 }
 
-/// The tables the column names can split on the schema the overrides give: what the Setup switch ticks, like
-/// `--group-columns` does in the CLI.
-pub fn splittable_tables(
-    schemas: &[TableSchema],
-    strategy_overrides: &HashMap<String, UserOverride>,
-    samples: &[StoredSample],
-) -> BTreeSet<String> {
-    let effective = build_effective_schemas(schemas, strategy_overrides, &BTreeSet::new(), samples);
+/// The tables the column names can split on the derived schema: what the Setup switch ticks, like `--group-columns`
+/// does in the CLI.
+pub fn splittable_tables(schemas: &[TableSchema], samples: &[StoredSample]) -> BTreeSet<String> {
+    let effective = build_effective_schemas(schemas, &BTreeSet::new(), samples);
     name_proposals(&effective, samples, |_| true)
         .unwrap_or_default()
         .into_iter()
@@ -183,12 +180,11 @@ fn confirmed_groups(p: &TableProposal, table: &str) -> Vec<PreviewGroup> {
 
 pub fn group_preview(
     schemas: &[TableSchema],
-    strategy_overrides: &HashMap<String, UserOverride>,
     group_columns: &BTreeSet<String>,
     samples: &[StoredSample],
     table: &str,
 ) -> GroupPreview {
-    let effective = build_effective_schemas(schemas, strategy_overrides, &BTreeSet::new(), samples);
+    let effective = build_effective_schemas(schemas, &BTreeSet::new(), samples);
     if let Some(why) = not_splittable(&effective, table) {
         return GroupPreview::Unavailable(why);
     }
@@ -245,11 +241,9 @@ fn not_splittable(effective: &[TableSchema], table: &str) -> Option<String> {
     split.then(|| "already split by the column groups of the snapshot".to_string())
 }
 
-/// Names of real children that will be removed by cascade from a `Skip` override on an
+/// Names of real children that will be removed by cascade from a `Skip` of the TOML on an
 /// ancestor (direct root or its `AutoSplit` `_wide` companion) — never set by the user
-/// directly. A pure query: `schemas` is never mutated, so this is safe to call on the
-/// full, un-reduced table list (e.g. the Strategy screen, before `build_effective_schemas`
-/// has removed anything).
+/// directly. A pure query on the tables of the Pass 1 (`schemas`), which keeps them all.
 pub fn skip_cascade_names(
     schemas: &[TableSchema],
     strategy_overrides: &HashMap<String, UserOverride>,
@@ -262,17 +256,18 @@ pub fn skip_cascade_names(
         .collect()
 }
 
-/// Names of the child tables that an override of their parent (`Pivot`, `Jsonb`) absorbs (#130): gone from the
-/// effective schema without a `Skip` removing them. A pure query, like [`skip_cascade_names`].
+/// Names of the tables of the Pass 1 (`pass1`) that a parent absorbs (`Pivot`, `Jsonb`, `flatten`, #130): gone from
+/// the derived schema without a `Skip` of the TOML (`choices`) removing them. A pure query, like
+/// [`skip_cascade_names`].
 pub fn absorbed_names(
-    schemas: &[TableSchema],
-    strategy_overrides: &HashMap<String, UserOverride>,
+    pass1: &[TableSchema],
+    derived: &[TableSchema],
+    choices: &HashMap<String, UserOverride>,
 ) -> HashSet<String> {
-    let effective = build_effective_schemas(schemas, strategy_overrides, &BTreeSet::new(), &[]);
-    let (skipped, _) = json2sql::schema::config::compute_skip_cascade(schemas, strategy_overrides);
-    schemas
+    let (skipped, _) = json2sql::schema::config::compute_skip_cascade(pass1, choices);
+    pass1
         .iter()
-        .filter(|t| !skipped.contains(&t.name) && !effective.iter().any(|e| e.name == t.name))
+        .filter(|t| !skipped.contains(&t.name) && !derived.iter().any(|e| e.name == t.name))
         .map(|t| t.name.clone())
         .collect()
 }
@@ -281,7 +276,6 @@ pub fn absorbed_names(
 #[allow(clippy::too_many_lines)]
 mod tests {
     use super::*;
-    use json2sql::schema::table_schema::InferredStrategy;
     use std::collections::BTreeSet;
 
     fn make_table(name: &str, parent: Option<&str>) -> TableSchema {
@@ -290,116 +284,32 @@ mod tests {
         t
     }
 
-    #[test]
-    fn ignore_removes_table() {
-        let schemas = vec![make_table("a", None), make_table("b", None)];
-        let mut overrides = HashMap::new();
-        overrides.insert("a".to_string(), UserOverride::Skip);
-        let result = build_effective_schemas(&schemas, &overrides, &BTreeSet::new(), &[]);
-        assert_eq!(result.len(), 1);
-        assert_eq!(result[0].name, "b");
+    /// `schemas` with the TOML choices applied, as `derive` gives them (#217 U3).
+    fn with_choices(
+        schemas: &[TableSchema],
+        choices: &HashMap<String, UserOverride>,
+    ) -> Vec<TableSchema> {
+        let mut derived = schemas.to_vec();
+        json2sql::schema::config::apply_user_overrides(&mut derived, choices);
+        derived
     }
 
     #[test]
-    fn no_overrides_returns_full_clone() {
+    fn the_effective_schema_is_a_copy_of_the_derived_one() {
         let schemas = vec![make_table("x", None), make_table("y", None)];
-        let result = build_effective_schemas(&schemas, &HashMap::new(), &BTreeSet::new(), &[]);
-        assert_eq!(result.len(), 2);
-        assert_eq!(result[0].name, "x");
-    }
-
-    #[test]
-    fn jsonb_override_applied() {
-        use json2sql::schema::table_schema::ColumnSchema;
-        use json2sql::schema::type_tracker::PgType;
-
-        let mut t = make_table("wide", None);
-        // Add a data column so apply_wide_strategy_columns has something to restructure.
-        t.columns.push(ColumnSchema {
-            name: "val".to_string(),
-            original_name: "val".to_string(),
-            pg_type: PgType::Text,
-            not_null: false,
-            is_generated: false,
-            is_parent_fk: false,
-        });
-        let schemas = vec![t];
-        let mut overrides = HashMap::new();
-        overrides.insert("wide".to_string(), UserOverride::Jsonb);
-        let result = build_effective_schemas(&schemas, &overrides, &BTreeSet::new(), &[]);
-        assert_eq!(
-            result[0].ui_override(),
-            Some(&UserOverride::Jsonb),
-            "ui_override must be set"
-        );
-        assert_eq!(
-            result[0].inferred_strategy,
-            InferredStrategy::Columns,
-            "inferred_strategy must be preserved"
-        );
-        assert_eq!(
-            *result[0].effective_strategy(),
-            InferredStrategy::Jsonb,
-            "effective_strategy must reflect override"
-        );
-    }
-
-    #[test]
-    fn original_schemas_not_mutated() {
-        let schemas = vec![make_table("a", None), make_table("b", None)];
-        let original_len = schemas.len();
-        let mut overrides = HashMap::new();
-        overrides.insert("a".to_string(), UserOverride::Skip);
-        let _ = build_effective_schemas(&schemas, &overrides, &BTreeSet::new(), &[]);
-        assert_eq!(
-            schemas.len(),
-            original_len,
-            "original slice must not be mutated"
-        );
+        let result = build_effective_schemas(&schemas, &BTreeSet::new(), &[]);
+        assert_eq!(names(&result), ["x", "y"]);
     }
 
     #[test]
     fn duplicate_names_in_input_are_deduped() {
-        // Regression: stale snapshots saved before the finalizer dedup fix can
-        // contain duplicate table names → add_constraints() would fail with 42P16.
-        // build_effective_schemas must dedup defensively.
         let schemas = vec![
             make_table("a", None),
+            make_table("a", None),
             make_table("b", None),
-            make_table("a", None), // duplicate
         ];
-        let result = build_effective_schemas(&schemas, &HashMap::new(), &BTreeSet::new(), &[]);
-        assert_eq!(result.len(), 2, "duplicate table names must be removed");
-        assert!(result.iter().any(|s| s.name == "a"));
-        assert!(result.iter().any(|s| s.name == "b"));
-    }
-
-    #[test]
-    fn skip_autosplit_removes_companion_wide_table() {
-        // AutoSplit produces two tables: the main (e.g. "events") and a companion
-        // "events_wide". Applying Skip on the main must remove BOTH so the GUI
-        // Preview shows the same schema as the CLI snapshot-restore path.
-        let mut main = make_table("events", None);
-        main.inferred_strategy = InferredStrategy::AutoSplit {
-            stable_threshold: 0.8,
-            medium_keys: std::collections::HashSet::new(),
-            wide_table_name: "events_wide".to_string(),
-        };
-        let companion = make_table("events_wide", None);
-        let other = make_table("users", None);
-
-        let schemas = vec![main, companion, other];
-        let mut overrides = HashMap::new();
-        overrides.insert("events".to_string(), UserOverride::Skip);
-        let result = build_effective_schemas(&schemas, &overrides, &BTreeSet::new(), &[]);
-
-        let names: Vec<&str> = result.iter().map(|s| s.name.as_str()).collect();
-        assert!(!names.contains(&"events"), "main table must be removed");
-        assert!(
-            !names.contains(&"events_wide"),
-            "companion _wide table must be removed"
-        );
-        assert!(names.contains(&"users"), "unrelated table must survive");
+        let result = build_effective_schemas(&schemas, &BTreeSet::new(), &[]);
+        assert_eq!(names(&result), ["a", "b"]);
     }
 
     /// A root table `name` with six `kiwi_*`, six `zulu_*` and twelve unrelated columns: two groups by the names.
@@ -439,7 +349,7 @@ mod tests {
     #[test]
     fn a_ticked_table_is_split_in_the_effective_schema_only() {
         let schemas = vec![wide_table("a"), wide_table("b")];
-        let result = build_effective_schemas(&schemas, &HashMap::new(), &ticked(&["b"]), &[]);
+        let result = build_effective_schemas(&schemas, &ticked(&["b"]), &[]);
         assert_eq!(names(&result), ["a", "b", "b_kiwi", "b_zulu"]);
         assert_eq!(
             names(&schemas),
@@ -459,7 +369,11 @@ mod tests {
             ("a".to_string(), UserOverride::Pivot),
             ("b".to_string(), UserOverride::Skip),
         ]);
-        let result = build_effective_schemas(&schemas, &overrides, &ticked(&["a", "b"]), &[]);
+        let result = build_effective_schemas(
+            &with_choices(&schemas, &overrides),
+            &ticked(&["a", "b"]),
+            &[],
+        );
         assert_eq!(names(&result), ["a"]);
     }
 
@@ -467,7 +381,7 @@ mod tests {
     fn the_strategy_screen_lists_the_group_tables_after_the_tables_it_indexes() {
         // the indices of the Strategy screen point into the original tables: the group tables come after them
         let schemas = vec![wide_table("a"), wide_table("b")];
-        let shown = display_schemas(&schemas, &HashMap::new(), &ticked(&["a"]), &[]);
+        let shown = display_schemas(&schemas, &schemas, &ticked(&["a"]), &[]);
         assert_eq!(names(&shown), ["a", "b", "a_kiwi", "a_zulu"]);
         let kept: Vec<&str> = shown[0].data_columns().map(|c| c.name.as_str()).collect();
         assert!(
@@ -481,14 +395,25 @@ mod tests {
             "a table that is not split is shown as it is"
         );
         assert_eq!(
-            names(&display_schemas(
-                &schemas,
-                &HashMap::new(),
-                &ticked(&[]),
-                &[]
-            )),
+            names(&display_schemas(&schemas, &schemas, &ticked(&[]), &[])),
             ["a", "b"]
         );
+    }
+
+    /// #217 U3: a table the TOML removes (Skip, or absorbed by its parent) stays listed, after the others, so that the
+    /// user can come back on the choice.
+    #[test]
+    fn the_tables_the_toml_removes_stay_listed_at_the_end() {
+        let pass1 = vec![
+            make_table("a", None),
+            make_table("a_child", Some("a")),
+            make_table("b", None),
+        ];
+        let choices = HashMap::from([("a".to_string(), UserOverride::Skip)]);
+        let derived = with_choices(&pass1, &choices);
+        assert_eq!(names(&derived), ["b"]);
+        let shown = display_schemas(&derived, &pass1, &ticked(&[]), &[]);
+        assert_eq!(names(&shown), ["b", "a", "a_child"]);
     }
 
     #[test]
@@ -496,13 +421,16 @@ mod tests {
         // the Setup switch ticks them all, like --group-columns
         let schemas = vec![wide_table("a"), make_table("small", None), wide_table("b")];
         let overrides = HashMap::from([("b".to_string(), UserOverride::Jsonb)]);
-        assert_eq!(splittable_tables(&schemas, &overrides, &[]), ticked(&["a"]));
+        assert_eq!(
+            splittable_tables(&with_choices(&schemas, &overrides), &[]),
+            ticked(&["a"])
+        );
     }
 
     #[test]
     fn the_preview_lists_the_group_tables_or_says_why_there_are_none() {
         let schemas = vec![wide_table("a"), make_table("small", None)];
-        match group_preview(&schemas, &HashMap::new(), &ticked(&[]), &[], "a") {
+        match group_preview(&schemas, &ticked(&[]), &[], "a") {
             GroupPreview::Groups(groups) => {
                 let tables: Vec<&str> = groups.iter().map(|g| g.table.as_str()).collect();
                 assert_eq!(tables, ["a_kiwi", "a_zulu"]);
@@ -517,8 +445,7 @@ mod tests {
             GroupPreview::Unavailable(why) => panic!("{why}"),
         }
         let why = |table: &str, overrides: &HashMap<String, UserOverride>| match group_preview(
-            &schemas,
-            overrides,
+            &with_choices(&schemas, overrides),
             &ticked(&[]),
             &[],
             table,
@@ -586,7 +513,7 @@ mod tests {
             ("b".to_string(), UserOverride::Skip),
         ]);
 
-        let names = absorbed_names(&schemas, &overrides);
+        let names = absorbed_names(&schemas, &with_choices(&schemas, &overrides), &overrides);
 
         assert_eq!(names, HashSet::from(["a_child".to_string()]));
     }

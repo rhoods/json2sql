@@ -206,8 +206,9 @@ IHM : Pass 1 (AnalysisScreen : run_before_split) ou Load (setup.rs : persistence
     avertissements → SchemaState.config_warnings (bannière de Strategy) ; un TOML qui ne s'applique pas laisse le
     schéma sans lui
   changer de TOML recalcule le schéma depuis la Pass 1 en mémoire (rederive), sans relire le snapshot
-  StrategyScreen : boutons Pivot / Jsonb / Skip → strategy_overrides ; Save → SchemaSnapshot → write_snapshot
-  build_effective_schemas → apply_user_overrides sur une copie → le worker reçoit les schémas effectifs
+  StrategyScreen : boutons Pivot / Jsonb / Skip / Reset → `strategy` dans le TOML en mémoire (set_table_strategy,
+    toml_edit, commentaires gardés) → rederive ; Save → SchemaSnapshot (choix repris du TOML) → write_snapshot
+  build_effective_schemas : copie du schéma dérivé (choix déjà appliqués), puis groupes cochés → le worker
 ```
 
 ## 3. Invariants et pièges
@@ -225,8 +226,8 @@ IHM : Pass 1 (AnalysisScreen : run_before_split) ou Load (setup.rs : persistence
   ignoré sans bruit (snapshot rechargé avec son TOML, usage normal), un autre donne `AlreadyOverridden` (l'IHM gagne,
   comme dans `effective_strategy`). Côté IHM, `kept_toml_rebuild` : sur des colonnes déjà reconstruites par le TOML,
   Pivot et Columns sont refusés (avertissement sur stderr seulement : l'IHM ne l'affiche pas), Jsonb reconstruit.
-  Depuis #217, l'IHM y arrive dans un usage normal : un TOML `jsonb` sur `t`, puis Pivot cliqué sur `t`. Le Pivot
-  est ignoré, mais `strategy_overrides` le garde : Strategy montre Pivot, l'import fait Jsonb (suite de #217).
+  Depuis #217 U3, l'IHM n'y arrive plus : un clic Pivot remplace la `strategy` de `t` dans le TOML, il n'y a plus de
+  second override.
   Autre limite : un snapshot enregistré par l'IHM est déjà coupé, et une grille du TOML y est refusée sur la table
   `AutoSplit` (`InvalidOverride`, test `a_grid_of_the_toml_is_refused_on_a_snapshot_already_split`).
   Vérifié en `--dry-run` sur les quatre enchaînements. **Limites** : `structured_pivot` / `suffix_columns` et

@@ -8,6 +8,7 @@
 //! Fonctions :
 //! - struct `JaccardDisplay` — données d'affichage de similarité Jaccard (panneau multi-sélection)
 //! - fn `compute_jaccard_display` — calcule les infos d'affichage Jaccard pour une sélection de tables
+//! - fn `choose` — écrit le choix de tables dans le TOML du projet (ou le retire), puis relance le recalcul (#217 U3)
 //! - fn `StrategyScreen` — composant unique : liste triable/filtrable, détail colonnes ou résumé de sélection multiple, configurateur de stratégie (single) ou application en masse (multi), export du schéma via `pick_save_file`
 #![allow(clippy::disallowed_methods, clippy::derive_partial_eq_without_eq)]
 
@@ -91,6 +92,25 @@ pub fn compute_jaccard_display(schemas: &[TableSchema], indices: &[usize]) -> Ja
 // ---------------------------------------------------------------------------
 
 #[allow(clippy::derive_partial_eq_without_eq)]
+/// Write the choice of `tables` in the TOML of the project (`None`: Reset), then derive the schema again, off the
+/// render (#217 U3). The tables the TOML cannot set (a companion the split makes, a group table) are left out.
+fn choose(mut state: Signal<AppState>, tables: &[String], strategy: Option<&'static str>) {
+    {
+        let mut guard = state.write();
+        let s = &mut *guard;
+        for table in tables {
+            if s.schema.pass1_schemas.iter().any(|t| &t.name == table) {
+                crate::state::set_table_strategy(&mut s.project.toml_doc, table, strategy);
+            }
+        }
+    }
+    spawn(async move {
+        if let Some(e) = crate::screens::rederive(state).await {
+            eprintln!("json2sql-ui: the TOML does not apply: {e}");
+        }
+    });
+}
+
 #[component]
 pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
     let mut left_collapsed: Signal<bool> = use_signal(|| false);
@@ -105,13 +125,14 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
     let mut anchor: Signal<String> = use_signal(String::new);
 
     // ── Derived snapshot ──────────────────────────────────────────────────
-    // The original tables (the indices of the state point into them), then the group tables of the ticked tables,
-    // shown read-only under their parent (#91).
+    // The derived tables, the group tables of the ticked tables shown read-only under their parent (#91), then the
+    // tables of the Pass 1 the TOML removes. The choices are keys of the TOML (#217 U3).
     let originals = state.read().schema.schemas.clone();
-    let overrides_snap = state.read().schema.strategy_overrides.clone();
+    let pass1 = state.read().schema.pass1_schemas.clone();
+    let overrides_snap = crate::state::toml_strategies(&state.read().project.toml_doc);
     let schemas = display_schemas(
         &originals,
-        &overrides_snap,
+        &pass1,
         &state.read().schema.group_columns,
         &state.read().schema.pass1_samples,
     );
@@ -122,15 +143,15 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
     let selected_indices = state.read().schema.selected_positions(&schemas);
     let shown_names: Vec<String> = schemas.iter().map(|t| t.name.clone()).collect();
     // Children absorbed by a Pivot/Jsonb parent: not imported, badged "merged" (#130).
-    let absorbed_names = crate::screens::absorbed_names(&originals, &overrides_snap);
+    let absorbed_names = crate::screens::absorbed_names(&pass1, &originals, &overrides_snap);
 
     let overflow_names: std::collections::HashSet<String> = overflow_warnings
         .iter()
         .map(|w| w.table_name.clone())
         .collect();
-    // Real children that a Skip elsewhere in strategy_overrides will remove by cascade —
-    // never chosen by the user directly (#47). Computed on the full, un-reduced list.
-    let cascaded_names = crate::screens::skip_cascade_names(&originals, &overrides_snap);
+    // Real children that a Skip of the TOML elsewhere removes by cascade — never chosen by the user directly (#47).
+    // Computed on the tables of the Pass 1, which keeps them all.
+    let cascaded_names = crate::screens::skip_cascade_names(&pass1, &overrides_snap);
 
     let tables_count = schemas.len();
     let columns_count: usize = schemas.iter().map(|s| s.columns.len()).sum();
@@ -149,6 +170,7 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
     let eff_strategy = selected_table.effective_strategy();
     let inferred_strategy = &*eff_strategy;
     let current_override: Option<&UserOverride> = overrides_snap.get(&selected_table.name);
+    let sel_name = selected_table.name.clone();
 
     let is_multi = selected_indices.len() > 1;
     let selection_count = selected_indices.len();
@@ -158,7 +180,6 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
     let groups_on = group_columns_snap.contains(&selected_table.name);
     let (preview_groups, preview_note): (Vec<PreviewGroup>, String) = match group_preview(
         &originals,
-        &overrides_snap,
         &group_columns_snap,
         &state.read().schema.pass1_samples,
         &selected_table.name,
@@ -279,7 +300,8 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
                                 truncated_names: s.schema.truncated_names.clone(),
                                 column_collisions: s.schema.column_collisions.clone(),
                                 stats: s.schema.stats.clone(),
-                                strategy_overrides: s.schema.strategy_overrides.clone(),
+                                // the choices live in the TOML (#217 U3); a snapshot loaded gives them back to it
+                                strategy_overrides: crate::state::toml_strategies(&s.project.toml_doc),
                                 overflow_warnings: s.schema.overflow_warnings.clone(),
                                 detected_format: s.schema.detected_format.clone(),
                                 group_columns: s.schema.group_columns.iter().cloned().collect(),
@@ -655,15 +677,15 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
                                 button {
                                     class: "btn ghost sm",
                                     title: if is_multi { "Reset all selected to auto-detected" } else { "Reset to auto-detected" },
-                                    onclick: move |_| {
-                                        let mut s = state.write();
-                                        if is_multi {
-                                            let names = s.schema.selected_originals();
-                                            for name in names {
-                                                s.schema.strategy_overrides.remove(&name);
-                                            }
-                                        } else if let Some(name) = s.schema.schemas.get(idx).map(|t| t.name.clone()) {
-                                            s.schema.strategy_overrides.remove(&name);
+                                    onclick: {
+                                        let name = sel_name;
+                                        move |_| {
+                                            let names = if is_multi {
+                                                state.read().schema.selected_originals()
+                                            } else {
+                                                vec![name.clone()]
+                                            };
+                                            choose(state, &names, None);
                                         }
                                     },
                                     "↩"
@@ -711,12 +733,8 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
                                             button {
                                                 class: "strat-btn",
                                                 onclick: move |_| {
-                                                    let names: Vec<String> = {
-                                                        let s = state.read();
-                                                        s.schema.selected_originals()
-                                                    };
-                                                    let mut s = state.write();
-                                                    for n in names { s.schema.strategy_overrides.remove(&n); }
+                                                    let names = state.read().schema.selected_originals();
+                                                    choose(state, &names, None);
                                                 },
                                                 span { class: "radio" }
                                                 span { class: "nm",
@@ -729,12 +747,8 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
                                             button {
                                                 class: "strat-btn",
                                                 onclick: move |_| {
-                                                    let names: Vec<String> = {
-                                                        let s = state.read();
-                                                        s.schema.selected_originals()
-                                                    };
-                                                    let mut s = state.write();
-                                                    for n in names { s.schema.strategy_overrides.insert(n, UserOverride::Jsonb); }
+                                                    let names = state.read().schema.selected_originals();
+                                                    choose(state, &names, Some("jsonb"));
                                                 },
                                                 span { class: "radio" }
                                                 span { class: "nm",
@@ -747,12 +761,8 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
                                             button {
                                                 class: "strat-btn",
                                                 onclick: move |_| {
-                                                    let names: Vec<String> = {
-                                                        let s = state.read();
-                                                        s.schema.selected_originals()
-                                                    };
-                                                    let mut s = state.write();
-                                                    for n in names { s.schema.strategy_overrides.insert(n, UserOverride::Pivot); }
+                                                    let names = state.read().schema.selected_originals();
+                                                    choose(state, &names, Some("pivot"));
                                                 },
                                                 span { class: "radio" }
                                                 span { class: "nm",
@@ -765,12 +775,8 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
                                             button {
                                                 class: "strat-btn",
                                                 onclick: move |_| {
-                                                    let names: Vec<String> = {
-                                                        let s = state.read();
-                                                        s.schema.selected_originals()
-                                                    };
-                                                    let mut s = state.write();
-                                                    for n in names { s.schema.strategy_overrides.insert(n, UserOverride::Skip); }
+                                                    let names = state.read().schema.selected_originals();
+                                                    choose(state, &names, Some("skip"));
                                                 },
                                                 span { class: "radio" }
                                                 span { class: "nm",
@@ -796,7 +802,7 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
                                                         let s = state.read();
                                                         s.schema.selected_originals().into_iter()
                                                             .filter(|n| matches!(
-                                                                group_preview(&s.schema.schemas, &s.schema.strategy_overrides, &s.schema.group_columns, &s.schema.pass1_samples, n),
+                                                                group_preview(&s.schema.schemas, &s.schema.group_columns, &s.schema.pass1_samples, n),
                                                                 GroupPreview::Groups(_)
                                                             ))
                                                             .collect()
@@ -842,9 +848,9 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
                                         // Default (= no user override — keep auto-detected)
                                         button {
                                             class: if current_override.is_none() { "strat-btn on" } else { "strat-btn" },
-                                            onclick: move |_| {
-                                                let Some(name) = state.read().schema.schemas.get(idx).map(|t| t.name.clone()) else { return };
-                                                state.write().schema.strategy_overrides.remove(&name);
+                                            onclick: {
+                                                let name = sel_name.clone();
+                                                move |_| choose(state, std::slice::from_ref(&name), None)
                                             },
                                             span { class: "radio" }
                                             span { class: "nm",
@@ -856,9 +862,9 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
                                         // JSONB separate
                                         button {
                                             class: if matches!(current_override, Some(UserOverride::Jsonb)) { "strat-btn on" } else { "strat-btn" },
-                                            onclick: move |_| {
-                                                let Some(name) = state.read().schema.schemas.get(idx).map(|t| t.name.clone()) else { return };
-                                                state.write().schema.strategy_overrides.insert(name, UserOverride::Jsonb);
+                                            onclick: {
+                                                let name = sel_name.clone();
+                                                move |_| choose(state, std::slice::from_ref(&name), Some("jsonb"))
                                             },
                                             span { class: "radio" }
                                             span { class: "nm",
@@ -870,9 +876,9 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
                                         // Pivot
                                         button {
                                             class: if matches!(current_override, Some(UserOverride::Pivot)) { "strat-btn on" } else { "strat-btn" },
-                                            onclick: move |_| {
-                                                let Some(name) = state.read().schema.schemas.get(idx).map(|t| t.name.clone()) else { return };
-                                                state.write().schema.strategy_overrides.insert(name, UserOverride::Pivot);
+                                            onclick: {
+                                                let name = sel_name.clone();
+                                                move |_| choose(state, std::slice::from_ref(&name), Some("pivot"))
                                             },
                                             span { class: "radio" }
                                             span { class: "nm",
@@ -884,9 +890,9 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
                                         // Skip
                                         button {
                                             class: if matches!(current_override, Some(UserOverride::Skip)) { "strat-btn on" } else { "strat-btn" },
-                                            onclick: move |_| {
-                                                let Some(name) = state.read().schema.schemas.get(idx).map(|t| t.name.clone()) else { return };
-                                                state.write().schema.strategy_overrides.insert(name, UserOverride::Skip);
+                                            onclick: {
+                                                let name = sel_name.clone();
+                                                move |_| choose(state, std::slice::from_ref(&name), Some("skip"))
                                             },
                                             span { class: "radio" }
                                             span { class: "nm",

@@ -902,11 +902,7 @@ async fn load_snapshot_into(
         .map(|e| format!("Failed: {e} — the snapshot is loaded without the TOML"));
     let mut s = state.write();
     if s.project.group_columns {
-        let ticked = crate::screens::splittable_tables(
-            &s.schema.schemas,
-            &s.schema.strategy_overrides,
-            &s.schema.pass1_samples,
-        );
+        let ticked = crate::screens::splittable_tables(&s.schema.schemas, &s.schema.pass1_samples);
         s.schema.group_columns.extend(ticked);
     }
     Ok(toml_err)

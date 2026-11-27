@@ -34,6 +34,10 @@ symbols:
   - SchemaState::selected_positions
   - SchemaState::last_position
   - SchemaState::selected_originals
+  - SchemaState::next_generation
+  - SchemaState::set_derived_for
+  - set_table_strategy
+  - toml_strategies
   - run_before_split
   - run_parallel_before_split
   - AppState::clear_snapshot
@@ -109,8 +113,9 @@ L'IHM est une application Dioxus de bureau. Tout son état tient dans un seul `A
 `Signal<AppState>` que chaque écran reçoit. Elle fait tourner la Pass 1 **dans son propre processus**
 (`AnalysisScreen` appelle `run_before_split` ou `run_parallel_before_split`, puis applique le TOML du projet et le
 split, #217), puis confie la Pass 2 à un **sous-processus**, `json2sql-worker`
-(`ImportScreen` appelle `spawn_worker` avec un `WorkerConfig`). Entre les deux, l'utilisateur choisit des stratégies
-(overrides) et des groupes de colonnes, appliqués à une copie des schémas par `build_effective_schemas`.
+(`ImportScreen` appelle `spawn_worker` avec un `WorkerConfig`). Entre les deux, l'utilisateur choisit des stratégies,
+écrites dans le TOML du projet et appliquées par `derive` comme dans la CLI (#217), et des groupes de colonnes,
+appliqués à une copie du schéma dérivé par `build_effective_schemas`.
 
 ## 1. Où intervenir
 
@@ -159,7 +164,9 @@ Trois couches de SchemaState (#217 U2) :
   ProjectState.toml_doc        le TOML du projet en mémoire (vide sans TOML)
   schemas, stats               dérivés : derive (copie de la Pass 1 → TOML → split_wide_tables), lancé hors du
                                rendu par rederive (spawn_blocking) et posé par SchemaState::set_derived
-  └─ StrategyScreen : overrides et groupes dans SchemaState ; liste : display_schemas → build_table_rows → TableListPanel
+  └─ StrategyScreen : boutons Pivot / Jsonb / Skip / Reset → choose (set_table_strategy dans ProjectState.toml_doc,
+       puis rederive, #217 U3) ; badges : toml_strategies ; groupes cochés dans SchemaState ;
+       liste : display_schemas (dérivé, groupes, puis tables de la Pass 1 que le TOML retire) → build_table_rows
   └─ PreviewScreen : DDL de build_effective_schemas
   └─ ImportScreen : WorkerConfig (schemas = build_effective_schemas) → spawn_worker
        ├─ config sur stdin, mot de passe dans J2S_PG_PASSWORD
@@ -191,9 +198,10 @@ AppState::cancel : arrête la Pass 1 ou le worker (WorkerKillHandle), SchemaStat
   par `AppState::cancel` et `AppState::clear_snapshot` sans rien écrire de plus.
 - **Changer d'écran ne remet rien à zéro.** Seul `AppState::cancel` le fait. Le fil d'Ariane « Setup » de Strategy
   et de Preview change seulement `screen`. Si l'utilisateur choisit alors un autre fichier et relance l'analyse,
-  `AnalysisScreen` remplace les schémas mais garde les overrides, la sélection et les cases des groupes (si
-  l'option « Column groups » est décochée). Les overrides, rangés par nom de table, s'appliquent en silence aux
-  tables du nouveau fichier qui portent le même nom.
+  `AnalysisScreen` remplace les schémas mais garde le TOML du projet, la sélection et les cases des groupes (si
+  l'option « Column groups » est décochée). Les choix du TOML, rangés par nom de table, s'appliquent aux tables du
+  nouveau fichier qui portent le même nom : c'est voulu depuis #217 (le TOML est le projet), et une table absente
+  donne un avertissement `UnknownTable`.
 
 **Sélection par nom (#217 U2).** La sélection (`selected_tables`, `last_selected`) garde des noms de table : un
 schéma dérivé de nouveau (TOML changé) peut ajouter ou retirer des tables, ce qui décalerait des positions. Chaque

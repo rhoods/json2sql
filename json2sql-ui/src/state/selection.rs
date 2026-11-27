@@ -9,7 +9,7 @@
 //! - fn `SchemaState::select_only` — une seule table sélectionnée (aperçu, « Clear »)
 //! - fn `SchemaState::selected_positions` — positions des tables sélectionnées dans une liste affichée
 //! - fn `SchemaState::last_position` — position de la dernière table cliquée dans une liste affichée (0 sinon)
-//! - fn `SchemaState::selected_originals` — tables sélectionnées du schéma dérivé (sans les tables de groupe)
+//! - fn `SchemaState::selected_originals` — tables sélectionnées de la Pass 1 : celles que le TOML peut régler (#217 U3)
 //! - fn `select_children_visible` — noms des enfants directs d'une table visibles dans la liste
 use std::collections::HashSet;
 
@@ -79,10 +79,10 @@ impl SchemaState {
             .unwrap_or(0)
     }
 
-    /// The selected tables that are in the derived schema: the group tables shown under their parent are left out,
-    /// as the strategy buttons do not apply to them.
+    /// The selected tables of the Pass 1: those the TOML can set, removed ones included (to come back on a Skip), but
+    /// not the companions the split makes nor the group tables (#217 U3).
     pub fn selected_originals(&self) -> Vec<String> {
-        self.schemas
+        self.pass1_schemas
             .iter()
             .filter(|t| self.selected_tables.contains(&t.name))
             .map(|t| t.name.clone())
@@ -221,7 +221,7 @@ mod tests {
         ];
         assert_eq!(s.last_position(&after), 2);
         assert_eq!(s.selected_positions(&after), HashSet::from([2]));
-        s.schemas = after;
+        s.pass1_schemas = vec![make_schema("product", None), make_schema("order", None)];
         assert_eq!(s.selected_originals(), ["order"]);
     }
 

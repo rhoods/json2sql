@@ -33,18 +33,19 @@ use crate::state::{AppScreen, AppState};
 pub fn PreviewScreen(mut state: Signal<AppState>) -> Element {
     use json2sql::schema::table_schema::{InferredStrategy, UserOverride};
 
-    let (schemas_orig, strategy_overrides, group_columns) = {
+    // The choices are keys of the TOML (#217 U3); the tables it removes are only in the Pass 1.
+    let (schemas_orig, pass1, strategy_overrides, group_columns) = {
         let s = state.read();
         (
             s.schema.schemas.clone(),
-            s.schema.strategy_overrides.clone(),
+            s.schema.pass1_schemas.clone(),
+            crate::state::toml_strategies(&s.project.toml_doc),
             s.schema.group_columns.clone(),
         )
     };
 
     let schemas = build_effective_schemas(
         &schemas_orig,
-        &strategy_overrides,
         &group_columns,
         &state.read().schema.pass1_samples,
     );
@@ -79,7 +80,7 @@ pub fn PreviewScreen(mut state: Signal<AppState>) -> Element {
         });
 
     // Strategy diff — tables whose user override differs from the inferred strategy.
-    let diffs: Vec<DiffEntry> = schemas_orig.iter()
+    let diffs: Vec<DiffEntry> = pass1.iter()
         .filter_map(|orig| {
             let ov = strategy_overrides.get(&orig.name)?;
             let matches_inferred = match ov {
@@ -106,8 +107,8 @@ pub fn PreviewScreen(mut state: Signal<AppState>) -> Element {
     // user sees, before importing, everything a Skip took down with it (#47). Same for the
     // children a Pivot/Jsonb parent absorbs (#130).
     let (_removed, cascade_warnings) =
-        json2sql::schema::config::compute_skip_cascade(&schemas_orig, &strategy_overrides);
-    let mut absorbed: Vec<String> = absorbed_names(&schemas_orig, &strategy_overrides)
+        json2sql::schema::config::compute_skip_cascade(&pass1, &strategy_overrides);
+    let mut absorbed: Vec<String> = absorbed_names(&pass1, &schemas_orig, &strategy_overrides)
         .into_iter()
         .collect();
     absorbed.sort();

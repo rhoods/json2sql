@@ -17,6 +17,7 @@
 //! - fn `pass1_registry_config` — seuils de la Pass 1 de l'IHM, pour la Pass 1 et le split d'un snapshot chargé (#200)
 //! - struct `Derived` — le schéma montré et importé, dérivé de la Pass 1 et du TOML du projet (#217 U2)
 //! - fn `derive` — Pass 1 → TOML → split, sur des copies (la Pass 1 ne change jamais) ; le split a lieu même si le TOML échoue
+//! - fn `choice_name` — la `strategy` du TOML d'un choix de l'écran Strategy (#217 U3)
 //! - fn `read_toml_doc` — lit le TOML du projet en document (refusé s'il n'est pas du TOML ou pas une config de schéma)
 //! - struct `Pass1Progress` — état de progression de la Pass 1 (compteurs + logs)
 //! - fn `Pass1Progress::push_log` — ajoute une ligne au ring-buffer de logs
@@ -27,7 +28,9 @@
 //! - fn `ProjectState::is_complete` — vérifie que la source + la config PG sont prêtes pour un import
 //! - struct `SchemaState` — état des écrans Analysis/Strategy/Preview (schémas, overrides, sélection)
 //! - fn `SchemaState::set_pass1` — pose la couche Pass 1 (avant TOML et split, #217 U2)
-//! - fn `SchemaState::set_derived` — remplace le schéma montré par celui dérivé, garde les choix de Strategy (#217 U2)
+//! - fn `SchemaState::next_generation` — numéro d'un nouveau recalcul (#217 U3)
+//! - fn `SchemaState::set_derived_for` — pose un recalcul sauf si un plus récent a été demandé depuis (#217 U3)
+//! - fn `SchemaState::set_derived` — remplace le schéma montré par celui dérivé (#217 U2)
 //! - fn `SchemaState::clear` — réinitialise l'état schéma (nouveau fichier / annulation)
 //! - struct `ImportState` — état de l'écran Import (progression Pass 2)
 //! - struct `UiState` — état de layout réservé (largeurs de panneaux, à venir)
@@ -41,7 +44,7 @@
 //! - fn `AppState::apply_worker_result` — applique le résultat lu depuis le fichier JSON du worker
 //! - fn `AppState::apply_progress_event` — dispatch un `ProgressEvent` vers l'état correspondant
 
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::path::PathBuf;
 
 use json2sql::io::progress_event::ProgressEvent;
@@ -56,7 +59,9 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::worker_client::WorkerKillHandle;
 
+mod project_toml;
 mod selection;
+pub use project_toml::{set_table_strategy, toml_strategies};
 pub use selection::select_children_visible;
 
 // ---------------------------------------------------------------------------
@@ -188,6 +193,18 @@ pub fn derive(
         stats,
         overflow,
         warnings,
+    }
+}
+
+/// The `strategy` of the TOML for a choice of the Strategy screen; `None` for `Flatten`, which no button makes and
+/// which needs its `prefix` and `max_depth` keys.
+pub const fn choice_name(choice: &UserOverride) -> Option<&'static str> {
+    match choice {
+        UserOverride::Columns => Some("columns"),
+        UserOverride::Pivot => Some("pivot"),
+        UserOverride::Jsonb => Some("jsonb"),
+        UserOverride::Skip => Some("skip"),
+        UserOverride::Flatten { .. } => None,
     }
 }
 
@@ -396,8 +413,8 @@ pub struct SchemaState {
     pub stats: Vec<ColumnStats>,
     /// Tables auto-converted to JSONB (exceeded `PostgreSQL` 1600-column limit).
     pub overflow_warnings: Vec<OverflowWarning>,
-    /// User-chosen strategy overrides: `table_name` → `UserOverride`.
-    pub strategy_overrides: HashMap<String, UserOverride>,
+    /// Number of the last recompute asked (`rederive`): a result for an older one is dropped (#217 U3).
+    pub generation: u64,
     /// Tables the user ticked for column groups (#91): split in the effective schema only, saved in the snapshot.
     pub group_columns: BTreeSet<String>,
     /// Presence and values of the wide tables in the Pass 1 sample (#91, phase 2): kept for the snapshot and the
@@ -429,8 +446,24 @@ impl SchemaState {
         self.pass1_stats = stats;
     }
 
-    /// The schema derived from the Pass 1 and the TOML replaces the one shown, with its warnings; the choices of the
-    /// Strategy screen stay. Returns why the TOML did not apply, to show (#217 U2).
+    /// A new recompute is asked: its number, to give back to `set_derived_for` (#217 U3).
+    pub const fn next_generation(&mut self) -> u64 {
+        self.generation += 1;
+        self.generation
+    }
+
+    /// `set_derived` for the recompute numbered `generation`, unless a newer one was asked since: a slow result never
+    /// replaces a newer choice (#217 U3).
+    pub fn set_derived_for(&mut self, generation: u64, derived: Derived) -> Option<String> {
+        if generation == self.generation {
+            self.set_derived(derived)
+        } else {
+            None
+        }
+    }
+
+    /// The schema derived from the Pass 1 and the TOML replaces the one shown, with its warnings. Returns why the TOML
+    /// did not apply, to show (#217 U2).
     pub fn set_derived(&mut self, derived: Derived) -> Option<String> {
         self.schemas = derived.schemas;
         self.stats = derived.stats;
@@ -503,9 +536,17 @@ impl AppState {
             .filter(|s| seen.insert(s.name.clone()))
             .collect();
         self.schema.set_pass1(schemas, snapshot.stats);
+        // The choices an older snapshot of the UI holds go to the TOML of the project, where they now live (#217).
+        for (table, choice) in &snapshot.strategy_overrides {
+            match choice_name(choice) {
+                Some(name) => set_table_strategy(&mut self.project.toml_doc, table, Some(name)),
+                None => eprintln!(
+                    "json2sql-ui: the flatten choice of '{table}' in the snapshot is not kept"
+                ),
+            }
+        }
         self.schema.truncated_names = snapshot.truncated_names;
         self.schema.column_collisions = snapshot.column_collisions;
-        self.schema.strategy_overrides = snapshot.strategy_overrides;
         self.schema.group_columns = snapshot.group_columns.into_iter().collect();
         self.schema.pass1_samples = snapshot.samples;
         self.schema.pass1_progress.rows_scanned = snapshot.total_rows;
@@ -726,6 +767,7 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
 
     // --- TOML then split (#217) ---
 
@@ -850,15 +892,13 @@ mod tests {
         );
     }
 
-    /// #217 U2: a TOML chosen after a Pass 1 of the UI applies at once, from the Pass 1 kept in memory, and the choices
-    /// of the Strategy screen stay (217a reloaded the snapshot, and did nothing after a live Pass 1).
+    /// #217 U2: a TOML chosen after a Pass 1 of the UI applies at once, from the Pass 1 kept in memory (217a reloaded
+    /// the snapshot, and did nothing after a live Pass 1).
     #[test]
-    fn a_toml_changed_after_a_pass1_applies_and_keeps_the_choices() {
+    fn a_toml_changed_after_a_pass1_applies_at_once() {
         let (r, _input, toml) = wide_pass1(JSONB_ITEMS);
         let mut s = SchemaState::default();
         s.set_pass1(r.schemas.clone(), r.stats.clone());
-        s.strategy_overrides
-            .insert("items_wide".to_string(), UserOverride::Skip);
         assert_eq!(
             s.set_derived(derived(&r, &toml_edit::Document::new())),
             None
@@ -866,12 +906,41 @@ mod tests {
         assert!(names(&s.schemas).len() > 1, "split without the TOML");
         assert_eq!(s.set_derived(derived(&r, &doc(&toml))), None);
         assert_eq!(names(&s.schemas), ["items"]);
-        assert_eq!(s.strategy_overrides.len(), 1, "the choices stay");
         assert_eq!(
             names(&s.pass1_schemas),
             names(&r.schemas),
             "the Pass 1 stays"
         );
+    }
+
+    /// #217 U3: a choice of the Strategy screen is a key of the TOML, which the derived schema applies.
+    #[test]
+    fn a_choice_written_in_the_toml_is_applied() {
+        let (r, _input, _toml) = wide_pass1("");
+        let mut d = toml_edit::Document::new();
+        set_table_strategy(&mut d, "items", Some("jsonb"));
+        assert_eq!(names(&derived(&r, &d).schemas), ["items"]);
+        set_table_strategy(&mut d, "items", None);
+        assert!(
+            names(&derived(&r, &d).schemas).len() > 1,
+            "Reset: split again"
+        );
+    }
+
+    /// #217 U3: a slow recompute never replaces the result of a newer one.
+    #[test]
+    fn a_stale_recompute_is_dropped() {
+        let (r, _input, toml) = wide_pass1(JSONB_ITEMS);
+        let mut s = SchemaState::default();
+        s.set_pass1(r.schemas.clone(), r.stats.clone());
+        let old = s.next_generation();
+        let new = s.next_generation();
+        assert_eq!(s.set_derived_for(new, derived(&r, &doc(&toml))), None);
+        assert_eq!(
+            s.set_derived_for(old, derived(&r, &toml_edit::Document::new())),
+            None
+        );
+        assert_eq!(names(&s.schemas), ["items"], "the newer result stays");
     }
 
     /// `r` saved as a snapshot (`persistence::save`, as `--schema-output` does).
@@ -1093,7 +1162,6 @@ mod tests {
 
         assert!(!s.schema.schema_snapshot_loaded);
         assert!(s.schema.schemas.is_empty());
-        assert!(s.schema.strategy_overrides.is_empty());
         assert!(!s.schema.pass1_progress.done);
         // project fields preserved
         assert!(s.project.source_file.is_some());
@@ -1128,10 +1196,11 @@ mod tests {
 
         assert!(s.schema.schema_snapshot_loaded);
         assert_eq!(s.schema.pass1_progress.rows_scanned, 42);
-        assert!(matches!(
-            s.schema.strategy_overrides.get("t"),
-            Some(UserOverride::Jsonb)
-        ));
+        assert_eq!(
+            toml_strategies(&s.project.toml_doc).get("t"),
+            Some(&UserOverride::Jsonb),
+            "#217: the choices of an older snapshot go to the TOML"
+        );
     }
 
     #[test]

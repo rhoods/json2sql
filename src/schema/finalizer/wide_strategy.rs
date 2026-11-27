@@ -1,6 +1,7 @@
 //! Phase 3 — décision de la stratégie wide-table, par table.
 //!
 //! - fn `apply_wide_table_strategies` — applique la stratégie choisie à chaque table éligible.
+//! - fn `may_split` — vrai pour une table encore `Columns` sans stratégie du TOML ni de l'IHM : celles que le split peut couper.
 //! - struct `WideStats` — mesures d'une table wide (lignes, colonnes scalaires, ratio stable).
 //! - fn `WideStats::log` — journalise la stratégie choisie pour la table.
 //! - fn `stable_ratio` — part des colonnes scalaires présentes dans assez de lignes.
@@ -43,7 +44,18 @@ pub(super) fn apply_wide_table_strategies(
     stats: &[ColumnStats],
     config: &FinalizerConfig,
 ) {
-    let observed = observed_keys_by_table(stats);
+    // Only the statistics of the tables that may be split are read: the Pass 1 keeps those of thousands of tables
+    // the cascade absorbs, and copying them all was most of the time of a split (#217: 0.6 s on OpenFoodFacts).
+    let candidates: std::collections::HashSet<&str> = schemas
+        .iter()
+        .filter(|s| may_split(s))
+        .map(|s| s.name.as_str())
+        .collect();
+    let observed = observed_keys_by_table(
+        stats
+            .iter()
+            .filter(|s| candidates.contains(s.table_name.as_str())),
+    );
     let mut extra_schemas: Vec<TableSchema> = Vec::new();
     // Toutes les tables déjà nommées à ce stade — sert à garantir l'unicité des noms de
     // compagnon `_pivot` synthétiques (mis à jour au fil des créations pour couvrir aussi
@@ -52,13 +64,7 @@ pub(super) fn apply_wide_table_strategies(
         schemas.iter().map(|s| s.name.clone()).collect();
 
     for schema in schemas.iter_mut() {
-        // [issue #45, finding 6] A table the cascade already fused (SiblingCollapse…) is never
-        // split again: its statistics are those of the pre-fusion tables, not of its columns. Nor
-        // is a table the TOML or the UI gave a strategy, `columns` included (#200).
-        if !matches!(schema.inferred_strategy, InferredStrategy::Columns)
-            || schema.toml_override().is_some()
-            || schema.ui_override().is_some()
-        {
+        if !may_split(schema) {
             continue;
         }
         let Some(keys) = observed.get(schema.name.as_str()) else {
@@ -82,6 +88,15 @@ pub(super) const fn build_finalizer_config(finalizer: &SchemaFinalizer) -> Final
 pub(super) struct FinalizerConfig {
     wide_column_threshold: usize,
     stable_threshold: f64,
+}
+
+/// [issue #45, finding 6] A table the cascade already fused (`SiblingCollapse`…) is never split again: its statistics
+/// are those of the pre-fusion tables, not of its columns. Nor is a table the TOML or the UI gave a strategy,
+/// `columns` included (#200).
+const fn may_split(schema: &TableSchema) -> bool {
+    matches!(schema.inferred_strategy, InferredStrategy::Columns)
+        && schema.toml_override().is_none()
+        && schema.ui_override().is_none()
 }
 
 /// What `apply_wide_strategy` measured on a wide table, for the strategy branches.

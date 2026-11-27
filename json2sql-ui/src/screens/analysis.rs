@@ -132,12 +132,10 @@ pub fn AnalysisScreen(mut state: Signal<AppState>) -> Element {
                 if s.project.group_columns {
                     s.schema.group_columns = crate::screens::splittable_tables(
                         &s.schema.schemas,
-                        &s.schema.strategy_overrides,
                         &s.schema.pass1_samples,
                     );
                     let shown = crate::screens::build_effective_schemas(
                         &s.schema.schemas,
-                        &s.schema.strategy_overrides,
                         &s.schema.group_columns,
                         &s.schema.pass1_samples,
                     );
@@ -171,7 +169,6 @@ pub fn AnalysisScreen(mut state: Signal<AppState>) -> Element {
         let s = state.read();
         crate::screens::build_effective_schemas(
             &s.schema.schemas,
-            &s.schema.strategy_overrides,
             &s.schema.group_columns,
             &s.schema.pass1_samples,
         )
