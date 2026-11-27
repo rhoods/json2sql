@@ -31,6 +31,9 @@ symbols:
   - rederive
   - SchemaState::set_pass1
   - SchemaState::set_derived
+  - SchemaState::selected_positions
+  - SchemaState::last_position
+  - SchemaState::selected_originals
   - run_before_split
   - run_parallel_before_split
   - AppState::clear_snapshot
@@ -120,7 +123,7 @@ split, #217), puis confie la Pass 2 à un **sous-processus**, `json2sql-worker`
 | Nouvelle stratégie ou nouvel override | badges : `strategy_label`, `strategy_badge`, `user_override_badge` ; boutons de `StrategyScreen` ; interrupteurs de `SetupScreen` | oui pour les badges (`match` sans cas par défaut), **non** pour les boutons et interrupteurs |
 | Nouvel événement de progression | `ProgressEvent`, `AppState::apply_progress_event` | oui (`match` sans cas par défaut) |
 | Nouveau style | une classe dans `assets/styles.css`, chargée par `design_css` | **non** : les classes sont des chaînes |
-| Liste de tables, sélection | `build_table_rows` (ce qui s'affiche), `TableListPanel` (l'affichage), `SchemaState::apply_click`, `SchemaState::apply_shift_click`, `select_children_visible` (la sélection) | non : sélection par index (§ 3) |
+| Liste de tables, sélection | `build_table_rows` (ce qui s'affiche), `TableListPanel` (l'affichage), `SchemaState::apply_click`, `SchemaState::apply_shift_click`, `select_children_visible` (la sélection, par nom de table) | non : les positions viennent des noms au rendu (§ 3) |
 | Ce que montrent Strategy, Preview et l'import | `build_effective_schemas`, `display_schemas`, `splittable_tables`, `group_preview` | non |
 
 Les écrans, un par variante d'`AppScreen` :
@@ -184,21 +187,23 @@ AppState::cancel : arrête la Pass 1 ou le worker (WorkerKillHandle), SchemaStat
 
 **Remises à zéro.**
 
-- **`SchemaState::clear` remet les champs un par un**, pas avec `Default`. Un nouveau champ de `SchemaState` est
-  signalé dans `Default` (un littéral), pas dans `SchemaState::clear` : oublié là, il garde la valeur de l'analyse
-  précédente après `AppState::cancel` ou `AppState::clear_snapshot`.
+- **`SchemaState::clear` repart de `Default`** (dérivé, #217) : un nouveau champ de `SchemaState` est remis à zéro
+  par `AppState::cancel` et `AppState::clear_snapshot` sans rien écrire de plus.
 - **Changer d'écran ne remet rien à zéro.** Seul `AppState::cancel` le fait. Le fil d'Ariane « Setup » de Strategy
   et de Preview change seulement `screen`. Si l'utilisateur choisit alors un autre fichier et relance l'analyse,
   `AnalysisScreen` remplace les schémas mais garde les overrides, la sélection et les cases des groupes (si
   l'option « Column groups » est décochée). Les overrides, rangés par nom de table, s'appliquent en silence aux
   tables du nouveau fichier qui portent le même nom.
 
-**Sélection par index.** La sélection (`selected_table_indices`, `last_selected_idx`) est une liste de positions,
-pas de noms. Or les écrans indexent des listes différentes :
+**Sélection par nom (#217 U2).** La sélection (`selected_tables`, `last_selected`) garde des noms de table : un
+schéma dérivé de nouveau (TOML changé) peut ajouter ou retirer des tables, ce qui décalerait des positions. Chaque
+écran traduit les noms en positions de la liste qu'il affiche, au rendu (`SchemaState::selected_positions`,
+`SchemaState::last_position`) :
 
-- Strategy indexe `display_schemas` : les tables d'origine, puis les tables de groupe ajoutées à la fin ;
-- Preview indexe `build_effective_schemas`, qui retire les tables Skip : la même position y désigne une autre table ;
-- `select_children_visible` reçoit les tables d'origine, sans les tables de groupe.
+- Strategy affiche `display_schemas` : les tables d'origine, puis les tables de groupe ajoutées à la fin ;
+- Preview affiche `build_effective_schemas`, qui retire les tables Skip ;
+- les boutons de stratégie ne prennent que les tables du schéma dérivé (`SchemaState::selected_originals`), pas les
+  tables de groupe.
 
 Une position qui sort de la liste fait paniquer l'écran (corrigé pour Strategy dans `e6b5fa6`, en filtrant les
 positions trop grandes). Toute nouvelle liste affichée doit dire quelle liste elle indexe.
@@ -302,9 +307,9 @@ Vues en écrivant la fiche, pas tranchées.
    Import, mais pas depuis Strategy et Preview. Voir aussi #70. Réglé par #217 (U1) : « ‹ Analysis » ne relance
    plus la Pass 1 (seul « Start Analysis » la remet à zéro, `AppState::start_analysis`), et `resume_socket` est vidé
    avec le worker à la fin de l'import (`AppState::worker_exited`).
-3. **`SchemaState::clear` recopie `Default` champ par champ.** `AppState::load_snapshot` ne relit pas
-   `overflow_warnings`, pourtant écrit dans le snapshot : les avertissements de débordement disparaissent au
-   rechargement.
+3. ~~**`SchemaState::clear` recopie `Default` champ par champ.**~~ Il repart de `Default` depuis #217.
+   `AppState::load_snapshot` ne relit pas `overflow_warnings`, pourtant écrit dans le snapshot : les avertissements
+   de débordement d'un snapshot déjà coupé disparaissent au rechargement (le split au chargement donne les siens).
 4. ~~**Un champ jamais écrit.**~~ `config_warnings` de `SchemaState` est rempli depuis #217 par le TOML du projet
    (Pass 1 ou Load) : la bannière de Strategy l'affiche. (`absorbed_names` est désormais calculé, #130.)
 5. **Hooks après un `return` anticipé** dans `PreviewScreen` (§ 3).
@@ -313,5 +318,5 @@ Vues en écrivant la fiche, pas tranchées.
    une fonction `theme::css()` et le sélecteur de répertoire temporaire, qui n'existent plus ; `UserOverride` y est
    absent.
 
-Déjà suivi ailleurs : les seuils de la Pass 1 (#112) ; la sélection par index, les boutons et interrupteurs écrits un
-par un, la notice « CLI only » et l'ergonomie générale (#94).
+Déjà suivi ailleurs : les seuils de la Pass 1 (#112) ; les boutons et interrupteurs écrits un par un, la notice
+« CLI only » et l'ergonomie générale (#94).

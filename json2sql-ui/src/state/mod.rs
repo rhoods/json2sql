@@ -26,7 +26,6 @@
 //! - fn `ProjectState::default` — valeurs par défaut (host localhost, `pass2_parallel` selon CPU)
 //! - fn `ProjectState::is_complete` — vérifie que la source + la config PG sont prêtes pour un import
 //! - struct `SchemaState` — état des écrans Analysis/Strategy/Preview (schémas, overrides, sélection)
-//! - fn `SchemaState::default` — valeurs par défaut (sélection initiale sur la table 0)
 //! - fn `SchemaState::set_pass1` — pose la couche Pass 1 (avant TOML et split, #217 U2)
 //! - fn `SchemaState::set_derived` — remplace le schéma montré par celui dérivé, garde les choix de Strategy (#217 U2)
 //! - fn `SchemaState::clear` — réinitialise l'état schéma (nouveau fichier / annulation)
@@ -386,7 +385,7 @@ impl ProjectState {
 // SchemaState — Screens 2, 3, 4 (Analysis, Strategy, Preview)
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct SchemaState {
     pub pass1_progress: Pass1Progress,
     /// Schemas of the Pass 1 or of the snapshot, before the TOML and the split: never changed once set (#217 U2).
@@ -404,10 +403,10 @@ pub struct SchemaState {
     /// Presence and values of the wide tables in the Pass 1 sample (#91, phase 2): kept for the snapshot and the
     /// data signals of the column groups.
     pub pass1_samples: Vec<json2sql::schema::grouping::sample::StoredSample>,
-    /// Set of table indices currently selected in the Strategy panel.
-    pub selected_table_indices: HashSet<usize>,
-    /// Index of the last table clicked — drives center/right panels.
-    pub last_selected_idx: usize,
+    /// Names of the tables selected in the Strategy panel: by name, so that a schema derived again keeps them (#217).
+    pub selected_tables: HashSet<String>,
+    /// Name of the last table clicked — drives center/right panels; empty: the first table.
+    pub last_selected: String,
     pub truncated_names: Vec<TruncatedName>,
     pub column_collisions: Vec<ColumnCollision>,
     /// Statistics of the Pass 1 or of the snapshot, before the TOML: never changed once set (#217 U2).
@@ -419,29 +418,6 @@ pub struct SchemaState {
     /// JSON format detected during Pass 1, or loaded from snapshot. Used to skip
     /// re-detection in Pass 2 and to persist the format when saving the snapshot.
     pub detected_format: Option<json2sql::io::reader::JsonFormat>,
-}
-
-impl Default for SchemaState {
-    fn default() -> Self {
-        Self {
-            pass1_progress: Pass1Progress::default(),
-            pass1_schemas: Vec::new(),
-            schemas: Vec::new(),
-            stats: Vec::new(),
-            overflow_warnings: Vec::new(),
-            strategy_overrides: HashMap::new(),
-            group_columns: BTreeSet::new(),
-            pass1_samples: Vec::new(),
-            selected_table_indices: HashSet::from([0]),
-            last_selected_idx: 0,
-            truncated_names: Vec::new(),
-            column_collisions: Vec::new(),
-            pass1_stats: Vec::new(),
-            schema_snapshot_loaded: false,
-            config_warnings: Vec::new(),
-            detected_format: None,
-        }
-    }
 }
 
 impl SchemaState {
@@ -472,22 +448,7 @@ impl SchemaState {
     }
 
     fn clear(&mut self) {
-        self.pass1_schemas = Vec::new();
-        self.schemas = Vec::new();
-        self.stats = Vec::new();
-        self.overflow_warnings = Vec::new();
-        self.strategy_overrides = HashMap::new();
-        self.group_columns = BTreeSet::new();
-        self.pass1_samples = Vec::new();
-        self.truncated_names = Vec::new();
-        self.column_collisions = Vec::new();
-        self.pass1_stats = Vec::new();
-        self.pass1_progress = Pass1Progress::default();
-        self.selected_table_indices = HashSet::from([0]);
-        self.last_selected_idx = 0;
-        self.schema_snapshot_loaded = false;
-        self.config_warnings = Vec::new();
-        self.detected_format = None;
+        *self = Self::default();
     }
 }
 
@@ -550,8 +511,8 @@ impl AppState {
         self.schema.pass1_progress.rows_scanned = snapshot.total_rows;
         self.schema.pass1_progress.done = true;
         self.schema.schema_snapshot_loaded = true;
-        self.schema.selected_table_indices = HashSet::from([0]);
-        self.schema.last_selected_idx = 0;
+        self.schema.selected_tables = HashSet::new();
+        self.schema.last_selected = String::new();
         self.schema.detected_format = snapshot.detected_format;
     }
 
@@ -1024,9 +985,11 @@ mod tests {
         let s = SchemaState::default();
         assert!(s.schemas.is_empty());
         assert!(!s.schema_snapshot_loaded);
-        assert_eq!(s.last_selected_idx, 0);
-        assert_eq!(s.selected_table_indices.len(), 1);
-        assert!(s.selected_table_indices.contains(&0));
+        assert_eq!(s.last_selected, "");
+        assert!(
+            s.selected_tables.is_empty(),
+            "nothing selected: the first table is shown"
+        );
         assert!(s.truncated_names.is_empty());
         assert!(s.column_collisions.is_empty());
         assert!(s.pass1_stats.is_empty());

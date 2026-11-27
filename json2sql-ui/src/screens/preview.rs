@@ -61,11 +61,8 @@ pub fn PreviewScreen(mut state: Signal<AppState>) -> Element {
     let mut right_collapsed: Signal<bool> = use_signal(|| false);
 
     let pg_schema = state.read().project.pg_schema.clone();
-    let idx = state
-        .read()
-        .schema
-        .last_selected_idx
-        .min(schemas.len().saturating_sub(1));
+    let idx = state.read().schema.last_position(&schemas);
+    let shown_names: Vec<String> = schemas.iter().map(|t| t.name.clone()).collect();
 
     let selected = &schemas[idx];
     let ddl = generate_ddl_preview(selected, &pg_schema);
@@ -214,9 +211,9 @@ pub fn PreviewScreen(mut state: Signal<AppState>) -> Element {
                             show_checkboxes: false,
                             on_select_children: move |_| {},
                             on_select: move |(i, _): (usize, _)| {
-                                let mut s = state.write();
-                                s.schema.selected_table_indices = std::collections::HashSet::from([i]);
-                                s.schema.last_selected_idx = i;
+                                if let Some(name) = shown_names.get(i) {
+                                    state.write().schema.select_only(name);
+                                }
                             },
                         }
                     }

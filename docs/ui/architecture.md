@@ -60,8 +60,9 @@ Fonctions du TOML (#217, `state/mod.rs`) :
 - `rederive(state)` (`screens/common/overrides.rs`) — lance `derive` hors du rendu après une Pass 1, un Load ou un changement de TOML, et pose le résultat (`SchemaState::set_derived`). Les avertissements vont dans `SchemaState.config_warnings` (bannière de Strategy)
 
 Méthodes de sélection (sur `SchemaState`, champ `schema: SchemaState`) :
-- `apply_click(i, ctrl)` — clic simple ou Ctrl+clic : sélectionne `i` seul, ou toggle dans la sélection existante
-- `apply_shift_click(i, anchor, visible_indices)` — Shift+clic : remplace la sélection par la plage `[anchor..i]` restreinte aux indices visibles
+- `apply_click(name, ctrl)` — clic simple ou Ctrl+clic : sélectionne la table seule, ou l'ajoute / la retire de la sélection (par nom, #217)
+- `apply_shift_click(name, anchor, visible)` — Shift+clic : remplace la sélection par les tables visibles entre `anchor` et `name`, dans l'ordre affiché
+- `selected_positions(list)` / `last_position(list)` — positions de la sélection dans la liste qu'un écran affiche, au rendu
 - `apply_sibling_merge(key_col_name)` — appelle `build_keyed_pivot_from_siblings` sur la sélection courante, écrit `KeyedPivot`/`MultiKeyedPivot` sur le parent et `Ignore` sur les siblings absorbés, reset la sélection sur le parent
 
 Fonctions libres :

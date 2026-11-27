@@ -102,7 +102,7 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
     let mut picking_save: Signal<bool> = use_signal(|| false);
     let mut banner_dismissed: Signal<bool> = use_signal(|| false);
     let mut cfg_banner_dismissed: Signal<bool> = use_signal(|| false);
-    let mut anchor_idx: Signal<usize> = use_signal(|| 0);
+    let mut anchor: Signal<String> = use_signal(String::new);
 
     // ── Derived snapshot ──────────────────────────────────────────────────
     // The original tables (the indices of the state point into them), then the group tables of the ticked tables,
@@ -117,15 +117,10 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
     );
     let overflow_warnings = state.read().schema.overflow_warnings.clone();
     let config_warnings = state.read().schema.config_warnings.clone();
-    // the indices of group tables that are no longer listed (column groups unticked) are dropped (#91)
-    let selected_indices: std::collections::HashSet<usize> = state
-        .read()
-        .schema
-        .selected_table_indices
-        .iter()
-        .copied()
-        .filter(|&i| i < schemas.len())
-        .collect();
+    // The selection is kept by name (#217 U2): its positions in the list shown; a group table no longer listed (column
+    // groups unticked) drops out (#91).
+    let selected_indices = state.read().schema.selected_positions(&schemas);
+    let shown_names: Vec<String> = schemas.iter().map(|t| t.name.clone()).collect();
     // Children absorbed by a Pivot/Jsonb parent: not imported, badged "merged" (#130).
     let absorbed_names = crate::screens::absorbed_names(&originals, &overrides_snap);
 
@@ -149,11 +144,7 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
         };
     }
 
-    let idx = state
-        .read()
-        .schema
-        .last_selected_idx
-        .min(schemas.len().saturating_sub(1));
+    let idx = state.read().schema.last_position(&schemas);
     let selected_table = &schemas[idx];
     let eff_strategy = selected_table.effective_strategy();
     let inferred_strategy = &*eff_strategy;
@@ -239,8 +230,14 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
         .filter(|r| r.visible)
         .map(|r| r.index)
         .collect();
-    let vi_all = visible_indices.clone();
-    let vi_children = visible_indices.clone();
+    // the visible rows by name, in the order shown: what the selection handlers work on (#217 U2)
+    let visible_names: Vec<String> = visible_indices
+        .iter()
+        .map(|&i| shown_names[i].clone())
+        .collect();
+    let vi_all = visible_names.clone();
+    let vi_children = visible_names.clone();
+    let row_names = shown_names.clone();
 
     // ── Render ────────────────────────────────────────────────────────────
     rsx! {
@@ -430,10 +427,9 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
                                     title: "Select all visible",
                                     onclick: move |_| {
                                         let mut s = state.write();
-                                        s.schema.selected_table_indices =
-                                            vi_all.iter().copied().collect();
-                                        if let Some(&last) = vi_all.last() {
-                                            s.schema.last_selected_idx = last;
+                                        s.schema.selected_tables = vi_all.iter().cloned().collect();
+                                        if let Some(last) = vi_all.last() {
+                                            s.schema.last_selected.clone_from(last);
                                         }
                                     },
                                     "⊕ all"
@@ -445,28 +441,30 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
                                 TableListPanel {
                                     rows: table_rows,
                                     show_checkboxes: true,
-                                    on_select_children: move |i| {
+                                    on_select_children: move |i: usize| {
+                                        let Some(parent) = row_names.get(i).cloned() else { return };
                                         let s = state.read();
                                         let children = select_children_visible(
-                                            &s.schema.schemas, i, &vi_children,
+                                            &s.schema.schemas, &parent, &vi_children,
                                         );
                                         drop(s);
                                         if !children.is_empty() {
                                             let mut s = state.write();
-                                            s.schema.selected_table_indices = children;
-                                            s.schema.last_selected_idx = i;
+                                            s.schema.selected_tables = children;
+                                            s.schema.last_selected = parent;
                                         }
                                     },
                                     on_select: move |(i, modifiers): (usize, Modifiers)| {
+                                        let Some(name) = shown_names.get(i).cloned() else { return };
                                         let shift = modifiers.contains(Modifiers::SHIFT);
                                         let ctrl  = modifiers.contains(Modifiers::CONTROL)
                                             || modifiers.contains(Modifiers::META);
                                         if shift {
-                                            let anchor = *anchor_idx.read();
-                                            state.write().schema.apply_shift_click(i, anchor, &visible_indices);
+                                            let from = anchor.read().clone();
+                                            state.write().schema.apply_shift_click(&name, &from, &visible_names);
                                         } else {
-                                            state.write().schema.apply_click(i, ctrl);
-                                            anchor_idx.set(i);
+                                            state.write().schema.apply_click(&name, ctrl);
+                                            anchor.set(name);
                                         }
                                     },
                                 }
@@ -481,9 +479,8 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
                                         button {
                                             class: "btn ghost sm",
                                             onclick: move |_| {
-                                                let last = state.read().schema.last_selected_idx;
-                                                state.write().schema.selected_table_indices =
-                                                    std::collections::HashSet::from([last]);
+                                                let last = state.read().schema.last_selected.clone();
+                                                state.write().schema.select_only(&last);
                                             },
                                             "Clear"
                                         }
@@ -661,10 +658,7 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
                                     onclick: move |_| {
                                         let mut s = state.write();
                                         if is_multi {
-                                            let names: Vec<String> = s.schema.selected_table_indices
-                                                .iter()
-                                                .filter_map(|&i| s.schema.schemas.get(i).map(|t| t.name.clone()))
-                                                .collect();
+                                            let names = s.schema.selected_originals();
                                             for name in names {
                                                 s.schema.strategy_overrides.remove(&name);
                                             }
@@ -719,9 +713,7 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
                                                 onclick: move |_| {
                                                     let names: Vec<String> = {
                                                         let s = state.read();
-                                                        s.schema.selected_table_indices.iter()
-                                                            .filter_map(|&i| s.schema.schemas.get(i).map(|t| t.name.clone()))
-                                                            .collect()
+                                                        s.schema.selected_originals()
                                                     };
                                                     let mut s = state.write();
                                                     for n in names { s.schema.strategy_overrides.remove(&n); }
@@ -739,9 +731,7 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
                                                 onclick: move |_| {
                                                     let names: Vec<String> = {
                                                         let s = state.read();
-                                                        s.schema.selected_table_indices.iter()
-                                                            .filter_map(|&i| s.schema.schemas.get(i).map(|t| t.name.clone()))
-                                                            .collect()
+                                                        s.schema.selected_originals()
                                                     };
                                                     let mut s = state.write();
                                                     for n in names { s.schema.strategy_overrides.insert(n, UserOverride::Jsonb); }
@@ -759,9 +749,7 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
                                                 onclick: move |_| {
                                                     let names: Vec<String> = {
                                                         let s = state.read();
-                                                        s.schema.selected_table_indices.iter()
-                                                            .filter_map(|&i| s.schema.schemas.get(i).map(|t| t.name.clone()))
-                                                            .collect()
+                                                        s.schema.selected_originals()
                                                     };
                                                     let mut s = state.write();
                                                     for n in names { s.schema.strategy_overrides.insert(n, UserOverride::Pivot); }
@@ -779,9 +767,7 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
                                                 onclick: move |_| {
                                                     let names: Vec<String> = {
                                                         let s = state.read();
-                                                        s.schema.selected_table_indices.iter()
-                                                            .filter_map(|&i| s.schema.schemas.get(i).map(|t| t.name.clone()))
-                                                            .collect()
+                                                        s.schema.selected_originals()
                                                     };
                                                     let mut s = state.write();
                                                     for n in names { s.schema.strategy_overrides.insert(n, UserOverride::Skip); }
@@ -808,8 +794,7 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
                                                 onclick: move |_| {
                                                     let names: Vec<String> = {
                                                         let s = state.read();
-                                                        s.schema.selected_table_indices.iter()
-                                                            .filter_map(|&i| s.schema.schemas.get(i).map(|t| t.name.clone()))
+                                                        s.schema.selected_originals().into_iter()
                                                             .filter(|n| matches!(
                                                                 group_preview(&s.schema.schemas, &s.schema.strategy_overrides, &s.schema.group_columns, &s.schema.pass1_samples, n),
                                                                 GroupPreview::Groups(_)
@@ -830,9 +815,7 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
                                                 onclick: move |_| {
                                                     let names: Vec<String> = {
                                                         let s = state.read();
-                                                        s.schema.selected_table_indices.iter()
-                                                            .filter_map(|&i| s.schema.schemas.get(i).map(|t| t.name.clone()))
-                                                            .collect()
+                                                        s.schema.selected_originals()
                                                     };
                                                     let mut s = state.write();
                                                     for n in names { s.schema.group_columns.remove(&n); }
