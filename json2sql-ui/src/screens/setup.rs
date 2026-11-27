@@ -5,9 +5,7 @@
 //!
 //! Fonctions :
 //! - fn `SetupScreen` — composant : les 4 accordéons (source, sorties optionnelles, cible PG, options avancées), lance le picker de fichier et déclenche le test de connexion
-//! - fn `load_snapshot_into` — charge un snapshot avec le TOML du projet puis le split, dans l'état ; l'erreur du TOML à afficher (#217)
-//! - fn `put_snapshot` — met le snapshot chargé dans l'état, avec les avertissements de son TOML et les tables à cocher
-//! - fn `reload_snapshot` — recharge le snapshot chargé quand le TOML du projet change, sans Pass 1 (#217)
+//! - fn `load_snapshot_into` — charge un snapshot comme Pass 1 de l'état, dérive le schéma avec le TOML du projet et coche les tables des groupes ; l'erreur du TOML à afficher (#217)
 //! - fn `PgConnectionForm` — composant : formulaire de connexion `PostgreSQL` (hôte/port/base/identifiants)
 #![allow(clippy::disallowed_methods, clippy::derive_partial_eq_without_eq)]
 use dioxus::prelude::*;
@@ -382,13 +380,17 @@ pub fn SetupScreen(mut state: Signal<AppState>) -> Element {
                                                 PickResult::Selected(path) => {
                                                     let checked = path.clone();
                                                     let res = tokio::task::spawn_blocking(move || {
-                                                        json2sql::schema::config::SchemaConfig::from_file(&checked)
+                                                        crate::state::read_toml_doc(&checked)
                                                     }).await;
                                                     match res {
-                                                        Ok(Ok(_)) => {
-                                                            state.write().project.schema_config = Some(path);
+                                                        Ok(Ok(doc)) => {
+                                                            {
+                                                                let mut s = state.write();
+                                                                s.project.schema_config = Some(path);
+                                                                s.project.toml_doc = doc;
+                                                            }
                                                             crate::config::try_save(&state.read().project);
-                                                            toml_error.set(reload_snapshot(state).await);
+                                                            toml_error.set(crate::screens::rederive(state).await);
                                                         }
                                                         Ok(Err(e)) => toml_error.set(Some(format!("Failed: {e}"))),
                                                         Err(_) => toml_error.set(Some("Task panicked".to_string())),
@@ -407,9 +409,13 @@ pub fn SetupScreen(mut state: Signal<AppState>) -> Element {
                                         button {
                                             class: "btn ghost sm",
                                             onclick: move |_| async move {
-                                                state.write().project.schema_config = None;
+                                                {
+                                                    let mut s = state.write();
+                                                    s.project.schema_config = None;
+                                                    s.project.toml_doc = toml_edit::Document::new();
+                                                }
                                                 crate::config::try_save(&state.read().project);
-                                                toml_error.set(reload_snapshot(state).await);
+                                                toml_error.set(crate::screens::rederive(state).await);
                                             },
                                             "✕"
                                         }
@@ -875,49 +881,26 @@ pub fn SetupScreen(mut state: Signal<AppState>) -> Element {
 // Sub-component: PostgreSQL connection form (step-body of step 3)
 // ---------------------------------------------------------------------------
 
-/// Load the snapshot at `path` with the TOML of the project, then the split (`load_snapshot_with_toml`), into the
-/// state. `Err`: the snapshot did not load; `Ok(Some)`: it did, without the TOML, which failed (#217).
+/// Load the snapshot at `path` into the state as its Pass 1, then derive the schema with the TOML of the project and
+/// tick the tables for column groups. `Err`: the snapshot did not load; `Ok(Some)`: it did, without the TOML, which
+/// failed (#217).
 #[allow(clippy::future_not_send)] // Dioxus signals are not Send: the handlers run on the local executor
 async fn load_snapshot_into(
-    state: Signal<AppState>,
-    path: std::path::PathBuf,
-) -> Result<Option<String>, String> {
-    let config =
-        crate::state::pass1_registry_config(state.read().project.disabled_strategies.clone());
-    let toml = state.read().project.schema_config.clone();
-    let loaded = path.clone();
-    let res = tokio::task::spawn_blocking(move || {
-        crate::state::load_snapshot_with_toml(&loaded, toml.as_deref(), &config)
-    })
-    .await;
-    match res {
-        Ok(Ok((snap, toml_res))) => Ok(put_snapshot(state, path, snap, toml_res)),
-        Ok(Err(e)) => Err(format!("Failed: {e}")),
-        Err(_) => Err("Task panicked".to_string()),
-    }
-}
-
-/// The loaded snapshot into the state, with the warnings of its TOML and the tables to tick (`group_columns`).
-/// Returns the error of the TOML to show.
-fn put_snapshot(
     mut state: Signal<AppState>,
     path: std::path::PathBuf,
-    snap: json2sql::schema::persistence::SchemaSnapshot,
-    toml_res: json2sql::error::Result<Vec<json2sql::schema::config::ConfigWarning>>,
-) -> Option<String> {
-    let mut s = state.write();
-    s.load_snapshot(snap);
-    s.schema.snapshot_path = Some(path);
-    let (warnings, toml_err) = match toml_res {
-        Ok(warnings) => (warnings, None),
-        Err(e) => (
-            Vec::new(),
-            Some(format!(
-                "Failed: {e} — the snapshot is loaded without the TOML"
-            )),
-        ),
+) -> Result<Option<String>, String> {
+    let snap = match tokio::task::spawn_blocking(move || json2sql::schema::persistence::load(&path))
+        .await
+    {
+        Ok(Ok(snap)) => snap,
+        Ok(Err(e)) => return Err(format!("Failed: {e}")),
+        Err(_) => return Err("Task panicked".to_string()),
     };
-    s.schema.config_warnings = warnings;
+    state.write().load_snapshot(snap);
+    let toml_err = crate::screens::rederive(state)
+        .await
+        .map(|e| format!("Failed: {e} — the snapshot is loaded without the TOML"));
+    let mut s = state.write();
     if s.project.group_columns {
         let ticked = crate::screens::splittable_tables(
             &s.schema.schemas,
@@ -926,15 +909,7 @@ fn put_snapshot(
         );
         s.schema.group_columns.extend(ticked);
     }
-    toml_err
-}
-
-/// After the TOML of the project changed: reload the snapshot loaded, if any, so that the new TOML applies to it
-/// without Pass 1 (the choices made since the load go back to those of the snapshot). Returns the error to show.
-#[allow(clippy::future_not_send)] // see load_snapshot_into
-async fn reload_snapshot(state: Signal<AppState>) -> Option<String> {
-    let path = state.read().schema.snapshot_path.clone()?;
-    load_snapshot_into(state, path).await.unwrap_or_else(Some)
+    Ok(toml_err)
 }
 
 #[component]

@@ -15,8 +15,9 @@
 //! - fn `PgConfig::is_complete` — vérifie que les champs de connexion sont renseignés
 //! - fn `format_bytes` — formate un nombre d'octets en unités SI lisibles
 //! - fn `pass1_registry_config` — seuils de la Pass 1 de l'IHM, pour la Pass 1 et le split d'un snapshot chargé (#200)
-//! - fn `apply_toml_then_split` — le TOML du projet puis le split des tables larges, dans l'ordre de la CLI, après une Pass 1 ou un snapshot (#217) ; le split a lieu même si le TOML échoue
-//! - fn `load_snapshot_with_toml` — charge un snapshot puis lui applique `apply_toml_then_split` (#217)
+//! - struct `Derived` — le schéma montré et importé, dérivé de la Pass 1 et du TOML du projet (#217 U2)
+//! - fn `derive` — Pass 1 → TOML → split, sur des copies (la Pass 1 ne change jamais) ; le split a lieu même si le TOML échoue
+//! - fn `read_toml_doc` — lit le TOML du projet en document (refusé s'il n'est pas du TOML ou pas une config de schéma)
 //! - struct `Pass1Progress` — état de progression de la Pass 1 (compteurs + logs)
 //! - fn `Pass1Progress::push_log` — ajoute une ligne au ring-buffer de logs
 //! - struct `Pass2Progress` — état de progression de la Pass 2 (compteurs, phases DDL/streaming/contraintes)
@@ -26,6 +27,8 @@
 //! - fn `ProjectState::is_complete` — vérifie que la source + la config PG sont prêtes pour un import
 //! - struct `SchemaState` — état des écrans Analysis/Strategy/Preview (schémas, overrides, sélection)
 //! - fn `SchemaState::default` — valeurs par défaut (sélection initiale sur la table 0)
+//! - fn `SchemaState::set_pass1` — pose la couche Pass 1 (avant TOML et split, #217 U2)
+//! - fn `SchemaState::set_derived` — remplace le schéma montré par celui dérivé, garde les choix de Strategy (#217 U2)
 //! - fn `SchemaState::clear` — réinitialise l'état schéma (nouveau fichier / annulation)
 //! - struct `ImportState` — état de l'écran Import (progression Pass 2)
 //! - struct `UiState` — état de layout réservé (largeurs de panneaux, à venir)
@@ -153,45 +156,48 @@ pub fn format_bytes(b: u64) -> String {
     }
 }
 
-/// The TOML of the project (if any), then the split of the wide tables: the order of the CLI, after a Pass 1 or a
-/// snapshot load (#200, #217). The split runs even when the TOML fails, so that the Pass 1 is never lost.
-pub fn apply_toml_then_split(
-    schemas: &mut Vec<TableSchema>,
-    stats: &mut Vec<ColumnStats>,
-    overflow: &mut Vec<OverflowWarning>,
-    toml: Option<&std::path::Path>,
-    registry: &json2sql::schema::registry::RegistryConfig,
-) -> json2sql::error::Result<Vec<ConfigWarning>> {
-    let warnings = toml.map_or_else(
-        || Ok(Vec::new()),
-        |path| json2sql::schema::config::apply_config_file(schemas, stats, path),
-    );
-    overflow.extend(json2sql::schema::registry::split_wide_tables(
-        schemas, stats, registry,
-    ));
-    warnings
+/// The schema the UI shows and imports, derived from the Pass 1 and the TOML of the project (#217 U2).
+pub struct Derived {
+    pub schemas: Vec<TableSchema>,
+    pub stats: Vec<ColumnStats>,
+    /// Tables the split converted to JSONB (over the 1600-column limit).
+    pub overflow: Vec<OverflowWarning>,
+    /// The warnings of the TOML, or why it did not apply (the split ran anyway).
+    pub warnings: Result<Vec<ConfigWarning>, String>,
 }
 
-/// Load the snapshot at `path`, then the TOML and the split (`apply_toml_then_split`): a CLI snapshot is saved before
-/// both (#200); one the UI saved already has them, and the same TOML changes nothing (#129). The inner result is the
-/// TOML's: when it fails, the snapshot is still loaded, without it.
-pub fn load_snapshot_with_toml(
-    path: &std::path::Path,
-    toml: Option<&std::path::Path>,
+/// The Pass 1 schema (before the TOML and the split), then the TOML of the project, then the split: the order of the
+/// CLI (#200, #217). Works on clones, so that the Pass 1 stays as it is and deriving again gives the same result. The
+/// split runs even when the TOML does not apply, so that the Pass 1 is never lost.
+pub fn derive(
+    pass1_schemas: &[TableSchema],
+    pass1_stats: &[ColumnStats],
+    toml: &toml_edit::Document,
     registry: &json2sql::schema::registry::RegistryConfig,
-) -> json2sql::error::Result<(
-    json2sql::schema::persistence::SchemaSnapshot,
-    json2sql::error::Result<Vec<ConfigWarning>>,
-)> {
-    let mut snap = json2sql::schema::persistence::load(path)?;
-    let warnings = apply_toml_then_split(
-        &mut snap.schemas,
-        &mut snap.stats,
-        &mut snap.overflow_warnings,
-        toml,
-        registry,
-    );
-    Ok((snap, warnings))
+) -> Derived {
+    let mut schemas = pass1_schemas.to_vec();
+    let mut stats = pass1_stats.to_vec();
+    let warnings = toml::from_str::<json2sql::schema::config::SchemaConfig>(&toml.to_string())
+        .map_err(|e| e.to_string())
+        .and_then(|config| {
+            json2sql::schema::config::apply_config(&mut schemas, &mut stats, &config)
+                .map_err(|e| e.to_string())
+        });
+    let overflow = json2sql::schema::registry::split_wide_tables(&mut schemas, &stats, registry);
+    Derived {
+        schemas,
+        stats,
+        overflow,
+        warnings,
+    }
+}
+
+/// The TOML at `path` as the project document: refused when it is not TOML, or not a schema config (#217).
+pub fn read_toml_doc(path: &std::path::Path) -> Result<toml_edit::Document, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    toml::from_str::<json2sql::schema::config::SchemaConfig>(&text).map_err(|e| e.to_string())?;
+    text.parse::<toml_edit::Document>()
+        .map_err(|e| e.to_string())
 }
 
 // ---------------------------------------------------------------------------
@@ -308,6 +314,8 @@ pub struct ProjectState {
     pub anomaly_dir: Option<PathBuf>,
     /// TOML of rules (`--schema-config`) applied after Pass 1 or a snapshot load, before the split (#217).
     pub schema_config: Option<PathBuf>,
+    /// The document of `schema_config`, kept in memory (empty without one): what the derived schema applies (#217 U2).
+    pub toml_doc: toml_edit::Document,
     /// Optional directory for Pass 2 temporary files (default: system temp dir).
     pub temp_dir: Option<PathBuf>,
     /// True while the "Test connection" check is in flight.
@@ -343,6 +351,7 @@ impl Default for ProjectState {
             drop_existing: false,
             anomaly_dir: None,
             schema_config: None,
+            toml_doc: toml_edit::Document::new(),
             temp_dir: None,
             pg_testing: false,
             pg_ok: None,
@@ -380,8 +389,12 @@ impl ProjectState {
 #[derive(Clone, Debug)]
 pub struct SchemaState {
     pub pass1_progress: Pass1Progress,
-    /// Original schemas from pass1 — never mutated after being set.
+    /// Schemas of the Pass 1 or of the snapshot, before the TOML and the split: never changed once set (#217 U2).
+    pub pass1_schemas: Vec<TableSchema>,
+    /// The schema shown and imported: `pass1_schemas`, then the TOML, then the split (`derive`).
     pub schemas: Vec<TableSchema>,
+    /// Statistics of `schemas`: those of the Pass 1, moved to the group tables of the TOML.
+    pub stats: Vec<ColumnStats>,
     /// Tables auto-converted to JSONB (exceeded `PostgreSQL` 1600-column limit).
     pub overflow_warnings: Vec<OverflowWarning>,
     /// User-chosen strategy overrides: `table_name` → `UserOverride`.
@@ -397,11 +410,10 @@ pub struct SchemaState {
     pub last_selected_idx: usize,
     pub truncated_names: Vec<TruncatedName>,
     pub column_collisions: Vec<ColumnCollision>,
+    /// Statistics of the Pass 1 or of the snapshot, before the TOML: never changed once set (#217 U2).
     pub pass1_stats: Vec<ColumnStats>,
     /// True when schemas were loaded from a saved snapshot rather than a live Pass 1 run.
     pub schema_snapshot_loaded: bool,
-    /// The snapshot loaded, reloaded when the TOML of the project changes (#217).
-    pub snapshot_path: Option<PathBuf>,
     /// Warnings from TOML config overrides (unknown table, column, type, strategy).
     pub config_warnings: Vec<ConfigWarning>,
     /// JSON format detected during Pass 1, or loaded from snapshot. Used to skip
@@ -413,7 +425,9 @@ impl Default for SchemaState {
     fn default() -> Self {
         Self {
             pass1_progress: Pass1Progress::default(),
+            pass1_schemas: Vec::new(),
             schemas: Vec::new(),
+            stats: Vec::new(),
             overflow_warnings: Vec::new(),
             strategy_overrides: HashMap::new(),
             group_columns: BTreeSet::new(),
@@ -424,7 +438,6 @@ impl Default for SchemaState {
             column_collisions: Vec::new(),
             pass1_stats: Vec::new(),
             schema_snapshot_loaded: false,
-            snapshot_path: None,
             config_warnings: Vec::new(),
             detected_format: None,
         }
@@ -432,8 +445,36 @@ impl Default for SchemaState {
 }
 
 impl SchemaState {
+    /// The Pass 1 layer, before the TOML and the split; the schema shown is the same until `set_derived` (#217 U2).
+    pub fn set_pass1(&mut self, schemas: Vec<TableSchema>, stats: Vec<ColumnStats>) {
+        self.schemas.clone_from(&schemas);
+        self.stats.clone_from(&stats);
+        self.pass1_schemas = schemas;
+        self.pass1_stats = stats;
+    }
+
+    /// The schema derived from the Pass 1 and the TOML replaces the one shown, with its warnings; the choices of the
+    /// Strategy screen stay. Returns why the TOML did not apply, to show (#217 U2).
+    pub fn set_derived(&mut self, derived: Derived) -> Option<String> {
+        self.schemas = derived.schemas;
+        self.stats = derived.stats;
+        self.overflow_warnings = derived.overflow;
+        match derived.warnings {
+            Ok(warnings) => {
+                self.config_warnings = warnings;
+                None
+            }
+            Err(e) => {
+                self.config_warnings = Vec::new();
+                Some(e)
+            }
+        }
+    }
+
     fn clear(&mut self) {
+        self.pass1_schemas = Vec::new();
         self.schemas = Vec::new();
+        self.stats = Vec::new();
         self.overflow_warnings = Vec::new();
         self.strategy_overrides = HashMap::new();
         self.group_columns = BTreeSet::new();
@@ -445,7 +486,6 @@ impl SchemaState {
         self.selected_table_indices = HashSet::from([0]);
         self.last_selected_idx = 0;
         self.schema_snapshot_loaded = false;
-        self.snapshot_path = None;
         self.config_warnings = Vec::new();
         self.detected_format = None;
     }
@@ -496,14 +536,14 @@ impl AppState {
         // Dedup defensively: snapshots saved before the finalizer fix may contain
         // duplicate table names → add_constraints() would fail with 42P16.
         let mut seen = std::collections::HashSet::new();
-        self.schema.schemas = snapshot
+        let schemas = snapshot
             .schemas
             .into_iter()
             .filter(|s| seen.insert(s.name.clone()))
             .collect();
+        self.schema.set_pass1(schemas, snapshot.stats);
         self.schema.truncated_names = snapshot.truncated_names;
         self.schema.column_collisions = snapshot.column_collisions;
-        self.schema.pass1_stats = snapshot.stats;
         self.schema.strategy_overrides = snapshot.strategy_overrides;
         self.schema.group_columns = snapshot.group_columns.into_iter().collect();
         self.schema.pass1_samples = snapshot.samples;
@@ -774,69 +814,103 @@ mod tests {
         names
     }
 
+    /// The TOML at `path` as the project document.
+    fn doc(toml: &TempFile) -> toml_edit::Document {
+        read_toml_doc(&toml.0).expect("a TOML that parses")
+    }
+
+    /// The derived schema of `r` with `toml`, at the UI thresholds.
+    fn derived(r: &json2sql::pass1::runner::Pass1Result, toml: &toml_edit::Document) -> Derived {
+        derive(
+            &r.schemas,
+            &r.stats,
+            toml,
+            &pass1_registry_config(HashSet::new()),
+        )
+    }
+
     #[test]
     fn without_a_toml_the_wide_table_is_split() {
-        let (mut r, _input, _toml) = wide_pass1("");
-        let warnings = apply_toml_then_split(
-            &mut r.schemas,
-            &mut r.stats,
-            &mut r.overflow_warnings,
-            None,
-            &pass1_registry_config(HashSet::new()),
-        );
-        assert_eq!(warnings.expect("no TOML, no error"), []);
-        assert!(names(&r.schemas).len() > 1, "{:?}", names(&r.schemas));
+        let (r, _input, _toml) = wide_pass1("");
+        let d = derived(&r, &toml_edit::Document::new());
+        assert_eq!(d.warnings.expect("no TOML, no error"), []);
+        assert!(names(&d.schemas).len() > 1, "{:?}", names(&d.schemas));
     }
 
     #[test]
     fn a_table_the_toml_sets_is_not_split_and_its_warnings_come_back() {
-        let (mut r, _input, toml) =
+        let (r, _input, toml) =
             wide_pass1("[items]\nstrategy = \"jsonb\"\n\n[ghost]\nage = \"INTEGER\"\n");
-        let warnings = apply_toml_then_split(
-            &mut r.schemas,
-            &mut r.stats,
-            &mut r.overflow_warnings,
-            Some(&toml.0),
-            &pass1_registry_config(HashSet::new()),
-        );
+        let d = derived(&r, &doc(&toml));
         assert_eq!(
-            warnings.expect("a TOML that parses"),
+            d.warnings.expect("a TOML that applies"),
             [json2sql::schema::config::ConfigWarning::UnknownTable(
                 "ghost".to_string()
             )]
         );
-        assert_eq!(names(&r.schemas), ["items"]);
+        assert_eq!(names(&d.schemas), ["items"]);
         assert_eq!(
-            *r.schemas[0].effective_strategy(),
+            *d.schemas[0].effective_strategy(),
             json2sql::schema::table_schema::InferredStrategy::Jsonb
         );
     }
 
     #[test]
-    fn a_toml_that_fails_still_leaves_a_split_schema() {
-        let (mut r, _input, toml) = wide_pass1("[items\n");
-        let warnings = apply_toml_then_split(
-            &mut r.schemas,
-            &mut r.stats,
-            &mut r.overflow_warnings,
-            Some(&toml.0),
-            &pass1_registry_config(HashSet::new()),
-        );
-        assert!(warnings.is_err());
-        assert!(names(&r.schemas).len() > 1, "{:?}", names(&r.schemas));
+    fn a_toml_that_does_not_parse_is_refused_when_read() {
+        let (_r, _input, toml) = wide_pass1("[items\n");
+        assert!(read_toml_doc(&toml.0).is_err());
     }
 
-    /// The schema of `r` once its TOML and the split are applied, as JSON (comparable).
-    fn finalized(r: &mut json2sql::pass1::runner::Pass1Result, toml: &TempFile) -> String {
-        let warnings = apply_toml_then_split(
-            &mut r.schemas,
-            &mut r.stats,
-            &mut r.overflow_warnings,
-            Some(&toml.0),
-            &pass1_registry_config(HashSet::new()),
+    #[test]
+    fn a_toml_that_fails_to_apply_still_leaves_a_split_schema() {
+        // valid TOML, but not a schema config: a top-level value is not a table section
+        let (r, _input, toml) = wide_pass1("items = 1\n");
+        let text = std::fs::read_to_string(&toml.0).expect("read the TOML");
+        let d = derived(&r, &text.parse().expect("valid TOML"));
+        assert!(d.warnings.is_err());
+        assert!(names(&d.schemas).len() > 1, "{:?}", names(&d.schemas));
+    }
+
+    /// #217 U2: the schema is derived from clones, so deriving again gives the same result and the Pass 1 is kept.
+    #[test]
+    fn deriving_twice_gives_the_same_schema_and_leaves_the_pass1_alone() {
+        let (r, _input, toml) = wide_pass1(JSONB_ITEMS);
+        let before = serde_json::to_string(&r.schemas).expect("serialize");
+        let once = derived(&r, &doc(&toml));
+        let twice = derived(&r, &doc(&toml));
+        assert_eq!(
+            serde_json::to_string(&once.schemas).expect("serialize"),
+            serde_json::to_string(&twice.schemas).expect("serialize")
         );
-        assert_eq!(warnings.expect("a TOML that parses"), []);
-        serde_json::to_string(&r.schemas).expect("serialize")
+        assert_eq!(once.overflow.len(), twice.overflow.len());
+        assert_eq!(
+            serde_json::to_string(&r.schemas).expect("serialize"),
+            before
+        );
+    }
+
+    /// #217 U2: a TOML chosen after a Pass 1 of the UI applies at once, from the Pass 1 kept in memory, and the choices
+    /// of the Strategy screen stay (217a reloaded the snapshot, and did nothing after a live Pass 1).
+    #[test]
+    fn a_toml_changed_after_a_pass1_applies_and_keeps_the_choices() {
+        let (r, _input, toml) = wide_pass1(JSONB_ITEMS);
+        let mut s = SchemaState::default();
+        s.set_pass1(r.schemas.clone(), r.stats.clone());
+        s.strategy_overrides
+            .insert("items_wide".to_string(), UserOverride::Skip);
+        assert_eq!(
+            s.set_derived(derived(&r, &toml_edit::Document::new())),
+            None
+        );
+        assert!(names(&s.schemas).len() > 1, "split without the TOML");
+        assert_eq!(s.set_derived(derived(&r, &doc(&toml))), None);
+        assert_eq!(names(&s.schemas), ["items"]);
+        assert_eq!(s.strategy_overrides.len(), 1, "the choices stay");
+        assert_eq!(
+            names(&s.pass1_schemas),
+            names(&r.schemas),
+            "the Pass 1 stays"
+        );
     }
 
     /// `r` saved as a snapshot (`persistence::save`, as `--schema-output` does).
@@ -856,79 +930,77 @@ mod tests {
         file
     }
 
+    /// The snapshot at `snapshot` loaded in the state, then derived with `toml`, as the Setup screen does.
+    fn derived_from_snapshot(snapshot: &TempFile, toml: &toml_edit::Document) -> SchemaState {
+        let mut s = AppState::default();
+        s.load_snapshot(json2sql::schema::persistence::load(&snapshot.0).expect("load"));
+        let d = derive(
+            &s.schema.pass1_schemas,
+            &s.schema.pass1_stats,
+            toml,
+            &pass1_registry_config(HashSet::new()),
+        );
+        assert_eq!(s.schema.set_derived(d), None);
+        s.schema
+    }
+
     const JSONB_ITEMS: &str = "[items]\nstrategy = \"jsonb\"\n";
 
     #[test]
     fn a_snapshot_loaded_with_the_toml_gives_the_schema_of_a_pass1_with_it() {
-        let (mut direct, _input, toml) = wide_pass1(JSONB_ITEMS);
-        let direct = finalized(&mut direct, &toml);
+        let (r, _input, toml) = wide_pass1(JSONB_ITEMS);
+        let direct = serde_json::to_string(&derived(&r, &doc(&toml)).schemas).expect("serialize");
         // a CLI snapshot: saved before the TOML and the split (#200)
-        let (before, _input2, _) = wide_pass1("");
-        let snapshot = snapshot_of(&before);
-        let (snap, warnings) = load_snapshot_with_toml(
-            &snapshot.0,
-            Some(&toml.0),
-            &pass1_registry_config(HashSet::new()),
-        )
-        .expect("load");
-        assert_eq!(warnings.expect("a TOML that parses"), []);
+        let snapshot = snapshot_of(&r);
+        let s = derived_from_snapshot(&snapshot, &doc(&toml));
         assert_eq!(
-            serde_json::to_string(&snap.schemas).expect("serialize"),
+            serde_json::to_string(&s.schemas).expect("serialize"),
             direct
         );
     }
 
     #[test]
     fn a_snapshot_saved_after_the_toml_reloads_with_it_unchanged() {
-        let (mut r, _input, toml) = wide_pass1(JSONB_ITEMS);
-        let once = finalized(&mut r, &toml);
-        // what Save writes in the UI: the schema after the TOML and the split
-        let snapshot = snapshot_of(&r);
-        let (snap, warnings) = load_snapshot_with_toml(
-            &snapshot.0,
-            Some(&toml.0),
-            &pass1_registry_config(HashSet::new()),
-        )
-        .expect("load");
+        let (r, _input, toml) = wide_pass1(JSONB_ITEMS);
+        let d = derived(&r, &doc(&toml));
+        let once = serde_json::to_string(&d.schemas).expect("serialize");
+        // what Save writes in the UI until #217 U4: the schema after the TOML and the split
+        let saved = json2sql::pass1::runner::Pass1Result {
+            schemas: d.schemas,
+            stats: d.stats,
+            ..r
+        };
+        let snapshot = snapshot_of(&saved);
+        let s = derived_from_snapshot(&snapshot, &doc(&toml));
         assert_eq!(
-            warnings.expect("a TOML that parses"),
-            [],
+            s.config_warnings,
+            [] as [json2sql::schema::config::ConfigWarning; 0],
             "#129: the same override is ignored silently"
         );
-        assert_eq!(
-            serde_json::to_string(&snap.schemas).expect("serialize"),
-            once
-        );
+        assert_eq!(serde_json::to_string(&s.schemas).expect("serialize"), once);
     }
 
-    /// Limit (#217, until the snapshot holds only the Pass 1 in 217b): a snapshot the UI saved is already split, and
-    /// a grid of the TOML is refused on its `AutoSplit` table, with a warning; the CLI does the same (`--schema-input`).
+    /// Limit (#217, until the snapshot holds only the Pass 1 in U4): a snapshot the UI saved is already split, and a
+    /// grid of the TOML is refused on its `AutoSplit` table, with a warning; the CLI does the same (`--schema-input`).
     #[test]
     fn a_grid_of_the_toml_is_refused_on_a_snapshot_already_split() {
-        let (mut r, _input, toml) = wide_pass1("[items]\nsuffix_columns = [\"0\", \"1\", \"2\"]\n");
-        let split = apply_toml_then_split(
-            &mut r.schemas,
-            &mut r.stats,
-            &mut r.overflow_warnings,
-            None,
-            &pass1_registry_config(HashSet::new()),
-        );
-        assert_eq!(split.expect("no TOML, no error"), []);
-        let snapshot = snapshot_of(&r);
-        let (snap, warnings) = load_snapshot_with_toml(
-            &snapshot.0,
-            Some(&toml.0),
-            &pass1_registry_config(HashSet::new()),
-        )
-        .expect("load");
+        let (r, _input, toml) = wide_pass1("[items]\nsuffix_columns = [\"0\", \"1\", \"2\"]\n");
+        let split = derived(&r, &toml_edit::Document::new());
+        let saved = json2sql::pass1::runner::Pass1Result {
+            schemas: split.schemas,
+            stats: split.stats,
+            ..r
+        };
+        let snapshot = snapshot_of(&saved);
+        let s = derived_from_snapshot(&snapshot, &doc(&toml));
         assert!(
             matches!(
-                warnings.expect("a TOML that parses").as_slice(),
+                s.config_warnings.as_slice(),
                 [json2sql::schema::config::ConfigWarning::InvalidOverride { .. }]
             ),
             "the grid is refused with a warning"
         );
-        assert_eq!(names(&snap.schemas), ["items", "items_wide"]);
+        assert_eq!(names(&s.schemas), ["items", "items_wide"]);
     }
 
     // --- Sub-struct defaults ---
@@ -970,13 +1042,20 @@ mod tests {
         use json2sql::schema::config::ConfigWarning;
         let mut s = SchemaState {
             config_warnings: vec![ConfigWarning::UnknownTable("t".to_string())],
+            pass1_schemas: vec![TableSchema::new("t".to_string(), vec!["t".to_string()], 0)],
             ..Default::default()
         };
+        s.stats = s.pass1_stats.clone();
         s.clear();
         assert_eq!(
             s.config_warnings,
             [] as [json2sql::schema::config::ConfigWarning; 0]
         );
+        assert!(
+            s.pass1_schemas.is_empty(),
+            "#217 U2: the Pass 1 layer goes too"
+        );
+        assert!(s.stats.is_empty());
     }
 
     #[test]

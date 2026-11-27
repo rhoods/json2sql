@@ -30,8 +30,8 @@ symbols:
   - apply_overrides
   - apply_overrides_complete
   - apply_config_file
-  - apply_toml_then_split
-  - load_snapshot_with_toml
+  - apply_config
+  - derive
   - apply_strategy_override
   - apply_suffix_columns_override
   - suffix_columns_already_applied
@@ -200,10 +200,12 @@ CLI : run_pipeline
     └─ apply_group_columns (--group-columns, tables cochées du snapshot, column_groups = "auto" ;
                             toml_column_group_tables relit le TOML : groupes propres, puis "auto")
 
-IHM : Pass 1 (AnalysisScreen : run_before_split) ou Load (setup.rs : load_snapshot_with_toml → persistence::load)
-  apply_toml_then_split : apply_config_file (TOML du projet, s'il y en a un) → split_wide_tables
-    avertissements → SchemaState.config_warnings (bannière de Strategy) ; un TOML illisible laisse le schéma sans lui
-  AppState::load_snapshot (Load) ; changer de TOML recharge le snapshot (SchemaState.snapshot_path)
+IHM : Pass 1 (AnalysisScreen : run_before_split) ou Load (setup.rs : persistence::load → AppState::load_snapshot)
+  la Pass 1 est gardée telle quelle (#217 U2) ; derive en part sur une copie, avec le TOML gardé en mémoire :
+  apply_config (TOML du projet, s'il y en a un) → split_wide_tables
+    avertissements → SchemaState.config_warnings (bannière de Strategy) ; un TOML qui ne s'applique pas laisse le
+    schéma sans lui
+  changer de TOML recalcule le schéma depuis la Pass 1 en mémoire (rederive), sans relire le snapshot
   StrategyScreen : boutons Pivot / Jsonb / Skip → strategy_overrides ; Save → SchemaSnapshot → write_snapshot
   build_effective_schemas → apply_user_overrides sur une copie → le worker reçoit les schémas effectifs
 ```

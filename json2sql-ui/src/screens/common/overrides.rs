@@ -13,6 +13,8 @@
 //!   pour affichage (badges, récapitulatif) sans muter les schémas.
 //! - fn `absorbed_names` — noms des tables enfants absorbées par un parent Pivot/Jsonb (#130) :
 //!   absentes du schéma effectif sans être retirées par un `Skip`.
+//! - fn `rederive` — recalcule, hors du rendu, le schéma montré à partir de la Pass 1 gardée en mémoire et du TOML du
+//!   projet (#217 U2).
 use json2sql::schema::grouping::auto::{apply_name_groups, name_proposals};
 use json2sql::schema::grouping::proposal::{Status, TableProposal};
 use json2sql::schema::grouping::sample::StoredSample;
@@ -20,6 +22,37 @@ use json2sql::schema::grouping::suggest::MIN_TABLE_COLUMNS;
 use json2sql::schema::naming::group_table_name;
 use json2sql::schema::table_schema::{TableSchema, UserOverride};
 use std::collections::{BTreeSet, HashMap, HashSet};
+
+use dioxus::prelude::*;
+
+use crate::state::AppState;
+
+/// Derive the schema shown again from the Pass 1 kept in memory and the TOML of the project, off the render: after a
+/// Pass 1, a snapshot load or a change of the TOML (#217 U2). Nothing without a Pass 1. Returns why the TOML did not
+/// apply, to show.
+#[allow(clippy::future_not_send)] // Dioxus signals are not Send: the handlers run on the local executor
+pub async fn rederive(mut state: Signal<AppState>) -> Option<String> {
+    let (pass1, pass1_stats, toml, registry) = {
+        let s = state.read();
+        if s.schema.pass1_schemas.is_empty() {
+            return None;
+        }
+        (
+            s.schema.pass1_schemas.clone(),
+            s.schema.pass1_stats.clone(),
+            s.project.toml_doc.clone(),
+            crate::state::pass1_registry_config(s.project.disabled_strategies.clone()),
+        )
+    };
+    let derived = tokio::task::spawn_blocking(move || {
+        crate::state::derive(&pass1, &pass1_stats, &toml, &registry)
+    })
+    .await;
+    derived.map_or_else(
+        |_| Some("Task panicked".to_string()),
+        |derived| state.write().schema.set_derived(derived),
+    )
+}
 
 /// Apply user strategy overrides (`Pivot | Jsonb | Skip`) to a copy of `schemas`.
 ///

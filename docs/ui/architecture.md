@@ -55,8 +55,9 @@ Méthodes de lifecycle :
 - `load_snapshot()` / `clear_snapshot()` — charge/efface un schéma sauvegardé
 
 Fonctions du TOML (#217, `state/mod.rs`) :
-- `apply_toml_then_split(...)` — le TOML du projet (`ProjectState.schema_config`, gardé dans `last_project.toml`), puis le split des tables larges : appelée à la fin de la Pass 1 (`AnalysisScreen`) ; le split a lieu même si le TOML échoue
-- `load_snapshot_with_toml(path, toml, registry)` — charge un snapshot puis appelle `apply_toml_then_split` ; Setup s'en sert au Load et quand le TOML change (`SchemaState.snapshot_path`). Les avertissements vont dans `SchemaState.config_warnings` (bannière de Strategy)
+- `read_toml_doc(path)` — lit le TOML du projet (`ProjectState.schema_config`, gardé dans `last_project.toml`) en document, gardé dans `ProjectState.toml_doc` ; refusé s'il n'est pas du TOML ou pas une config de schéma
+- `derive(pass1_schemas, pass1_stats, toml, registry)` — le schéma montré : une copie de la Pass 1 (ou du snapshot), puis le TOML, puis le split des tables larges ; le split a lieu même si le TOML échoue. La Pass 1 (`SchemaState.pass1_schemas`, `pass1_stats`) n'est jamais modifiée
+- `rederive(state)` (`screens/common/overrides.rs`) — lance `derive` hors du rendu après une Pass 1, un Load ou un changement de TOML, et pose le résultat (`SchemaState::set_derived`). Les avertissements vont dans `SchemaState.config_warnings` (bannière de Strategy)
 
 Méthodes de sélection (sur `SchemaState`, champ `schema: SchemaState`) :
 - `apply_click(i, ctrl)` — clic simple ou Ctrl+clic : sélectionne `i` seul, ou toggle dans la sélection existante

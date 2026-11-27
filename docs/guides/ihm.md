@@ -26,8 +26,11 @@ symbols:
   - AppState::load_snapshot
   - pass1_registry_config
   - split_wide_tables
-  - apply_toml_then_split
-  - load_snapshot_with_toml
+  - derive
+  - read_toml_doc
+  - rederive
+  - SchemaState::set_pass1
+  - SchemaState::set_derived
   - run_before_split
   - run_parallel_before_split
   - AppState::clear_snapshot
@@ -140,13 +143,19 @@ main : CSS (design_css) + scripts, fenêtre
        ├─ find_active_socket : un worker tourne encore → AppScreen::Resume
        └─ match sur AppScreen (sans cas par défaut) → un écran, qui reçoit le Signal<AppState>
 
-SetupScreen : chaque champ modifié → try_save ; TOML (Schema config) lu au choix, chemin dans ProjectState ;
-             snapshot → load_snapshot_with_toml → apply_toml_then_split (TOML, puis split_wide_tables aux seuils de
-             pass1_registry_config, #200, #217) → AppState::load_snapshot ; changer de TOML recharge le snapshot
+SetupScreen : chaque champ modifié → try_save ; TOML (Schema config) lu au choix par read_toml_doc, gardé en
+             document (ProjectState.toml_doc, chemin dans schema_config) ; snapshot → AppState::load_snapshot (couche
+             Pass 1) → rederive ; changer de TOML → rederive, sans relire le snapshot (#217 U2)
   └─ AnalysisScreen : Pass 1 dans l'IHM (Pass1Config + pass1_registry_config → run_before_split /
-       run_parallel_before_split → apply_toml_then_split) ; avertissements du TOML → config_warnings
+       run_parallel_before_split) → SchemaState::set_pass1, puis derive ; avertissements du TOML → config_warnings
        ├─ ProgressEvent → AppState::apply_progress_event
        └─ résultat → SchemaState (schemas, échantillons…) ; cases des groupes : splittable_tables
+
+Trois couches de SchemaState (#217 U2) :
+  pass1_schemas, pass1_stats   la Pass 1 ou le snapshot, avant le TOML et le split : jamais modifiés
+  ProjectState.toml_doc        le TOML du projet en mémoire (vide sans TOML)
+  schemas, stats               dérivés : derive (copie de la Pass 1 → TOML → split_wide_tables), lancé hors du
+                               rendu par rederive (spawn_blocking) et posé par SchemaState::set_derived
   └─ StrategyScreen : overrides et groupes dans SchemaState ; liste : display_schemas → build_table_rows → TableListPanel
   └─ PreviewScreen : DDL de build_effective_schemas
   └─ ImportScreen : WorkerConfig (schemas = build_effective_schemas) → spawn_worker

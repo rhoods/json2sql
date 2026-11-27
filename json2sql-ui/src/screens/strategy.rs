@@ -281,7 +281,7 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
                                 total_rows: s.schema.pass1_progress.rows_scanned,
                                 truncated_names: s.schema.truncated_names.clone(),
                                 column_collisions: s.schema.column_collisions.clone(),
-                                stats: s.schema.pass1_stats.clone(),
+                                stats: s.schema.stats.clone(),
                                 strategy_overrides: s.schema.strategy_overrides.clone(),
                                 overflow_warnings: s.schema.overflow_warnings.clone(),
                                 detected_format: s.schema.detected_format.clone(),

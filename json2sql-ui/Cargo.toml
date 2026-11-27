@@ -33,6 +33,8 @@ zeroize = "1"
 # Config persistence
 directories-next = "2"
 toml = "0.8"
+# The TOML of the project, kept in memory and edited with its comments (#217); the version `toml` 0.8 already pulls
+toml_edit = "0.20"
 
 # Disk free-space probe (cross-platform: statvfs on Unix, GetDiskFreeSpaceEx on Windows)
 fs2 = "0.4"

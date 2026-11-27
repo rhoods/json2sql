@@ -3118,6 +3118,7 @@ dependencies = [
  "tokio",
  "tokio-postgres",
  "toml",
+ "toml_edit 0.20.2",
  "urlencoding",
  "uuid",
  "zeroize",
