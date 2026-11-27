@@ -16,7 +16,8 @@
 //! - fn `format_bytes` — formate un nombre d'octets en unités SI lisibles
 //! - fn `pass1_registry_config` — seuils de la Pass 1 de l'IHM, pour la Pass 1 et le split d'un snapshot chargé (#200)
 //! - struct `Derived` — le schéma montré et importé, dérivé de la Pass 1 et du TOML du projet (#217 U2)
-//! - fn `derive` — Pass 1 → TOML → split, sur des copies (la Pass 1 ne change jamais) ; le split a lieu même si le TOML échoue
+//! - struct `Pass1Layer` — la couche Pass 1 que lit `derive` : tables, statistiques, échantillon
+//! - fn `derive` — Pass 1 → TOML → split → groupes automatiques, sur des copies (la Pass 1 ne change jamais) ; le split a lieu même si le TOML échoue
 //! - fn `choice_name` — la `strategy` du TOML d'un choix de l'écran Strategy (#217 U3)
 //! - fn `read_toml_doc` — lit le TOML du projet en document (refusé s'il n'est pas du TOML ou pas une config de schéma)
 //! - struct `Pass1Progress` — état de progression de la Pass 1 (compteurs + logs)
@@ -44,7 +45,7 @@
 //! - fn `AppState::apply_worker_result` — applique le résultat lu depuis le fichier JSON du worker
 //! - fn `AppState::apply_progress_event` — dispatch un `ProgressEvent` vers l'état correspondant
 
-use std::collections::{BTreeSet, HashSet, VecDeque};
+use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
 
 use json2sql::io::progress_event::ProgressEvent;
@@ -61,7 +62,7 @@ use crate::worker_client::WorkerKillHandle;
 
 mod project_toml;
 mod selection;
-pub use project_toml::{set_table_strategy, toml_strategies};
+pub use project_toml::{set_table_groups, set_table_strategy, toml_auto_groups, toml_strategies};
 pub use selection::select_children_visible;
 
 // ---------------------------------------------------------------------------
@@ -160,6 +161,13 @@ pub fn format_bytes(b: u64) -> String {
     }
 }
 
+/// The Pass 1 layer that `derive` reads: its tables, their statistics and its sample of rows (#217).
+pub struct Pass1Layer<'a> {
+    pub schemas: &'a [TableSchema],
+    pub stats: &'a [ColumnStats],
+    pub samples: &'a [json2sql::schema::grouping::sample::StoredSample],
+}
+
 /// The schema the UI shows and imports, derived from the Pass 1 and the TOML of the project (#217 U2).
 pub struct Derived {
     pub schemas: Vec<TableSchema>,
@@ -170,24 +178,42 @@ pub struct Derived {
     pub warnings: Result<Vec<ConfigWarning>, String>,
 }
 
-/// The Pass 1 schema (before the TOML and the split), then the TOML of the project, then the split: the order of the
-/// CLI (#200, #217). Works on clones, so that the Pass 1 stays as it is and deriving again gives the same result. The
+/// The Pass 1 schema (before the TOML and the split), then the TOML of the project, then the split, then the automatic
+/// column groups (`all_groups`: the Setup switch, like `--group-columns`): the order of the CLI (#200, #217). Works on
+/// clones, so that the Pass 1 stays as it is and deriving again gives the same result. The
 /// split runs even when the TOML does not apply, so that the Pass 1 is never lost.
 pub fn derive(
-    pass1_schemas: &[TableSchema],
-    pass1_stats: &[ColumnStats],
+    pass1: &Pass1Layer<'_>,
     toml: &toml_edit::Document,
     registry: &json2sql::schema::registry::RegistryConfig,
+    all_groups: bool,
 ) -> Derived {
-    let mut schemas = pass1_schemas.to_vec();
-    let mut stats = pass1_stats.to_vec();
-    let warnings = toml::from_str::<json2sql::schema::config::SchemaConfig>(&toml.to_string())
-        .map_err(|e| e.to_string())
-        .and_then(|config| {
-            json2sql::schema::config::apply_config(&mut schemas, &mut stats, &config)
-                .map_err(|e| e.to_string())
-        });
+    let mut schemas = pass1.schemas.to_vec();
+    let mut stats = pass1.stats.to_vec();
+    let config = toml::from_str::<json2sql::schema::config::SchemaConfig>(&toml.to_string())
+        .map_err(|e| e.to_string());
+    let mut warnings = config.as_ref().map_err(Clone::clone).and_then(|config| {
+        json2sql::schema::config::apply_config(&mut schemas, &mut stats, config)
+            .map_err(|e| e.to_string())
+    });
     let overflow = json2sql::schema::registry::split_wide_tables(&mut schemas, &stats, registry);
+    // The automatic groups come after the split, as in the CLI (#91, #217 U3).
+    match json2sql::schema::grouping::auto::apply_auto_groups(
+        &mut schemas,
+        &mut stats,
+        pass1.samples,
+        config.as_ref().ok(),
+        all_groups,
+        &[],
+    ) {
+        Ok(more) => {
+            if let Ok(w) = warnings.as_mut() {
+                w.extend(more);
+            }
+        }
+        // the only error is a table of over 2000 columns, which the 1600-column guard already turned into JSONB
+        Err(e) => eprintln!("json2sql-ui: column groups not applied: {e}"),
+    }
     Derived {
         schemas,
         stats,
@@ -415,8 +441,6 @@ pub struct SchemaState {
     pub overflow_warnings: Vec<OverflowWarning>,
     /// Number of the last recompute asked (`rederive`): a result for an older one is dropped (#217 U3).
     pub generation: u64,
-    /// Tables the user ticked for column groups (#91): split in the effective schema only, saved in the snapshot.
-    pub group_columns: BTreeSet<String>,
     /// Presence and values of the wide tables in the Pass 1 sample (#91, phase 2): kept for the snapshot and the
     /// data signals of the column groups.
     pub pass1_samples: Vec<json2sql::schema::grouping::sample::StoredSample>,
@@ -547,7 +571,10 @@ impl AppState {
         }
         self.schema.truncated_names = snapshot.truncated_names;
         self.schema.column_collisions = snapshot.column_collisions;
-        self.schema.group_columns = snapshot.group_columns.into_iter().collect();
+        // The tables an older snapshot of the UI ticked for column groups go to the TOML as "auto" (#217).
+        for table in &snapshot.group_columns {
+            set_table_groups(&mut self.project.toml_doc, table, true, false);
+        }
         self.schema.pass1_samples = snapshot.samples;
         self.schema.pass1_progress.rows_scanned = snapshot.total_rows;
         self.schema.pass1_progress.done = true;
@@ -824,12 +851,12 @@ mod tests {
 
     /// The derived schema of `r` with `toml`, at the UI thresholds.
     fn derived(r: &json2sql::pass1::runner::Pass1Result, toml: &toml_edit::Document) -> Derived {
-        derive(
-            &r.schemas,
-            &r.stats,
-            toml,
-            &pass1_registry_config(HashSet::new()),
-        )
+        let layer = Pass1Layer {
+            schemas: &r.schemas,
+            stats: &r.stats,
+            samples: &r.samples,
+        };
+        derive(&layer, toml, &pass1_registry_config(HashSet::new()), false)
     }
 
     #[test]
@@ -964,12 +991,12 @@ mod tests {
     fn derived_from_snapshot(snapshot: &TempFile, toml: &toml_edit::Document) -> SchemaState {
         let mut s = AppState::default();
         s.load_snapshot(json2sql::schema::persistence::load(&snapshot.0).expect("load"));
-        let d = derive(
-            &s.schema.pass1_schemas,
-            &s.schema.pass1_stats,
-            toml,
-            &pass1_registry_config(HashSet::new()),
-        );
+        let layer = Pass1Layer {
+            schemas: &s.schema.pass1_schemas,
+            stats: &s.schema.pass1_stats,
+            samples: &s.schema.pass1_samples,
+        };
+        let d = derive(&layer, toml, &pass1_registry_config(HashSet::new()), false);
         assert_eq!(s.schema.set_derived(d), None);
         s.schema
     }
@@ -1091,8 +1118,8 @@ mod tests {
     }
 
     #[test]
-    fn the_tables_ticked_for_column_groups_come_from_the_snapshot_and_go_with_clear() {
-        // #91 D3: the switches are saved in the snapshot, the groups are computed again
+    fn the_tables_ticked_for_column_groups_in_an_older_snapshot_go_to_the_toml() {
+        // #91 D3: an older snapshot of the UI keeps the tables ticked; #217: they become `column_groups = "auto"`
         use json2sql::schema::persistence::SchemaSnapshot;
         let mut s = AppState::default();
         s.load_snapshot(SchemaSnapshot {
@@ -1109,12 +1136,7 @@ mod tests {
             samples: Vec::new(),
             source: None,
         });
-        assert_eq!(
-            s.schema.group_columns,
-            std::collections::BTreeSet::from(["products".to_string()])
-        );
-        s.clear_snapshot();
-        assert_eq!(s.schema.group_columns.len(), 0);
+        assert_eq!(toml_auto_groups(&s.project.toml_doc), ["products"]);
     }
 
     #[test]

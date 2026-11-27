@@ -40,15 +40,11 @@ pub fn PreviewScreen(mut state: Signal<AppState>) -> Element {
             s.schema.schemas.clone(),
             s.schema.pass1_schemas.clone(),
             crate::state::toml_strategies(&s.project.toml_doc),
-            s.schema.group_columns.clone(),
+            crate::screens::grouped_tables(&s.schema.schemas),
         )
     };
 
-    let schemas = build_effective_schemas(
-        &schemas_orig,
-        &group_columns,
-        &state.read().schema.pass1_samples,
-    );
+    let schemas = build_effective_schemas(&schemas_orig);
 
     if schemas.is_empty() {
         return rsx! {

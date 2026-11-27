@@ -114,12 +114,13 @@ Puis les tables de `group_columns` (cases « Column groups », #91) sont découp
 
 Appelé par `analysis.rs`, `preview.rs`, `import.rs`, et `strategy.rs`.
 
-### Groupes de colonnes (#91)
-- `splittable_tables(schemas, overrides)` : les tables que les noms permettent de découper ; la case « Column groups » de Setup (`ProjectState.group_columns`, sauvée dans `last_project.toml`) les coche toutes après la Pass 1 ou le chargement d'un snapshot.
-- `display_schemas(schemas, overrides, group_columns)` : la liste de l'écran Strategy. Les tables d'origine gardent leurs index (une table découpée y est montrée sans ses colonnes déplacées), les tables de groupe viennent après ; l'arbre les place sous leur parent, en lecture seule.
-- `group_preview(schemas, overrides, group_columns, samples, table)` : les tables de groupe d'une table (`PreviewGroup` : colonnes, candidats à confirmer, fusion confirmée par les données), ou la raison de leur absence ; calculé avec les autres tables cochées, pour montrer les noms de l'import.
-- `samples` est `SchemaState.pass1_samples` : les échantillons du Pass 1, remplis par l'écran Analysis ou par le chargement d'un snapshot, écrits par « Save schema ». Toutes ces fonctions les prennent, pour que l'aperçu et l'import appliquent les mêmes fusions.
-- Les cases cochées vivent dans `SchemaState.group_columns`, sont écrites par « Save schema » (`SchemaSnapshot.group_columns`) et relues par `load_snapshot`.
+### Groupes de colonnes (#91, #217)
+- La case « Column groups » de Setup (`ProjectState.group_columns`, sauvée dans `last_project.toml`) est un réglage global, comme `--group-columns` : `derive` donne les groupes automatiques à toute table sans clé `column_groups` dans le TOML (`apply_auto_groups`, #217).
+- Les cases de l'écran Strategy écrivent dans le TOML du projet (`set_table_groups`) : `column_groups = "auto"` pour cocher, la clé retirée pour décocher ; avec la case de Setup, décocher écrit `column_groups = {}` (le refus), et retire aussi des groupes écrits à la main.
+- `display_schemas(schemas, pass1)` : la liste de l'écran Strategy ; le schéma dérivé, où chaque table de groupe suit sa table mère, puis les tables de la Pass 1 que le TOML retire. `grouped_tables(schemas)` : les tables découpées (badge `groups`).
+- `group_preview(schemas, samples, table)` : les tables de groupe d'une table déjà découpée, ou celles que ses noms donneraient (`PreviewGroup` : colonnes, candidats à confirmer, fusion confirmée par les données), ou la raison de leur absence.
+- `samples` est `SchemaState.pass1_samples` : les échantillons du Pass 1, remplis par l'écran Analysis ou par le chargement d'un snapshot, écrits par « Save schema ».
+- Un ancien snapshot de l'IHM garde les tables cochées (`SchemaSnapshot.group_columns`) : `load_snapshot` les écrit dans le TOML en `"auto"` ; « Save schema » y remet les tables `"auto"` du TOML.
 
 ### `compute_last_child(schemas) -> Vec<bool>`
 Pour chaque table, indique si aucune table ultérieure ne partage le même parent.  

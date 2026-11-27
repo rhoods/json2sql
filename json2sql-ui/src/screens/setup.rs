@@ -5,7 +5,7 @@
 //!
 //! Fonctions :
 //! - fn `SetupScreen` — composant : les 4 accordéons (source, sorties optionnelles, cible PG, options avancées), lance le picker de fichier et déclenche le test de connexion
-//! - fn `load_snapshot_into` — charge un snapshot comme Pass 1 de l'état, dérive le schéma avec le TOML du projet et coche les tables des groupes ; l'erreur du TOML à afficher (#217)
+//! - fn `load_snapshot_into` — charge un snapshot comme Pass 1 de l'état et dérive le schéma avec le TOML du projet (groupes automatiques compris) ; l'erreur du TOML à afficher (#217)
 //! - fn `PgConnectionForm` — composant : formulaire de connexion `PostgreSQL` (hôte/port/base/identifiants)
 #![allow(clippy::disallowed_methods, clippy::derive_partial_eq_without_eq)]
 use dioxus::prelude::*;
@@ -760,6 +760,8 @@ pub fn SetupScreen(mut state: Signal<AppState>) -> Element {
                                                     onchange: move |e| {
                                                         state.write().project.group_columns = e.value() == "true";
                                                         crate::config::try_save(&state.read().project);
+                                                        // a schema already there gets (or loses) the automatic groups (#217 U3)
+                                                        spawn(async move { let _ = crate::screens::rederive(state).await; });
                                                     },
                                                 }
                                                 span { "Column groups " }
@@ -881,8 +883,8 @@ pub fn SetupScreen(mut state: Signal<AppState>) -> Element {
 // Sub-component: PostgreSQL connection form (step-body of step 3)
 // ---------------------------------------------------------------------------
 
-/// Load the snapshot at `path` into the state as its Pass 1, then derive the schema with the TOML of the project and
-/// tick the tables for column groups. `Err`: the snapshot did not load; `Ok(Some)`: it did, without the TOML, which
+/// Load the snapshot at `path` into the state as its Pass 1, then derive the schema with the TOML of the project, the
+/// automatic column groups included. `Err`: the snapshot did not load; `Ok(Some)`: it did, without the TOML, which
 /// failed (#217).
 #[allow(clippy::future_not_send)] // Dioxus signals are not Send: the handlers run on the local executor
 async fn load_snapshot_into(
@@ -897,15 +899,10 @@ async fn load_snapshot_into(
         Err(_) => return Err("Task panicked".to_string()),
     };
     state.write().load_snapshot(snap);
-    let toml_err = crate::screens::rederive(state)
+    // the automatic groups (Setup switch, "auto" of the TOML) are part of the derived schema (#217 U3)
+    Ok(crate::screens::rederive(state)
         .await
-        .map(|e| format!("Failed: {e} — the snapshot is loaded without the TOML"));
-    let mut s = state.write();
-    if s.project.group_columns {
-        let ticked = crate::screens::splittable_tables(&s.schema.schemas, &s.schema.pass1_samples);
-        s.schema.group_columns.extend(ticked);
-    }
-    Ok(toml_err)
+        .map(|e| format!("Failed: {e} — the snapshot is loaded without the TOML")))
 }
 
 #[component]

@@ -119,11 +119,7 @@ pub fn ImportScreen(mut state: Signal<AppState>) -> Element {
                     s.project.pg.port,
                     s.project.pg.database.clone(),
                     s.project.pg.username.clone(),
-                    crate::screens::build_effective_schemas(
-                        &s.schema.schemas,
-                        &s.schema.group_columns,
-                        &s.schema.pass1_samples,
-                    ),
+                    crate::screens::build_effective_schemas(&s.schema.schemas),
                     s.project.drop_existing,
                     s.project.anomaly_dir.clone(),
                     s.project.pg_schema.clone(),

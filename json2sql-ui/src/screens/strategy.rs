@@ -9,6 +9,8 @@
 //! - struct `JaccardDisplay` — données d'affichage de similarité Jaccard (panneau multi-sélection)
 //! - fn `compute_jaccard_display` — calcule les infos d'affichage Jaccard pour une sélection de tables
 //! - fn `choose` — écrit le choix de tables dans le TOML du projet (ou le retire), puis relance le recalcul (#217 U3)
+//! - fn `choose_groups` — coche ou décoche les groupes de colonnes de tables dans le TOML, puis relance le recalcul
+//! - fn `edit_toml` — applique une modification au TOML pour des tables de la Pass 1, puis relance le recalcul
 //! - fn `StrategyScreen` — composant unique : liste triable/filtrable, détail colonnes ou résumé de sélection multiple, configurateur de stratégie (single) ou application en masse (multi), export du schéma via `pick_save_file`
 #![allow(clippy::disallowed_methods, clippy::derive_partial_eq_without_eq)]
 
@@ -92,15 +94,35 @@ pub fn compute_jaccard_display(schemas: &[TableSchema], indices: &[usize]) -> Ja
 // ---------------------------------------------------------------------------
 
 #[allow(clippy::derive_partial_eq_without_eq)]
-/// Write the choice of `tables` in the TOML of the project (`None`: Reset), then derive the schema again, off the
-/// render (#217 U3). The tables the TOML cannot set (a companion the split makes, a group table) are left out.
-fn choose(mut state: Signal<AppState>, tables: &[String], strategy: Option<&'static str>) {
+/// Write the choice of `tables` in the TOML of the project (`None`: Reset), then derive the schema again (#217 U3).
+fn choose(state: Signal<AppState>, tables: &[String], strategy: Option<&'static str>) {
+    edit_toml(state, tables, |doc, table, _| {
+        crate::state::set_table_strategy(doc, table, strategy);
+    });
+}
+
+/// Tick (`on`) or untick the column groups of `tables` in the TOML of the project, then derive the schema again
+/// (#217 U3).
+fn choose_groups(state: Signal<AppState>, tables: &[String], on: bool) {
+    edit_toml(state, tables, |doc, table, all| {
+        crate::state::set_table_groups(doc, table, on, all);
+    });
+}
+
+/// Apply `edit` to the TOML of the project for each of `tables` (with the Setup switch of the column groups), then
+/// derive the schema again, off the render. The tables the TOML cannot set (a companion the split makes, a group table)
+/// are left out.
+fn edit_toml(
+    mut state: Signal<AppState>,
+    tables: &[String],
+    edit: impl Fn(&mut toml_edit::Document, &str, bool),
+) {
     {
         let mut guard = state.write();
         let s = &mut *guard;
         for table in tables {
             if s.schema.pass1_schemas.iter().any(|t| &t.name == table) {
-                crate::state::set_table_strategy(&mut s.project.toml_doc, table, strategy);
+                edit(&mut s.project.toml_doc, table, s.project.group_columns);
             }
         }
     }
@@ -125,17 +147,13 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
     let mut anchor: Signal<String> = use_signal(String::new);
 
     // ── Derived snapshot ──────────────────────────────────────────────────
-    // The derived tables, the group tables of the ticked tables shown read-only under their parent (#91), then the
-    // tables of the Pass 1 the TOML removes. The choices are keys of the TOML (#217 U3).
+    // The derived tables, their group tables shown read-only under them (#91), then the tables of the Pass 1 the TOML
+    // removes. The choices and the groups are keys of the TOML (#217 U3).
     let originals = state.read().schema.schemas.clone();
     let pass1 = state.read().schema.pass1_schemas.clone();
     let overrides_snap = crate::state::toml_strategies(&state.read().project.toml_doc);
-    let schemas = display_schemas(
-        &originals,
-        &pass1,
-        &state.read().schema.group_columns,
-        &state.read().schema.pass1_samples,
-    );
+    let grouped = crate::screens::grouped_tables(&originals);
+    let schemas = display_schemas(&originals, &pass1);
     let overflow_warnings = state.read().schema.overflow_warnings.clone();
     let config_warnings = state.read().schema.config_warnings.clone();
     // The selection is kept by name (#217 U2): its positions in the list shown; a group table no longer listed (column
@@ -176,11 +194,9 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
     let selection_count = selected_indices.len();
 
     // Column groups of the selected table (#91): what the switch would split, or why it cannot.
-    let group_columns_snap = state.read().schema.group_columns.clone();
-    let groups_on = group_columns_snap.contains(&selected_table.name);
+    let groups_on = grouped.contains(&selected_table.name);
     let (preview_groups, preview_note): (Vec<PreviewGroup>, String) = match group_preview(
         &originals,
-        &group_columns_snap,
         &state.read().schema.pass1_samples,
         &selected_table.name,
     ) {
@@ -242,7 +258,7 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
             filter: &filter,
             show_warn_only: show_warn,
             anomaly_counts: &anomaly_counts,
-            grouped: &state.read().schema.group_columns,
+            grouped: &grouped,
             show_modified_only: show_modified,
         },
     );
@@ -304,7 +320,7 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
                                 strategy_overrides: crate::state::toml_strategies(&s.project.toml_doc),
                                 overflow_warnings: s.schema.overflow_warnings.clone(),
                                 detected_format: s.schema.detected_format.clone(),
-                                group_columns: s.schema.group_columns.iter().cloned().collect(),
+                                group_columns: crate::state::toml_auto_groups(&s.project.toml_doc),
                                 samples: s.schema.pass1_samples.clone(),
                                 source: s.project.source_file.as_deref().and_then(json2sql::schema::persistence::SourceFingerprint::of),
                             };
@@ -802,12 +818,12 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
                                                         let s = state.read();
                                                         s.schema.selected_originals().into_iter()
                                                             .filter(|n| matches!(
-                                                                group_preview(&s.schema.schemas, &s.schema.group_columns, &s.schema.pass1_samples, n),
+                                                                group_preview(&s.schema.schemas, &s.schema.pass1_samples, n),
                                                                 GroupPreview::Groups(_)
                                                             ))
                                                             .collect()
                                                     };
-                                                    state.write().schema.group_columns.extend(names);
+                                                    choose_groups(state, &names, true);
                                                 },
                                                 span { class: "radio" }
                                                 span { class: "nm",
@@ -819,12 +835,8 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
                                             button {
                                                 class: "strat-btn",
                                                 onclick: move |_| {
-                                                    let names: Vec<String> = {
-                                                        let s = state.read();
-                                                        s.schema.selected_originals()
-                                                    };
-                                                    let mut s = state.write();
-                                                    for n in names { s.schema.group_columns.remove(&n); }
+                                                    let names = state.read().schema.selected_originals();
+                                                    choose_groups(state, &names, false);
                                                 },
                                                 span { class: "radio" }
                                                 span { class: "nm",
@@ -910,12 +922,10 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
                                                 r#type: "checkbox",
                                                 checked: groups_on,
                                                 disabled: !groups_on && !groups_available,
-                                                onchange: move |e| {
-                                                    let Some(name) = state.read().schema.schemas.get(idx).map(|t| t.name.clone()) else { return };
-                                                    if e.value() == "true" {
-                                                        state.write().schema.group_columns.insert(name);
-                                                    } else {
-                                                        state.write().schema.group_columns.remove(&name);
+                                                onchange: {
+                                                    let name = sel_name.clone();
+                                                    move |e: Event<FormData>| {
+                                                        choose_groups(state, std::slice::from_ref(&name), e.value() == "true");
                                                     }
                                                 },
                                             }

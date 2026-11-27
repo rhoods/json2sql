@@ -3,11 +3,12 @@
 //! Fonctions :
 //! - fn `build_effective_schemas` — le schéma importé : une copie du schéma dérivé (choix du TOML déjà appliqués, #217), dédupliquée défensivement, puis les tables cochées découpées en groupes de colonnes (#91)
 //! - fn `display_schemas` — tables de l'écran Strategy : le schéma dérivé, les tables de groupe des tables cochées, puis les tables de la Pass 1 que le TOML retire (Skip, cascade, absorbées), pour pouvoir revenir dessus.
-//! - fn `splittable_tables` — tables que les noms de colonnes permettent de découper : ce que coche l'option de Setup.
+//! - fn `grouped_tables` — tables découpées en groupes de colonnes dans le schéma dérivé : le badge `groups`.
 //! - enum `GroupPreview` — aperçu des groupes de colonnes d'une table : tables de groupe et leurs colonnes, ou raison de leur absence.
 //! - struct `PreviewGroup` — une table de groupe d'un aperçu : nom, colonnes et colonnes candidates à confirmer.
 //! - fn `group_preview` — aperçu des groupes de colonnes d'une table, sur le schéma effectif, avec les noms qu'aura l'import.
 //! - fn `confirmed_groups` — groupes confirmés de la proposition d'une table, avec le nom de leur table.
+//! - fn `groups_of` — les tables de groupe d'une table déjà découpée dans le schéma, comme aperçu.
 //! - fn `not_splittable` — raison pour laquelle une table du schéma effectif ne peut pas être découpée, s'il y en a une.
 //! - fn `skip_cascade_names` — noms des vrais enfants retirés par cascade d'un `Skip` (#47),
 //!   pour affichage (badges, récapitulatif) sans muter les schémas.
@@ -15,7 +16,7 @@
 //!   absentes du schéma dérivé sans être retirées par un `Skip`.
 //! - fn `rederive` — recalcule, hors du rendu, le schéma montré à partir de la Pass 1 gardée en mémoire et du TOML du
 //!   projet (#217 U2).
-use json2sql::schema::grouping::auto::{apply_name_groups, name_proposals};
+use json2sql::schema::grouping::auto::name_proposals;
 use json2sql::schema::grouping::proposal::{Status, TableProposal};
 use json2sql::schema::grouping::sample::StoredSample;
 use json2sql::schema::grouping::suggest::MIN_TABLE_COLUMNS;
@@ -32,7 +33,7 @@ use crate::state::AppState;
 /// apply, to show.
 #[allow(clippy::future_not_send)] // Dioxus signals are not Send: the handlers run on the local executor
 pub async fn rederive(mut state: Signal<AppState>) -> Option<String> {
-    let (generation, pass1, pass1_stats, toml, registry) = {
+    let (generation, pass1, pass1_stats, samples, toml, registry, all_groups) = {
         let mut s = state.write();
         if s.schema.pass1_schemas.is_empty() {
             return None;
@@ -41,12 +42,19 @@ pub async fn rederive(mut state: Signal<AppState>) -> Option<String> {
             s.schema.next_generation(),
             s.schema.pass1_schemas.clone(),
             s.schema.pass1_stats.clone(),
+            s.schema.pass1_samples.clone(),
             s.project.toml_doc.clone(),
             crate::state::pass1_registry_config(s.project.disabled_strategies.clone()),
+            s.project.group_columns,
         )
     };
     let derived = tokio::task::spawn_blocking(move || {
-        crate::state::derive(&pass1, &pass1_stats, &toml, &registry)
+        let layer = crate::state::Pass1Layer {
+            schemas: &pass1,
+            stats: &pass1_stats,
+            samples: &samples,
+        };
+        crate::state::derive(&layer, &toml, &registry, all_groups)
     })
     .await;
     derived.map_or_else(
@@ -55,62 +63,22 @@ pub async fn rederive(mut state: Signal<AppState>) -> Option<String> {
     )
 }
 
-/// The schema imported: a copy of the derived schema, where the choices of the TOML (Pivot, Jsonb, Skip…) are already
-/// applied (#217 U3), deduplicated defensively, then the tables in `group_columns` split into the column groups their
-/// names confirm (#91). The original slice is never mutated.
-pub fn build_effective_schemas(
-    schemas: &[TableSchema],
-    group_columns: &BTreeSet<String>,
-    samples: &[StoredSample],
-) -> Vec<TableSchema> {
+/// The schema imported: a copy of the derived schema, where the choices and the column groups of the TOML are already
+/// applied (#217 U3), deduplicated defensively. The original slice is never mutated.
+pub fn build_effective_schemas(schemas: &[TableSchema]) -> Vec<TableSchema> {
     let mut result = schemas.to_vec();
     // Defensive dedup: stale snapshots saved before the finalizer fix may contain
     // duplicate table names, which would cause add_constraints() to fail with 42P16.
     let mut seen = std::collections::HashSet::new();
     result.retain(|s| seen.insert(s.name.clone()));
-    if !group_columns.is_empty() {
-        // the only error is a table of over 2000 columns, which the 1600-column guard already turned into JSONB
-        if let Err(e) = apply_name_groups(&mut result, samples, |t| group_columns.contains(&t.name))
-        {
-            eprintln!("column groups not applied: {e}");
-        }
-    }
     result
 }
 
 /// The tables the Strategy screen lists: the derived tables (a split table as the import will have it, without the
-/// columns that moved), the group tables of the ticked tables, which the tree shows under their parent and which are
-/// read-only there, then the tables of the Pass 1 the TOML removes (Skip, cascade, absorbed), still listed so that the
-/// user can come back on a choice (#217 U3).
-pub fn display_schemas(
-    schemas: &[TableSchema],
-    pass1: &[TableSchema],
-    group_columns: &BTreeSet<String>,
-    samples: &[StoredSample],
-) -> Vec<TableSchema> {
-    let effective = build_effective_schemas(schemas, group_columns, samples);
-    let groups: HashSet<&str> = effective
-        .iter()
-        .flat_map(|t| t.column_groups.iter().map(String::as_str))
-        .collect();
-    let mut shown: Vec<TableSchema> = schemas
-        .iter()
-        .map(|t| {
-            effective
-                .iter()
-                .find(|e| e.name == t.name && !e.column_groups.is_empty())
-                .unwrap_or(t)
-                .clone()
-        })
-        .collect();
-    shown.extend(
-        effective
-            .iter()
-            .filter(|t| {
-                groups.contains(t.name.as_str()) && !schemas.iter().any(|s| s.name == t.name)
-            })
-            .cloned(),
-    );
+/// columns that moved, and its group tables, which the tree shows under it), then the tables of the Pass 1 the TOML
+/// removes (Skip, cascade, absorbed), still listed so that the user can come back on a choice (#217 U3).
+pub fn display_schemas(schemas: &[TableSchema], pass1: &[TableSchema]) -> Vec<TableSchema> {
+    let mut shown = build_effective_schemas(schemas);
     let removed: Vec<TableSchema> = pass1
         .iter()
         .filter(|t| !shown.iter().any(|s| s.name == t.name))
@@ -120,15 +88,12 @@ pub fn display_schemas(
     shown
 }
 
-/// The tables the column names can split on the derived schema: what the Setup switch ticks, like `--group-columns`
-/// does in the CLI.
-pub fn splittable_tables(schemas: &[TableSchema], samples: &[StoredSample]) -> BTreeSet<String> {
-    let effective = build_effective_schemas(schemas, &BTreeSet::new(), samples);
-    name_proposals(&effective, samples, |_| true)
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|p| p.groups.iter().any(|g| g.status == Status::Confirmed))
-        .map(|p| p.table)
+/// The tables split into column groups in the derived schema: the `groups` badge of the list.
+pub fn grouped_tables(schemas: &[TableSchema]) -> BTreeSet<String> {
+    schemas
+        .iter()
+        .filter(|t| !t.column_groups.is_empty())
+        .map(|t| t.name.clone())
         .collect()
 }
 
@@ -152,8 +117,6 @@ pub enum GroupPreview {
     Unavailable(String),
 }
 
-/// The column groups `table` would get, on the schema the overrides give. The tables already in `group_columns` take
-/// part, so that the names shown are those of the import even when two group names would collide.
 /// The confirmed groups of a table's proposal, with the names their tables will have.
 fn confirmed_groups(p: &TableProposal, table: &str) -> Vec<PreviewGroup> {
     p.groups
@@ -178,19 +141,22 @@ fn confirmed_groups(p: &TableProposal, table: &str) -> Vec<PreviewGroup> {
         .collect()
 }
 
+/// The column groups `table` gets: those of the derived schema when it is already split, else those its names would
+/// give, with the names their tables would have.
 pub fn group_preview(
     schemas: &[TableSchema],
-    group_columns: &BTreeSet<String>,
     samples: &[StoredSample],
     table: &str,
 ) -> GroupPreview {
-    let effective = build_effective_schemas(schemas, &BTreeSet::new(), samples);
+    let effective = build_effective_schemas(schemas);
+    // a table already split (ticked, or groups of the TOML): its groups as the import will have them
+    if let Some(groups) = groups_of(&effective, table) {
+        return GroupPreview::Groups(groups);
+    }
     if let Some(why) = not_splittable(&effective, table) {
         return GroupPreview::Unavailable(why);
     }
-    let proposals = match name_proposals(&effective, samples, |s| {
-        s.name == table || group_columns.contains(&s.name)
-    }) {
+    let proposals = match name_proposals(&effective, samples, |s| s.name == table) {
         Ok(proposals) => proposals,
         Err(e) => return GroupPreview::Unavailable(e.to_string()),
     };
@@ -213,6 +179,26 @@ pub fn group_preview(
     } else {
         GroupPreview::Groups(groups)
     }
+}
+
+/// The group tables of `table` when the schema already splits it, as a preview.
+fn groups_of(effective: &[TableSchema], table: &str) -> Option<Vec<PreviewGroup>> {
+    let split = effective
+        .iter()
+        .find(|s| s.name == table && !s.column_groups.is_empty())?;
+    Some(
+        split
+            .column_groups
+            .iter()
+            .filter_map(|g| effective.iter().find(|t| &t.name == g))
+            .map(|g| PreviewGroup {
+                table: g.name.clone(),
+                columns: g.data_columns().map(|c| c.name.clone()).collect(),
+                candidates: Vec::new(),
+                fused: false,
+            })
+            .collect(),
+    )
 }
 
 /// Why `table` of the effective schema cannot be split at all, if it cannot: skipped, a strategy other than
@@ -238,7 +224,7 @@ fn not_splittable(effective: &[TableSchema], table: &str) -> Option<String> {
         || effective
             .iter()
             .any(|s| s.column_groups.iter().any(|g| g == table));
-    split.then(|| "already split by the column groups of the snapshot".to_string())
+    split.then(|| "a group table: it is not split again".to_string())
 }
 
 /// Names of real children that will be removed by cascade from a `Skip` of the TOML on an
@@ -297,7 +283,7 @@ mod tests {
     #[test]
     fn the_effective_schema_is_a_copy_of_the_derived_one() {
         let schemas = vec![make_table("x", None), make_table("y", None)];
-        let result = build_effective_schemas(&schemas, &BTreeSet::new(), &[]);
+        let result = build_effective_schemas(&schemas);
         assert_eq!(names(&result), ["x", "y"]);
     }
 
@@ -308,7 +294,7 @@ mod tests {
             make_table("a", None),
             make_table("b", None),
         ];
-        let result = build_effective_schemas(&schemas, &BTreeSet::new(), &[]);
+        let result = build_effective_schemas(&schemas);
         assert_eq!(names(&result), ["a", "b"]);
     }
 
@@ -346,58 +332,29 @@ mod tests {
         schemas.iter().map(|s| s.name.as_str()).collect()
     }
 
-    #[test]
-    fn a_ticked_table_is_split_in_the_effective_schema_only() {
-        let schemas = vec![wide_table("a"), wide_table("b")];
-        let result = build_effective_schemas(&schemas, &ticked(&["b"]), &[]);
-        assert_eq!(names(&result), ["a", "b", "b_kiwi", "b_zulu"]);
-        assert_eq!(
-            names(&schemas),
-            ["a", "b"],
-            "the schemas of the Strategy screen keep their indices"
-        );
+    /// `schemas` once the automatic groups of `ticked` are applied, as `derive` gives them (#217 U3).
+    fn with_groups(schemas: &[TableSchema], ticked: &[&str]) -> Vec<TableSchema> {
+        let mut derived = schemas.to_vec();
+        json2sql::schema::grouping::auto::apply_name_groups(&mut derived, &[], |t| {
+            ticked.contains(&t.name.as_str())
+        })
+        .expect("no table of over 2000 columns");
+        derived
     }
 
     #[test]
-    fn a_pivot_or_skip_chosen_for_a_ticked_table_wins() {
-        // Not roots: a root refuses the Pivot override (#172).
-        let mut schemas = vec![wide_table("a"), wide_table("b")];
-        for t in &mut schemas {
-            t.parent_table = Some("root".to_string());
-        }
-        let overrides = HashMap::from([
-            ("a".to_string(), UserOverride::Pivot),
-            ("b".to_string(), UserOverride::Skip),
-        ]);
-        let result = build_effective_schemas(
-            &with_choices(&schemas, &overrides),
-            &ticked(&["a", "b"]),
-            &[],
-        );
-        assert_eq!(names(&result), ["a"]);
-    }
-
-    #[test]
-    fn the_strategy_screen_lists_the_group_tables_after_the_tables_it_indexes() {
-        // the indices of the Strategy screen point into the original tables: the group tables come after them
+    fn the_strategy_screen_lists_the_derived_tables_with_their_groups() {
         let schemas = vec![wide_table("a"), wide_table("b")];
-        let shown = display_schemas(&schemas, &schemas, &ticked(&["a"]), &[]);
-        assert_eq!(names(&shown), ["a", "b", "a_kiwi", "a_zulu"]);
+        let derived = with_groups(&schemas, &["a"]);
+        let shown = display_schemas(&derived, &schemas);
+        assert_eq!(names(&shown), ["a", "a_kiwi", "a_zulu", "b"]);
         let kept: Vec<&str> = shown[0].data_columns().map(|c| c.name.as_str()).collect();
         assert!(
             !kept.contains(&"kiwi_a") && kept.contains(&"quartz"),
             "a split table shows the columns it keeps: {kept:?}"
         );
-        assert_eq!(shown[0].column_groups, ["a_kiwi", "a_zulu"]);
-        assert_eq!(
-            shown[1].columns.len(),
-            schemas[1].columns.len(),
-            "a table that is not split is shown as it is"
-        );
-        assert_eq!(
-            names(&display_schemas(&schemas, &schemas, &ticked(&[]), &[])),
-            ["a", "b"]
-        );
+        assert_eq!(grouped_tables(&derived), ticked(&["a"]));
+        assert_eq!(names(&display_schemas(&schemas, &schemas)), ["a", "b"]);
     }
 
     /// #217 U3: a table the TOML removes (Skip, or absorbed by its parent) stays listed, after the others, so that the
@@ -412,25 +369,14 @@ mod tests {
         let choices = HashMap::from([("a".to_string(), UserOverride::Skip)]);
         let derived = with_choices(&pass1, &choices);
         assert_eq!(names(&derived), ["b"]);
-        let shown = display_schemas(&derived, &pass1, &ticked(&[]), &[]);
+        let shown = display_schemas(&derived, &pass1);
         assert_eq!(names(&shown), ["b", "a", "a_child"]);
-    }
-
-    #[test]
-    fn the_splittable_tables_are_those_that_get_groups() {
-        // the Setup switch ticks them all, like --group-columns
-        let schemas = vec![wide_table("a"), make_table("small", None), wide_table("b")];
-        let overrides = HashMap::from([("b".to_string(), UserOverride::Jsonb)]);
-        assert_eq!(
-            splittable_tables(&with_choices(&schemas, &overrides), &[]),
-            ticked(&["a"])
-        );
     }
 
     #[test]
     fn the_preview_lists_the_group_tables_or_says_why_there_are_none() {
         let schemas = vec![wide_table("a"), make_table("small", None)];
-        match group_preview(&schemas, &ticked(&[]), &[], "a") {
+        match group_preview(&schemas, &[], "a") {
             GroupPreview::Groups(groups) => {
                 let tables: Vec<&str> = groups.iter().map(|g| g.table.as_str()).collect();
                 assert_eq!(tables, ["a_kiwi", "a_zulu"]);
@@ -446,7 +392,6 @@ mod tests {
         }
         let why = |table: &str, overrides: &HashMap<String, UserOverride>| match group_preview(
             &with_choices(&schemas, overrides),
-            &ticked(&[]),
             &[],
             table,
         ) {
@@ -462,6 +407,19 @@ mod tests {
         assert!(
             why("a", &HashMap::from([("a".to_string(), UserOverride::Skip)])).contains("skipped")
         );
+    }
+
+    /// #217 U3: a table already split in the derived schema shows the groups the import will have.
+    #[test]
+    fn the_preview_of_a_split_table_shows_its_groups() {
+        let derived = with_groups(&[wide_table("a")], &["a"]);
+        match group_preview(&derived, &[], "a") {
+            GroupPreview::Groups(groups) => {
+                let tables: Vec<&str> = groups.iter().map(|g| g.table.as_str()).collect();
+                assert_eq!(tables, ["a_kiwi", "a_zulu"]);
+            }
+            GroupPreview::Unavailable(why) => panic!("{why}"),
+        }
     }
 
     #[test]

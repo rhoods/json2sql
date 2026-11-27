@@ -7,6 +7,9 @@
 //! - fn `set_table_strategy` — écrit `strategy` dans la section d'une table, ou la retire (Reset) ; une section vidée
 //!   disparaît
 //! - fn `toml_strategies` — les tables dont la section a une `strategy` que l'écran Strategy sait montrer
+//! - fn `set_table_groups` — coche ou décoche les groupes de colonnes d'une table dans le TOML, selon le réglage global
+//! - fn `toml_auto_groups` — les tables dont la section dit `column_groups = "auto"`
+//! - fn `remove_if_empty` — retire une section vidée
 use std::collections::HashMap;
 
 use json2sql::schema::table_schema::UserOverride;
@@ -24,14 +27,64 @@ pub fn set_table_strategy(doc: &mut toml_edit::Document, table: &str, strategy: 
         }
         return;
     }
-    let emptied = doc
+    if let Some(section) = doc
         .get_mut(table)
         .and_then(toml_edit::Item::as_table_like_mut)
-        .is_some_and(|section| {
-            section.remove("strategy");
-            section.is_empty()
-        });
-    if emptied {
+    {
+        section.remove("strategy");
+    }
+    remove_if_empty(doc, table);
+}
+
+/// Tick (`on`) or untick the column groups of `table` in the TOML (#217 U3). With the Setup switch (`all`, every
+/// table gets the automatic groups), ticking removes the key and unticking writes `column_groups = {}`, the opt-out;
+/// without it, ticking writes `column_groups = "auto"` and unticking removes the key. Unticking also removes the groups
+/// a TOML written by hand gives the table.
+pub fn set_table_groups(doc: &mut toml_edit::Document, table: &str, on: bool, all: bool) {
+    let value = match (on, all) {
+        (true, true) | (false, false) => None,
+        (true, false) => Some(toml_edit::value("auto")),
+        (false, true) => Some(toml_edit::value(toml_edit::InlineTable::new())),
+    };
+    if let Some(value) = value {
+        let section = doc
+            .entry(table)
+            .or_insert_with(toml_edit::table)
+            .as_table_like_mut();
+        if let Some(section) = section {
+            section.insert("column_groups", value);
+        }
+        return;
+    }
+    if let Some(section) = doc
+        .get_mut(table)
+        .and_then(toml_edit::Item::as_table_like_mut)
+    {
+        section.remove("column_groups");
+    }
+    remove_if_empty(doc, table);
+}
+
+/// The tables whose section says `column_groups = "auto"`.
+pub fn toml_auto_groups(doc: &toml_edit::Document) -> Vec<String> {
+    doc.iter()
+        .filter(|(_, item)| {
+            item.as_table_like()
+                .and_then(|t| t.get("column_groups"))
+                .and_then(toml_edit::Item::as_str)
+                == Some("auto")
+        })
+        .map(|(table, _)| table.to_string())
+        .collect()
+}
+
+/// Remove the section of `table` when it holds nothing any more.
+fn remove_if_empty(doc: &mut toml_edit::Document, table: &str) {
+    if doc
+        .get(table)
+        .and_then(toml_edit::Item::as_table_like)
+        .is_some_and(toml_edit::TableLike::is_empty)
+    {
         doc.remove(table);
     }
 }
@@ -100,6 +153,28 @@ mod tests {
             "[orders]\nid = \"BIGINT\"\n",
             "nothing to reset"
         );
+    }
+
+    /// #217 U3: the group switch of a table, without the Setup switch: `"auto"`, or nothing.
+    #[test]
+    fn groups_are_ticked_with_auto_and_unticked_by_removing_the_key() {
+        let mut d = doc("");
+        set_table_groups(&mut d, "items", true, false);
+        assert_eq!(d.to_string(), "[items]\ncolumn_groups = \"auto\"\n");
+        assert_eq!(toml_auto_groups(&d), ["items"]);
+        set_table_groups(&mut d, "items", false, false);
+        assert_eq!(d.to_string().trim(), "");
+    }
+
+    /// #217 U3: with the Setup switch, every table gets the groups: unticking writes the opt-out `{}`, ticking removes
+    /// it. Unticking also removes groups written by hand.
+    #[test]
+    fn with_the_setup_switch_untick_writes_the_opt_out() {
+        let mut d = doc("[items.column_groups]\nmine = [\"a\", \"b\"]\n");
+        set_table_groups(&mut d, "items", false, true);
+        assert_eq!(d.to_string().trim(), "[items]\ncolumn_groups = {}");
+        set_table_groups(&mut d, "items", true, true);
+        assert_eq!(d.to_string().trim(), "");
     }
 
     #[test]
