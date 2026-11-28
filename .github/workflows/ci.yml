@@ -75,8 +75,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@stable
+      # shortcut: Rust pinned to 1.99.1 — ashpd 0.8.1 (rfd 0.14, forced by dioxus-desktop 0.6) no longer builds on
+      # 1.100 (rust-lang/rust#148922). Back to stable with Dioxus 0.7, or an ashpd fix.
+      - name: Install Rust 1.99.1
+        uses: dtolnay/rust-toolchain@1.99.1
         with:
           components: clippy
 
@@ -111,8 +113,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@stable
+      # shortcut: Rust pinned to 1.99.1 — ashpd 0.8.1 (rfd 0.14, forced by dioxus-desktop 0.6) no longer builds on
+      # 1.100 (rust-lang/rust#148922). Back to stable with Dioxus 0.7, or an ashpd fix.
+      - name: Install Rust 1.99.1
+        uses: dtolnay/rust-toolchain@1.99.1
         with:
           components: llvm-tools-preview
 
