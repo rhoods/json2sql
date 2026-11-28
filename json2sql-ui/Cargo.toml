@@ -13,8 +13,8 @@ path = "src/main.rs"
 json2sql = { path = ".." }
 
 # Desktop UI
-dioxus = { version = "0.6", features = ["desktop"] }
-rfd = { version = "0.14", default-features = false, features = ["tokio", "xdg-portal"] }
+dioxus = { version = "0.7", features = ["desktop"] }
+rfd = { version = "0.17", default-features = false, features = ["xdg-portal", "wayland"] }
 
 # Async runtime (needed for spawn + channels alongside Dioxus)
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "net", "io-util", "process"] }

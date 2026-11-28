@@ -8,6 +8,8 @@
 #![deny(clippy::all)]
 #![deny(clippy::pedantic)]
 #![deny(clippy::nursery)]
+// Le derive `Props` de Dioxus 0.7 génère un enum vide pour chaque composant sans prop
+#![allow(clippy::empty_enums)]
 
 mod config;
 mod screens;

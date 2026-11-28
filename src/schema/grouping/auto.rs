@@ -131,7 +131,7 @@ pub fn apply_auto_groups(
     all: bool,
     ticked: &[String],
 ) -> Result<Vec<ConfigWarning>> {
-    let (own, auto) = config.map(toml_group_tables).unwrap_or_default();
+    let (own, auto) = config.map_or_default(toml_group_tables);
     if !all && ticked.is_empty() && auto.is_empty() {
         return Ok(Vec::new());
     }

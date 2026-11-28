@@ -83,8 +83,7 @@ pub fn SetupScreen(mut state: Signal<AppState>) -> Element {
     let schema_config = state.read().project.schema_config.clone();
     let schema_config_label = schema_config
         .as_ref()
-        .map(|p| p.display().to_string())
-        .unwrap_or_default();
+        .map_or_default(|p| p.display().to_string());
     let snapshot_tables = state.read().schema.schemas.len();
 
     let pg_ok = state.read().project.pg_ok;
@@ -808,7 +807,7 @@ pub fn SetupScreen(mut state: Signal<AppState>) -> Element {
                                         r#type: "number",
                                         min: "0",
                                         placeholder: "unlimited",
-                                        value: import_limit.map(|n| n.to_string()).unwrap_or_default(),
+                                        value: import_limit.map_or_default(|n| n.to_string()),
                                         oninput: move |e| {
                                             let v = e.value();
                                             if v.is_empty() {

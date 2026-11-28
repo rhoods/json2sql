@@ -526,8 +526,7 @@ mod tests {
     fn load_error(dir: &Path) -> String {
         StaticEmbedder::load(dir)
             .err()
-            .map(|e| e.to_string())
-            .unwrap_or_default()
+            .map_or_default(|e| e.to_string())
     }
 
     #[test]
@@ -644,12 +643,8 @@ mod tests {
             edit(&mut tok);
             StaticEmbedder::load(folder(&tok, &table).path())
         };
-        let refused = |edit: &dyn Fn(&mut Value)| {
-            outcome(edit)
-                .err()
-                .map(|e| e.to_string())
-                .unwrap_or_default()
-        };
+        let refused =
+            |edit: &dyn Fn(&mut Value)| outcome(edit).err().map_or_default(|e| e.to_string());
         assert!(refused(&|t| t["normalizer"]["lowercase"] = json!(false)).contains("lowercase"));
         assert!(
             refused(&|t| t["normalizer"]["strip_accents"] = json!(false)).contains("strip_accents")

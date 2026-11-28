@@ -433,8 +433,7 @@ fn print_schema_summary(pass1: &Pass1Result) {
             schema
                 .parent_table
                 .as_deref()
-                .map(|p| format!(" → parent: {p}"))
-                .unwrap_or_default()
+                .map_or_default(|p| format!(" → parent: {p}"))
         );
     }
 }
