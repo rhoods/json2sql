@@ -2,7 +2,8 @@
 //! background connection driver task.
 //!
 //! Fonctions :
-//! - fn `connect` — ouvre une connexion PG (`NoTls`) et spawn la tâche pilotant le protocole en arrière-plan.
+//! - fn `connect` — ouvre une connexion PG (`NoTls`, 10 s au plus) et spawn la tâche pilotant le protocole en arrière-plan ;
+//!   la seule façon d'ouvrir une connexion : CLI, contraintes, worker et test de l'IHM (#149).
 //! - fn `cancel_on_drop` — attend une requête ; abandonnée avant sa fin (Pass 2 interrompue), demande au serveur de l'annuler.
 //! - fn `Guard::drop` — garde de `cancel_on_drop` : envoie la demande d'annulation (`cancel_query`) si la requête n'a pas fini.
 
@@ -10,12 +11,22 @@ use tokio_postgres::{CancelToken, Client, NoTls};
 
 use crate::error::{J2sError, Result};
 
-/// Connect to `PostgreSQL` and return a client.
-/// Uses `NoTls` for simplicity; add TLS support later if needed.
+/// How long `connect` waits for the server.
+pub const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Connect to `PostgreSQL` and return a client, giving up after [`CONNECT_TIMEOUT`].
+/// Uses `NoTls` for simplicity; TLS would be added here, for every caller (#149).
 pub async fn connect(db_url: &str) -> Result<Client> {
-    let (client, connection) = tokio_postgres::connect(db_url, NoTls)
-        .await
-        .map_err(J2sError::Db)?;
+    let (client, connection) =
+        tokio::time::timeout(CONNECT_TIMEOUT, tokio_postgres::connect(db_url, NoTls))
+            .await
+            .map_err(|_| {
+                J2sError::DbContext(format!(
+                    "PostgreSQL connection timed out ({}s)",
+                    CONNECT_TIMEOUT.as_secs()
+                ))
+            })?
+            .map_err(J2sError::Db)?;
 
     // Spawn the connection task; it drives the protocol in the background.
     tokio::spawn(async move {

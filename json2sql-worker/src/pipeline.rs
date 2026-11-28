@@ -63,17 +63,9 @@ pub async fn run_pipeline(
             return Err("cancelled".to_string());
         }
 
-        let (client, connection) = tokio::time::timeout(
-            std::time::Duration::from_secs(10),
-            tokio_postgres::connect(&pg_url, tokio_postgres::NoTls),
-        )
-        .await
-        .map_err(|_| "PostgreSQL connection timed out (10s)".to_string())?
-        .map_err(|e| e.to_string())?;
-
-        tokio::spawn(async move {
-            let _ = connection.await;
-        });
+        let client = json2sql::db::connection::connect(&pg_url)
+            .await
+            .map_err(|e| e.to_string())?;
 
         if cancel.is_cancelled() {
             return Err("cancelled".to_string());

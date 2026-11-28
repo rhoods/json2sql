@@ -114,7 +114,7 @@ Couche d'accès PostgreSQL.
 
 ### `connection.rs`
 
-- **`connect()`** : établit une connexion `tokio_postgres` sans TLS (`NoTls` — pas de support `sslmode=require` pour l'instant), spawn la tâche de gestion de la connexion en background
+- **`connect()`** : établit une connexion `tokio_postgres` sans TLS (`NoTls` — pas de support `sslmode=require` pour l'instant), abandonne après 10 s (`CONNECT_TIMEOUT`), spawn la tâche de gestion de la connexion en background. Toutes les connexions y passent : CLI, contraintes, worker, test de l'IHM (#149)
 
 ### `ddl.rs`
 

@@ -668,11 +668,7 @@ fn print_dry_run_ddl(
     }
     for schema in schemas {
         if let Some(ref parent_name) = schema.parent_table {
-            let fk_col = schema
-                .columns
-                .iter()
-                .find(|c| c.is_parent_fk)
-                .map_or("j2s_parent_id", |c| c.name.as_str());
+            let fk_col = crate::db::ddl::parent_fk_column(schema);
             println!(
                 "ALTER TABLE {schema_q}.{table_q}\n    ADD CONSTRAINT {constraint}\n    FOREIGN KEY ({fk_col_q})\n    REFERENCES {schema_q}.{parent_q} (j2s_id);",
                 schema_q = crate::db::ddl::quote_ident(pg_schema),

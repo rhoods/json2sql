@@ -13,6 +13,7 @@
 //! Génération DDL (pure) :
 //! - fn `pk_name` — nom de la contrainte PK, ramené à 63 octets avec un hash (#179).
 //! - fn `fk_name` — nom de la contrainte FK parent, ramené de même.
+//! - fn `parent_fk_column` — la colonne qui pointe vers le parent, `j2s_parent_id` à défaut (#147).
 //! - fn `build_col_defs` — définitions de colonnes communes.
 //! - fn `generate_create_table` — CREATE TABLE avec PK inline.
 //! - fn `generate_create_table_no_constraints` — CREATE TABLE colonnes seules (IF NOT EXISTS).
@@ -101,6 +102,16 @@ pub fn pk_name(table: &str) -> String {
     crate::schema::naming::truncate_to_pg_limit(&name, &name)
 }
 
+/// The column of `schema` that holds its parent's `j2s_id`, `j2s_parent_id` when none is marked (#147).
+#[must_use]
+pub fn parent_fk_column(schema: &TableSchema) -> &str {
+    schema
+        .columns
+        .iter()
+        .find(|c| c.is_parent_fk)
+        .map_or("j2s_parent_id", |c| c.name.as_str())
+}
+
 /// `fk_{table}_parent`, cut like [`pk_name`].
 #[must_use]
 pub fn fk_name(table: &str) -> String {
@@ -160,11 +171,7 @@ pub fn generate_add_pk_sql(schema: &TableSchema, pg_schema: &str) -> String {
 #[must_use]
 pub fn generate_add_fk_sql(schema: &TableSchema, pg_schema: &str) -> Option<String> {
     let parent_name = schema.parent_table.as_ref()?;
-    let fk_col = schema
-        .columns
-        .iter()
-        .find(|c| c.is_parent_fk)
-        .map_or("j2s_parent_id", |c| c.name.as_str());
+    let fk_col = parent_fk_column(schema);
     Some(format!(
         "ALTER TABLE {schema_q}.{table_q} \
          ADD CONSTRAINT {constraint_q} \
@@ -395,12 +402,9 @@ async fn try_configure_constraints_conn(
 
 /// Opens a dedicated constraints connection configured with `maintenance_work_mem_mb`.
 async fn open_constraints_conn(db_url: &str, maintenance_work_mem_mb: u64) -> Result<Client> {
-    let (client, connection) = tokio_postgres::connect(db_url, tokio_postgres::NoTls)
+    let client = crate::db::connection::connect(db_url)
         .await
         .map_err(|e| J2sError::DbContext(format!("constraints connection: {e}")))?;
-    tokio::spawn(async move {
-        let _ = connection.await;
-    });
     try_configure_constraints_conn(&client, maintenance_work_mem_mb).await?;
     Ok(client)
 }
@@ -653,13 +657,9 @@ fn constraint_progress(
 }
 
 fn to_fk_warning(e: &tokio_postgres::Error, table: &str) -> ConstraintWarning {
-    let detail = e.as_db_error().map_or_else(
-        || e.to_string(),
-        |db| format!("{} (code: {})", db.message(), db.code().code()),
-    );
     ConstraintWarning {
         table: table.to_string(),
-        message: detail,
+        message: crate::db::error::pg_detail(e),
     }
 }
 
@@ -676,11 +676,7 @@ pub fn generate_ddl_preview(schema: &TableSchema, pg_schema: &str) -> String {
     ));
 
     if let Some(ref parent_name) = schema.parent_table {
-        let fk_col = schema
-            .columns
-            .iter()
-            .find(|c| c.is_parent_fk)
-            .map_or("j2s_parent_id", |c| c.name.as_str());
+        let fk_col = parent_fk_column(schema);
         col_defs.push(format!(
             "    CONSTRAINT {} FOREIGN KEY ({}) REFERENCES {}.{} (j2s_id)",
             quote_ident(&fk_name(&schema.name)),

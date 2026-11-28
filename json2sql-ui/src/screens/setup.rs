@@ -1055,14 +1055,9 @@ fn PgConnectionForm(mut state: Signal<AppState>) -> Element {
                         state.write().project.pg_testing = true;
                         state.write().project.pg_ok = None;
                         state.write().project.pg_error = None;
-                        let result = tokio::time::timeout(
-                            std::time::Duration::from_secs(5),
-                            tokio_postgres::connect(&url, tokio_postgres::NoTls),
-                        ).await;
-                        let (ok, err_msg) = match result {
-                            Ok(Ok(_))  => (true, None),
-                            Ok(Err(e)) => (false, Some(e.to_string())),
-                            Err(_)     => (false, Some("Connection timed out (5s)".to_string())),
+                        let (ok, err_msg) = match json2sql::db::connection::connect(&url).await {
+                            Ok(_) => (true, None),
+                            Err(e) => (false, Some(e.to_string())),
                         };
                         state.write().project.pg_testing = false;
                         state.write().project.pg_ok = Some(ok);
