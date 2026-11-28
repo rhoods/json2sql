@@ -243,6 +243,7 @@ mod tests {
             not_null: true,
             is_generated: true,
             is_parent_fk: false,
+            numeric_scale: None,
         });
         t.columns.push(ColumnSchema {
             name: "j2s_parent_id".to_string(),
@@ -251,6 +252,7 @@ mod tests {
             not_null: true,
             is_generated: true,
             is_parent_fk: true,
+            numeric_scale: None,
         });
         for &k in data_keys {
             t.columns.push(ColumnSchema {
@@ -260,6 +262,7 @@ mod tests {
                 not_null: false,
                 is_generated: false,
                 is_parent_fk: false,
+                numeric_scale: None,
             });
         }
         t

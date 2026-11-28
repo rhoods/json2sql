@@ -113,6 +113,7 @@ fn build_data_columns(
             not_null: tracker.is_not_null(),
             is_generated: false,
             is_parent_fk: false,
+            numeric_scale: tracker.numeric_scale(),
         });
     }
 
@@ -145,6 +146,7 @@ fn push_array_columns(
             not_null: false,
             is_generated: false,
             is_parent_fk: false,
+            numeric_scale: None,
         });
     }
 }

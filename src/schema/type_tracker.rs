@@ -162,6 +162,10 @@ pub struct TypeTracker {
     pub max_len: u32,
     /// The threshold above which we use TEXT instead of VARCHAR
     pub text_threshold: u32,
+    /// Largest absolute value of the JSON numbers seen (#211).
+    pub max_abs: f64,
+    /// Largest number of decimals of the JSON numbers seen (#211).
+    pub max_decimals: u32,
 }
 
 impl TypeTracker {
@@ -173,6 +177,8 @@ impl TypeTracker {
             type_counts: [0; InferredType::COUNT],
             max_len: 0,
             text_threshold,
+            max_abs: 0.0,
+            max_decimals: 0,
         }
     }
 
@@ -189,6 +195,7 @@ impl TypeTracker {
             }
             Value::Number(n) => {
                 self.type_counts[infer_number_type(n) as usize] += 1;
+                self.observe_scale(n);
             }
             Value::String(s) => {
                 let t = infer_string_type(s);
@@ -218,6 +225,34 @@ impl TypeTracker {
         if other.max_len > self.max_len {
             self.max_len = other.max_len;
         }
+        self.max_abs = self.max_abs.max(other.max_abs);
+        self.max_decimals = self.max_decimals.max(other.max_decimals);
+    }
+
+    /// Widen the scale of the numbers seen with `n` (#211). No allocation: `observe` is the hot path.
+    #[inline]
+    fn observe_scale(&mut self, n: &serde_json::Number) {
+        let Some(f) = n.as_f64() else { return };
+        self.max_abs = self.max_abs.max(f.abs());
+        if n.is_f64() {
+            self.max_decimals = self.max_decimals.max(float_decimals(f));
+        }
+    }
+
+    /// Scale of the numbers seen, `None` without any: what Pass 2 converts a string within (#211).
+    #[must_use]
+    pub fn numeric_scale(&self) -> Option<crate::schema::table_schema::NumericScale> {
+        let numbers = [
+            InferredType::Integer,
+            InferredType::BigInt,
+            InferredType::Float,
+        ]
+        .iter()
+        .any(|&t| self.type_counts[t as usize] > 0);
+        numbers.then_some(crate::schema::table_schema::NumericScale {
+            max_abs: self.max_abs,
+            max_decimals: self.max_decimals,
+        })
     }
 
     /// The dominant (most frequent) non-null type.
@@ -386,6 +421,24 @@ impl TypeTracker {
 // ---------------------------------------------------------------------------
 // Public utilities
 // ---------------------------------------------------------------------------
+
+/// Number of decimals of a finite float as JSON writes it (`ryu`, shortest form): `1.36` has 2, `2.5e-4` has 5,
+/// `100.0` none. A stack buffer, no allocation.
+fn float_decimals(f: f64) -> u32 {
+    if !f.is_finite() {
+        return 0;
+    }
+    let mut buf = ryu::Buffer::new();
+    let text = buf.format_finite(f);
+    let (mantissa, exponent) = text
+        .split_once(['e', 'E'])
+        .map_or((text, 0), |(m, e)| (m, e.parse::<i64>().unwrap_or(0)));
+    let fraction = mantissa
+        .split_once('.')
+        .map_or("", |(_, d)| d.trim_end_matches('0'));
+    let decimals = i64::try_from(fraction.len()).unwrap_or(0) - exponent;
+    u32::try_from(decimals.max(0)).unwrap_or(u32::MAX)
+}
 
 /// Return the "wider" of two `PgTypes` — the one that can represent all values of both.
 #[must_use]
@@ -929,6 +982,28 @@ mod tests {
         }
     }
 
+    /// Pass 1 keeps the largest absolute value and number of decimals of the numbers, not of the strings (#211).
+    #[test]
+    fn numeric_scale_follows_the_numbers_only() {
+        let mut t = TypeTracker::new(256);
+        assert_eq!(t.numeric_scale(), None);
+        for v in [
+            json!(-120),
+            json!(1.25),
+            json!(2.5e-4),
+            json!(100.0),
+            json!("99999.123456"),
+        ] {
+            t.observe(&v);
+        }
+        let scale = t.numeric_scale().unwrap();
+        assert!((scale.max_abs - 120.0).abs() < f64::EPSILON);
+        assert_eq!(scale.max_decimals, 5, "2.5e-4 has 5 decimals");
+        assert_eq!(float_decimals(100.0), 0);
+        assert_eq!(float_decimals(1.36), 2);
+        assert_eq!(float_decimals(1.5e20), 0);
+    }
+
     /// Parity test: observing on two separate trackers then merging must equal
     /// observing all values on a single tracker.
     #[test]
@@ -966,6 +1041,7 @@ mod tests {
         assert_eq!(a.null_count, single.null_count);
         assert_eq!(a.type_counts, single.type_counts);
         assert_eq!(a.max_len, single.max_len);
+        assert_eq!(a.numeric_scale(), single.numeric_scale());
         assert_eq!(a.to_pg_type(), single.to_pg_type());
     }
 }

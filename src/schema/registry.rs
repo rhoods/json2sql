@@ -545,6 +545,7 @@ mod tests {
             not_null: false,
             is_generated: false,
             is_parent_fk: false,
+            numeric_scale: None,
         });
         assert_eq!(
             pairwise_jaccard_min(&schemas_mixed, &indices),
@@ -727,6 +728,7 @@ mod tests {
             not_null: false,
             is_generated: false,
             is_parent_fk: false,
+            numeric_scale: None,
         });
 
         let mut child = TableSchema::new(
@@ -747,6 +749,7 @@ mod tests {
             not_null: false,
             is_generated: false,
             is_parent_fk: false,
+            numeric_scale: None,
         });
 
         vec![parent, child]
@@ -804,6 +807,7 @@ mod tests {
                 not_null: false,
                 is_generated: false,
                 is_parent_fk: false,
+                numeric_scale: None,
             });
         }
         s
@@ -1016,6 +1020,7 @@ mod tests {
                 not_null: false,
                 is_generated: false,
                 is_parent_fk: false,
+                numeric_scale: None,
             });
         }
         // Set path.last() to the last segment for key lookups

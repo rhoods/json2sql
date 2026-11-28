@@ -3075,6 +3075,7 @@ dependencies = [
  "indicatif",
  "rayon",
  "regex",
+ "ryu",
  "serde",
  "serde_json",
  "simd-json",

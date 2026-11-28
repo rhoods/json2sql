@@ -378,6 +378,8 @@ fn write_wide_row<S: RowSink, A: AnomalyCollect>(
                 wide_table_name,
                 "value",
                 pg_type,
+                // shortcut: a wide row value has no scale (built from statistics), its strings stay anomalies; carry one if they matter
+                None,
                 wide_id,
                 value,
             )?;
@@ -591,6 +593,7 @@ mod tests {
             not_null: false,
             is_generated: false,
             is_parent_fk: false,
+            numeric_scale: None,
         }
     }
 
@@ -942,6 +945,7 @@ mod tests {
             not_null: true,
             is_generated: true,
             is_parent_fk: false,
+            numeric_scale: None,
         });
         schema.columns.push(ColumnSchema {
             name: "data".to_string(),
@@ -950,6 +954,7 @@ mod tests {
             not_null: false,
             is_generated: false,
             is_parent_fk: false,
+            numeric_scale: None,
         });
         schema
     }
@@ -1004,6 +1009,7 @@ mod tests {
             not_null: true,
             is_generated: true,
             is_parent_fk: false,
+            numeric_scale: None,
         });
         schema.columns.push(ColumnSchema {
             name: "tags".to_string(),
@@ -1012,6 +1018,7 @@ mod tests {
             not_null: false,
             is_generated: false,
             is_parent_fk: false,
+            numeric_scale: None,
         });
         let path_map: HashMap<String, TableSchema> = HashMap::new();
         let mut anomalies = AnomalyCollector::new(None);
@@ -1070,6 +1077,7 @@ mod tests {
             not_null: true,
             is_generated: true,
             is_parent_fk: false,
+            numeric_scale: None,
         });
         schema.columns.push(ColumnSchema {
             name: "data".to_string(),
@@ -1078,6 +1086,7 @@ mod tests {
             not_null: false,
             is_generated: false,
             is_parent_fk: false,
+            numeric_scale: None,
         });
         let path_map: HashMap<String, TableSchema> = HashMap::new();
         let mut anomalies = AnomalyCollector::new(None);

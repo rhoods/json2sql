@@ -62,7 +62,7 @@ use crate::anomaly::collector::AnomalyCollect;
 use crate::db::copy_sink::RowBuilder;
 use crate::db::copy_text::escape_copy_text;
 use crate::error::{J2sError, Result};
-use crate::pass2::coercer::{coerce, json_type_name, CoerceResult};
+use crate::pass2::coercer::{coerce_with_scale, json_type_name, CoerceResult};
 use crate::pass2::sink::RowSink;
 use crate::schema::table_schema::{
     ChildKind, ColumnSchema, InferredStrategy, SiblingGroup, SiblingSchema, SuffixSchema,
@@ -89,6 +89,7 @@ pub(super) fn push_coerced<A: AnomalyCollect>(
         table_name,
         &col.name,
         &col.pg_type,
+        col.numeric_scale.as_ref(),
         row_id,
         val,
     )
@@ -96,16 +97,18 @@ pub(super) fn push_coerced<A: AnomalyCollect>(
 
 /// Coerce `val` to `pg_type` and push it. A value that does not fit is recorded as an anomaly
 /// of `table_name.column` (the row id is only formatted then).
+#[allow(clippy::too_many_arguments)] // the column is a name, a type and a scale: no `ColumnSchema` for a wide row value
 pub(super) fn push_coerced_as<A: AnomalyCollect>(
     builder: &mut RowBuilder,
     anomalies: &mut A,
     table_name: &str,
     column: &str,
     pg_type: &PgType,
+    scale: Option<&crate::schema::table_schema::NumericScale>,
     row_id: Uuid,
     val: &Value,
 ) -> Result<()> {
-    let (value, anomaly) = match coerce(val, pg_type) {
+    let (value, anomaly) = match coerce_with_scale(val, pg_type, scale) {
         CoerceResult::Ok(s) => (Some(s), None),
         CoerceResult::Null => (None, None),
         CoerceResult::OkWithAnomaly {
@@ -879,6 +882,7 @@ mod tests {
             not_null: false,
             is_generated: false,
             is_parent_fk: false,
+            numeric_scale: None,
         }
     }
 
@@ -890,6 +894,7 @@ mod tests {
             not_null: true,
             is_generated: true,
             is_parent_fk: false,
+            numeric_scale: None,
         }
     }
 
@@ -901,6 +906,7 @@ mod tests {
             not_null: true,
             is_generated: true,
             is_parent_fk: true,
+            numeric_scale: None,
         }
     }
 
@@ -912,6 +918,7 @@ mod tests {
             not_null: true,
             is_generated: true,
             is_parent_fk: false,
+            numeric_scale: None,
         }
     }
 
@@ -1322,6 +1329,7 @@ mod tests {
                 not_null: false,
                 is_generated: false,
                 is_parent_fk: false,
+                numeric_scale: None,
             });
         }
         s.columns = cols;
@@ -1930,6 +1938,7 @@ mod tests {
             not_null: false,
             is_generated: false,
             is_parent_fk: false,
+            numeric_scale: None,
         });
         parent
             .flatten_sources

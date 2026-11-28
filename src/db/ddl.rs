@@ -894,6 +894,7 @@ mod tests {
             not_null: true,
             is_generated: false,
             is_parent_fk: false,
+            numeric_scale: None,
         });
         schema.columns.push(ColumnSchema {
             name: "age".to_string(),
@@ -902,6 +903,7 @@ mod tests {
             not_null: false,
             is_generated: false,
             is_parent_fk: false,
+            numeric_scale: None,
         });
 
         let sql = generate_create_table(&schema, "public", true);
@@ -929,6 +931,7 @@ mod tests {
             not_null: false,
             is_generated: false,
             is_parent_fk: false,
+            numeric_scale: None,
         });
         s
     }
@@ -949,6 +952,7 @@ mod tests {
             not_null: true,
             is_generated: true,
             is_parent_fk: true,
+            numeric_scale: None,
         });
         s.columns.push(ColumnSchema {
             name: "value".to_string(),
@@ -957,6 +961,7 @@ mod tests {
             not_null: false,
             is_generated: false,
             is_parent_fk: false,
+            numeric_scale: None,
         });
         s
     }

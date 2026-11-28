@@ -491,6 +491,7 @@ mod tests {
                 not_null: true,
                 is_generated: false,
                 is_parent_fk: false,
+                numeric_scale: None,
             });
         }
         let mut schemas = vec![fused];

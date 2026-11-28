@@ -77,7 +77,7 @@ UUID (36 chars)   → UUID
 bool              → BOOLEAN
 ```
 
-Quelques chaînes suffisent à faire passer la colonne en texte : `1000 INTEGER + 3 STRING` → `VARCHAR`, sans anomalie (3 chaînes sur 1 003 valeurs, au-dessus de 0,1 %). Sous ce seuil, elles ne comptent pas : `10000 INTEGER + 1 STRING` reste `INTEGER`. Les anomalies concernent les valeurs qui ne rentrent pas dans le type retenu (ex. : booléen dans une colonne `INTEGER`, chaîne rare dans une colonne numérique, chaîne plus longue que le `VARCHAR(N)` inféré) : elles sont insérées en `NULL` et enregistrées dans le rapport. Détails : [schema-inference.md](../technical/schema-inference.md).
+Quelques chaînes suffisent à faire passer la colonne en texte : `1000 INTEGER + 3 STRING` → `VARCHAR`, sans anomalie (3 chaînes sur 1 003 valeurs, au-dessus de 0,1 %). Sous ce seuil, elles ne comptent pas : `10000 INTEGER + 1 STRING` reste `INTEGER`. Les anomalies concernent les valeurs qui ne rentrent pas dans le type retenu (ex. : booléen dans une colonne `INTEGER`, chaîne rare dans une colonne numérique, chaîne plus longue que le `VARCHAR(N)` inféré) : elles sont insérées en `NULL` et enregistrées dans le rapport. Une chaîne rare qui s'écrit comme un nombre (`"30"`, `"1,36"`, `"1.234,56"`) est convertie si elle reste dans l'échelle des nombres de la colonne ; un code à zéro de tête (`"007"`) ou une écriture ambiguë (`"1,000"`) reste une anomalie, avec sa raison (#211). Détails : [schema-inference.md](../technical/schema-inference.md).
 
 ### Nommage des tables
 

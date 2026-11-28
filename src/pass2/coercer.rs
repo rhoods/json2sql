@@ -1,14 +1,19 @@
 //! Coercition de types — conversion d'une valeur JSON vers le type `PostgreSQL` attendu.
 //!
 //! *Coercer* une valeur : tenter de la convertir vers le `PgType` inféré au Pass 1.
-//! Ex : la valeur JSON `42.0` est coercée vers `Integer` si le schéma attend un entier ; une
-//! chaîne (même `"42"`) ne l'est jamais vers un type numérique : c'est une anomalie.
+//! Ex : la valeur JSON `42.0` est coercée vers `Integer` si le schéma attend un entier. Une chaîne vers un type
+//! numérique est une anomalie, sauf avec `coerce_with_scale` quand elle s'écrit comme un nombre dans l'échelle de la
+//! colonne (#211, `numeric_string`).
 //! En cas d'échec (valeur incompatible), retourne `CoerceResult::Anomaly` — la valeur
 //! est alors enregistrée comme anomalie et remplacée par NULL en base.
 //!
 //! Fonctions :
 //! - enum `CoerceResult` — résultat d'une tentative de coercition (Ok/Null/Anomaly/`OkWithAnomaly`).
 //! - fn `coerce` — dispatch principal selon le `PgType` cible (NULL court-circuité en amont).
+//! - fn `coerce_with_scale` — `coerce`, mais une chaîne qui s'écrit comme un nombre est convertie vers une colonne
+//!   numérique dont la Pass 1 connaît l'échelle (#211).
+//! - fn `coerce_numeric_string` — conversion d'une telle chaîne : lue, contrôlée contre l'échelle, puis coercée comme
+//!   un nombre JSON ; sinon l'anomalie dit pourquoi.
 //! - fn `coerce_pg_array` — sérialise un tableau JSON en littéral `PostgreSQL` `{e1,e2,...}` ; un élément
 //!   non convertible devient `NULL`, le premier est rapporté (une anomalie par cellule, #84).
 //! - fn `coerce_pg_array_element` — représentation d'un élément dans le littéral, ou la raison de son rejet ;
@@ -32,6 +37,8 @@
 use serde_json::Value;
 
 use crate::db::copy_text::{escape_copy_text, CopyEscaped};
+use crate::pass2::numeric_string::{read_numeric_string, NumericString};
+use crate::schema::table_schema::NumericScale;
 use crate::schema::type_tracker::{days_in_month, infer_string_type, InferredType, PgType};
 
 /// Result of attempting to coerce a JSON value to a `PgType`.
@@ -112,6 +119,61 @@ pub fn coerce(value: &Value, pg_type: &PgType) -> CoerceResult {
             },
             scalar => coerce_pg_array(std::slice::from_ref(scalar), elem_type),
         },
+    }
+}
+
+/// `coerce`, except that a string written as a number goes into a numeric column whose scale Pass 1 knows (#211).
+/// Without a scale (snapshot saved before #211, column built from statistics), the string stays an anomaly.
+#[must_use]
+pub fn coerce_with_scale(
+    value: &Value,
+    pg_type: &PgType,
+    scale: Option<&NumericScale>,
+) -> CoerceResult {
+    match (value, scale, pg_type) {
+        (
+            Value::String(s),
+            Some(scale),
+            PgType::Integer | PgType::BigInt | PgType::DoublePrecision,
+        ) => coerce_numeric_string(s, pg_type, scale),
+        _ => coerce(value, pg_type),
+    }
+}
+
+/// Larger than this many times the largest number of the column, a string is out of scale (#211).
+const SCALE_FACTOR: f64 = 10.0;
+/// The largest number of a column counts as at least this: a column of 0s (a 0/1 flag seen as 0 only) takes `"1"`.
+const SCALE_FLOOR: f64 = 1.0;
+
+/// A string in a numeric column: read as a number (`numeric_string`), refused beyond `SCALE_FACTOR` times the largest
+/// absolute value (at least `SCALE_FLOOR`) or the largest number of decimals Pass 1 saw, then coerced like a JSON number
+/// (same range checks).
+fn coerce_numeric_string(s: &str, pg_type: &PgType, scale: &NumericScale) -> CoerceResult {
+    let refuse = |actual_type| CoerceResult::Anomaly {
+        actual_value: s.to_string(),
+        actual_type,
+    };
+    match read_numeric_string(s) {
+        NumericString::Number {
+            value,
+            decimals,
+            text,
+        } => {
+            if value.abs() > SCALE_FACTOR * scale.max_abs.max(SCALE_FLOOR)
+                || decimals > scale.max_decimals
+            {
+                return refuse("string_number_out_of_scale");
+            }
+            let number = text
+                .parse::<i64>()
+                .map(serde_json::Number::from)
+                .ok()
+                .or_else(|| serde_json::Number::from_f64(value));
+            number.map_or_else(|| refuse("string"), |n| coerce(&Value::Number(n), pg_type))
+        }
+        NumericString::Ambiguous => refuse("string_ambiguous_separator"),
+        NumericString::LeadingZero => refuse("string_leading_zero"),
+        NumericString::NotANumber => refuse("string"),
     }
 }
 
@@ -253,7 +315,7 @@ fn coerce_integer(value: &Value) -> CoerceResult {
                 actual_type: "number_out_of_range",
             }
         }
-        // never parsed: a string in a numeric column is an anomaly, even when it reads as a number
+        // a string as such is an anomaly: `coerce_with_scale` reads it as a number first when it can (#211)
         Value::String(s) => CoerceResult::Anomaly {
             actual_value: s.clone(),
             actual_type: "string",
@@ -294,7 +356,7 @@ fn coerce_bigint(value: &Value) -> CoerceResult {
                 actual_type: "float",
             }
         }
-        // never parsed: a string in a numeric column is an anomaly, even when it reads as a number
+        // a string as such is an anomaly: `coerce_with_scale` reads it as a number first when it can (#211)
         Value::String(s) => CoerceResult::Anomaly {
             actual_value: s.clone(),
             actual_type: "string",
@@ -324,7 +386,7 @@ fn coerce_float(value: &Value) -> CoerceResult {
                 actual_type: "number",
             }
         }
-        // never parsed: a string in a numeric column is an anomaly, even when it reads as a number
+        // a string as such is an anomaly: `coerce_with_scale` reads it as a number first when it can (#211)
         Value::String(s) => CoerceResult::Anomaly {
             actual_value: s.clone(),
             actual_type: "string",
@@ -477,6 +539,106 @@ pub(super) const fn json_type_name(v: &Value) -> &'static str {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// What a string becomes in a numeric column with a scale: the value written, or the anomaly type (#211).
+    fn with_scale(
+        s: &str,
+        pg_type: &PgType,
+        max_abs: f64,
+        max_decimals: u32,
+    ) -> Result<String, &'static str> {
+        let scale = NumericScale {
+            max_abs,
+            max_decimals,
+        };
+        match coerce_with_scale(&json!(s), pg_type, Some(&scale)) {
+            CoerceResult::Ok(v) => Ok(v.as_str().to_string()),
+            CoerceResult::Anomaly { actual_type, .. } => Err(actual_type),
+            _ => Err("other"),
+        }
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)] // one table of cases
+    fn a_string_written_as_a_number_is_converted_within_the_scale() {
+        let int = PgType::Integer;
+        let float = PgType::DoublePrecision;
+        assert_eq!(with_scale("30", &int, 100.0, 0), Ok("30".to_string()));
+        assert_eq!(with_scale("-0", &int, 100.0, 0), Ok("0".to_string()));
+        assert_eq!(with_scale("1.36", &float, 50.0, 2), Ok("1.36".to_string()));
+        assert_eq!(with_scale("1,36", &float, 50.0, 2), Ok("1.36".to_string()));
+        assert_eq!(
+            with_scale("1.234,5", &float, 2000.0, 2),
+            Ok("1234.5".to_string())
+        );
+        // up to 10 times the largest number of the column
+        assert_eq!(with_scale("1000", &int, 100.0, 0), Ok("1000".to_string()));
+        assert_eq!(
+            with_scale("1001", &int, 100.0, 0),
+            Err("string_number_out_of_scale")
+        );
+        assert_eq!(
+            with_scale("30000000000", &float, 100.0, 2),
+            Err("string_number_out_of_scale")
+        );
+        assert_eq!(
+            with_scale("1.3678", &float, 50.0, 2),
+            Err("string_number_out_of_scale")
+        );
+        assert_eq!(
+            with_scale("1.5", &int, 100.0, 0),
+            Err("string_number_out_of_scale")
+        );
+        assert_eq!(
+            with_scale("007", &int, 100.0, 0),
+            Err("string_leading_zero")
+        );
+        assert_eq!(
+            with_scale("1,000", &float, 5000.0, 3),
+            Err("string_ambiguous_separator")
+        );
+        assert_eq!(with_scale("N/A", &int, 100.0, 0), Err("string"));
+        // same range checks as a JSON number
+        assert_eq!(
+            with_scale("3000000000", &int, 1e9, 0),
+            Err("number_out_of_range")
+        );
+        // a column of 0s counts as a largest number of 1
+        assert_eq!(with_scale("1", &int, 0.0, 0), Ok("1".to_string()));
+        assert_eq!(with_scale("10", &int, 0.0, 0), Ok("10".to_string()));
+        assert_eq!(
+            with_scale("11", &int, 0.0, 0),
+            Err("string_number_out_of_scale")
+        );
+    }
+
+    #[test]
+    fn a_large_integer_string_keeps_its_digits() {
+        assert_eq!(
+            with_scale("12345678901234567", &PgType::BigInt, 1e17, 0),
+            Ok("12345678901234567".to_string())
+        );
+    }
+
+    /// Without a scale (snapshot saved before #211) or in a text column, nothing changes.
+    #[test]
+    fn without_a_scale_a_string_stays_an_anomaly() {
+        assert!(matches!(
+            coerce_with_scale(&json!("30"), &PgType::Integer, None),
+            CoerceResult::Anomaly {
+                actual_type: "string",
+                ..
+            }
+        ));
+        let scale = NumericScale {
+            max_abs: 100.0,
+            max_decimals: 0,
+        };
+        assert!(matches!(
+            coerce_with_scale(&json!("007"), &PgType::Text, Some(&scale)),
+            CoerceResult::Ok(v) if v.as_str() == "007"
+        ));
+    }
 
     #[test]
     fn test_coerce_integer() {

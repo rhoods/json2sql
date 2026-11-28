@@ -52,7 +52,40 @@ Cas réel : sur OpenFoodFacts, 2 produits sur 4,4 M ont une valeur nutritionnell
 
 Une anomalie est détectée en **Pass 2**, quand une valeur ne peut pas être convertie vers le type retenu (`src/pass2/coercer.rs`) : par exemple un booléen dans une colonne `INTEGER` (entiers + booléens → `INTEGER`), une chaîne rare dans une colonne numérique, une chaîne plus longue que le `VARCHAR(N)` inféré, ou, dans une colonne `UUID`, `DATE` ou `TIMESTAMP` (type inféré ou forcé), une chaîne que la Pass 1 ne typerait pas ainsi (`string_invalid_format`, #116 ; avant, le COPY échouait). La valeur est insérée en `NULL` et enregistrée dans le rapport d'anomalies.
 
-Une chaîne n'est **jamais convertie** vers `INTEGER`, `BIGINT` ou `DOUBLE PRECISION`, même si elle se lit comme un nombre : `"42"` devient `NULL` + anomalie de type `string`. Le typage seul ne peut pas distinguer `"42"` d'une valeur aberrante comme `"10000000000000000000"`, ni garder les zéros de tête de `"007"`. Chacune est donc écartée et visible dans le rapport, jamais modifiée en silence. Cela vaut aussi pour une colonne dont le type est forcé par surcharge (§ 12).
+### Chaînes qui s'écrivent comme un nombre (#211)
+
+Dans une colonne `INTEGER`, `BIGINT` ou `DOUBLE PRECISION`, une chaîne rare qui s'écrit **sans doute possible** comme un nombre est convertie, à condition de rester **dans l'échelle de la colonne** (`coerce_with_scale`, lecture dans `src/pass2/numeric_string.rs`). Sinon, elle devient `NULL` + anomalie, avec la raison du refus. Avant #211, aucune chaîne n'était convertie : `"30"` devenait `NULL` + anomalie `string`.
+
+**Écritures acceptées** (aucun espace autour, un `-` permis devant, pas de `+`) :
+
+| Écriture | Lue comme | Exemple |
+|---|---|---|
+| chiffres seuls | entier | `"30"` → 30, `"-0"` → 0 |
+| un seul point | décimal, comme en JSON | `"1.36"` → 1,36 ; `"1.234"` → 1,234 |
+| une seule virgule | décimale | `"1,36"` → 1,36 ; `"0,500"` → 0,5 |
+| point et virgule | le **dernier** est décimal, l'autre groupe les milliers par 3 | `"1.234,56"` et `"1,234.56"` → 1234,56 |
+| le même séparateur répété | milliers, par groupes de 3 | `"1.234.567"` et `"1,234,567"` → 1234567 |
+| exposant `e`/`E` | seulement sans virgule ni séparateur de milliers | `"1e3"` → 1000, `"2.5E-4"` → 0,00025 |
+
+**Refus**, chacun avec son type d'anomalie :
+
+- `string_ambiguous_separator` : une seule virgule suivie d'exactement 3 chiffres, après 1 à 3 chiffres qui ne commencent pas par 0 (`"1,000"`, `"-1,000"`). On ne peut pas savoir s'il s'agit de mille ou de un. `"0,500"` (un groupe de milliers ne commence pas par 0) et `"1234,567"` (plus de 3 chiffres avant) ne sont pas ambigus. Un seul point suivi de 3 chiffres (`"1.234"`) est lu comme décimal, l'écriture d'un nombre JSON ;
+- `string_leading_zero` : une partie entière de plusieurs chiffres qui commence par 0 (`"007"`, `"01234"`, `"00.5"`). C'est sans doute un code (code postal, référence), pas un nombre. `"0"`, `"0.5"` et `"0,25"` passent ;
+- `string_number_out_of_scale` : le nombre lu dépasse **10 fois la plus grande valeur absolue** des nombres JSON de la colonne, ou a **plus de décimales** qu'eux (`SCALE_FACTOR`). Cette plus grande valeur compte pour au moins 1 (`SCALE_FLOOR`) : dans une colonne dont les nombres valent tous 0, comme un drapeau 0/1 où la Pass 1 n'a vu que des 0, `"1"` passe, mais pas `"11"`. Par exemple `"30000000000"` dans une colonne qui monte à 120, `"1.3678"` dans une colonne à 2 décimales au plus, `"1.5"` dans une colonne d'entiers. Une lecture qui se tromperait de séparateur (×1000, ÷1000) est le plus souvent arrêtée là ;
+- `string` : tout le reste (`"N/A"`, `""`, `" 30"`, `"+5"`, `".5"`, `"5."`, `"NaN"`, `"1,5e3"`, groupes de milliers irréguliers comme `"12,34,567"`, deux séparateurs décimaux comme `"1,234.567,8"`).
+
+Le nombre converti passe ensuite par les mêmes contrôles qu'un nombre JSON : `"3000000000"` dans un `INTEGER` donne `number_out_of_range`. Un entier écrit en chaîne garde tous ses chiffres dans un `BIGINT`, même au-delà de la précision d'un `f64`.
+
+**L'échelle vient de la Pass 1**, qui lit tout le fichier avant la Pass 2 : pour chaque colonne, la plus grande valeur absolue et le plus grand nombre de décimales des **nombres JSON** (`TypeTracker::numeric_scale`, gardée dans `ColumnSchema::numeric_scale`). Les chaînes n'y comptent pas. La place d'une chaîne dans le fichier ne change donc rien : la Pass 2 connaît déjà l'échelle complète. Avec `--limit` sur la Pass 1, l'échelle ne vient que des lignes lues, comme les types.
+
+Les colonnes gardent leur échelle à travers le découpage, les groupes de colonnes et le Flatten (copies de la colonne). Quand des tables sœurs fusionnent (`SiblingCollapse`, pivots de la cascade), chaque colonne prend la plus grande valeur absolue et le plus grand nombre de décimales des tables fusionnées (`NumericScale::union`).
+
+**Pas d'échelle, pas de conversion** : la chaîne reste une anomalie `string`, comme avant #211, dans ces cas :
+
+- un **snapshot enregistré avant #211** (`--schema-input`, la clé `snapshot` du TOML, le projet de l'IHM) n'a pas l'échelle : il faut **relancer la Pass 1** pour en profiter ;
+- une colonne dont la Pass 1 n'a vu aucun nombre, même si son type est forcé en numérique par surcharge (§ 12) ;
+- la colonne `value` d'une ligne de table large (pivot, compagnon `_wide`), construite à partir des statistiques plutôt que d'une colonne observée ;
+- les éléments d'une colonne tableau (`INTEGER[]`, `DOUBLE PRECISION[]`).
 
 Le taux d'anomalie est comparé à `--max-anomaly-rate` pour faire échouer l'import si les données sont trop incohérentes.
 
