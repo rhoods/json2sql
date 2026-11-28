@@ -1,7 +1,7 @@
 ---
 type: carte
 sujet: Groupes de colonnes, proposition (--suggest) et application (TOML, --group-columns, IHM)
-verified_at: 9cd4740
+verified_at: 7e65096
 files:
   - src/schema/grouping/
   - src/schema/column_groups.rs

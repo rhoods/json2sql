@@ -1,7 +1,7 @@
 ---
 type: carte
 sujet: CLI et pipeline d'import, des options de la ligne de commande aux rapports
-verified_at: 9cd4740
+verified_at: 7e65096
 files:
   - src/cli.rs
   - src/main.rs

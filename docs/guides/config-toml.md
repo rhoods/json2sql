@@ -1,7 +1,7 @@
 ---
 type: carte
 sujet: Config TOML, overrides de l'IHM et snapshot du schéma
-verified_at: 9cd4740
+verified_at: 7e65096
 files:
   - src/schema/config.rs
   - src/schema/persistence.rs

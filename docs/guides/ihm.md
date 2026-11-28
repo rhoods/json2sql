@@ -1,7 +1,7 @@
 ---
 type: carte
 sujet: IHM, état, écrans, composants, persistance du projet
-verified_at: 7c755c8
+verified_at: 7e65096
 files:
   - json2sql-ui/src/main.rs
   - json2sql-ui/src/state/
