@@ -17,7 +17,8 @@
 //! - fn `build_freeze_targets` — cibles `COPY FREEZE` : tables enfants, et racine en `wal_level = minimal` (nom qualifié + requête).
 //! - fn `run` — `run_interruptible` sans interruption.
 //! - fn `tune_server` — prépare le serveur : reprise d'un import tué, avertissements, `max_wal_size` (`--tune-wal`).
-//! - fn `run_interruptible` — pipeline complet, interruptible : réglages PG (autovacuum, `--tune-wal`) autour de `load_and_constrain`, remis en place dans tous les cas.
+//! - fn `run_interruptible` — pipeline complet, interruptible : réglages PG (autovacuum, `--tune-wal`) autour de `load_and_constrain`, remis en place dans tous les cas, puis `Pass2Done` en dernier (#120).
+//! - fn `put_back_wal_then_report` — remet `max_wal_size`, puis envoie `Pass2Done` en dernier (#120).
 //! - fn `put_back_autovacuum` — réactive l'autovacuum après les contraintes (ou un échec) et efface son entrée du marqueur.
 //! - fn `load_and_constrain` — dispatch → workers → flusher (`COPY FREEZE` si possible) → COMMIT → `VACUUM (ANALYZE)` → contraintes.
 //! - fn `build_pass2_result` — assemble le résultat final.
@@ -225,10 +226,29 @@ pub async fn run_interruptible(
         ptx,
     )
     .await;
+    put_back_wal_then_report(client, wal_restore, &result, ptx).await;
+    result
+}
+
+/// Puts `max_wal_size` back, then sends `Pass2Done` on success: last, since the UI closes the stream
+/// on it and the logs of the put back must reach it first (#120).
+async fn put_back_wal_then_report(
+    client: &Client,
+    wal_restore: Option<crate::db::pg_tuning::WalRestore>,
+    result: &Result<Pass2Result>,
+    ptx: Option<&ProgressTx>,
+) {
     if let Some(restore) = wal_restore {
         crate::db::pg_tuning::restore_max_wal_size(client, &restore, ptx).await;
     }
-    result
+    if let (Ok(r), Some(tx)) = (result, ptx) {
+        dispatch::emit_completion_events(
+            tx,
+            &r.anomaly_collector,
+            &r.rows_per_table,
+            &r.constraint_warnings,
+        );
+    }
 }
 
 /// After the load and the constraints, whatever the outcome: re-enables autovacuum (nothing left
@@ -558,7 +578,6 @@ async fn load_and_constrain(
         merged_anomalies,
         rows_per_table,
         constraint_warnings,
-        progress_tx.as_ref(),
         copy_start,
         streaming_ms,
         drain_ms,
@@ -569,19 +588,10 @@ fn build_pass2_result(
     mut merged_anomalies: AnomalyCollector,
     rows_per_table: HashMap<String, u64>,
     constraint_warnings: Vec<ConstraintWarning>,
-    progress_tx: Option<&ProgressTx>,
     copy_start: Instant,
     streaming_ms: u64,
     drain_ms: u64,
 ) -> Result<Pass2Result> {
-    if let Some(tx) = progress_tx {
-        dispatch::emit_completion_events(
-            tx,
-            &merged_anomalies,
-            &rows_per_table,
-            &constraint_warnings,
-        );
-    }
     merged_anomalies.finish()?;
     #[allow(clippy::cast_possible_truncation)]
     let copy_ms = copy_start.elapsed().as_millis() as u64;

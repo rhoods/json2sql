@@ -11,8 +11,8 @@ use tokio::sync::Mutex;
 use json2sql::io::progress_event::ProgressEvent;
 use json2sql::ipc::{WorkerConfig, WorkerResult};
 
-use crate::cancel::CancelToken;
 use crate::summary::ImportSummary;
+use tokio_util::sync::CancellationToken;
 
 /// Build a `postgres://` URL from `WorkerConfig` fields and a clear-text password.
 /// All components are percent-encoded so special characters do not corrupt the URL.
@@ -42,7 +42,7 @@ pub fn build_pg_url(cfg: &WorkerConfig, password: &str) -> String {
 pub async fn run_pipeline(
     cfg: &WorkerConfig,
     summary: Arc<Mutex<ImportSummary>>,
-    cancel: CancelToken,
+    cancel: CancellationToken,
 ) -> WorkerResult {
     let password = std::env::var("J2S_PG_PASSWORD").unwrap_or_default();
     let pg_url = build_pg_url(cfg, &password);

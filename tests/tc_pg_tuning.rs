@@ -276,6 +276,22 @@ async fn tune_wal_is_undone_after_interrupt_and_after_kill() {
         reader.batch_execute("ROLLBACK").await.unwrap();
         assert_interrupted(result, "claim LOCK");
         assert_restored(&client, &schema, &before, &marker, "claim LOCK").await;
+
+        // 7. A finished import sends `Pass2Done` last, after the logs of the put back: the UI stops
+        // reading on it (#120).
+        db::ddl::create_tables_no_constraints(&client, &p1.schemas, &schema, true, None).await.unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        pass2::runner::run(&path, &p1.schemas, &client, &url, &cfg, Some(tx)).await.unwrap();
+        let mut events = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            events.push(event);
+        }
+        assert!(matches!(events.last(), Some(ProgressEvent::Pass2Done { .. })), "Pass2Done must be the last event");
+        assert!(
+            events.iter().any(|e| matches!(e, ProgressEvent::Pass2Log(m) if m.contains("max_wal_size restored"))),
+            "the put back of max_wal_size must be logged before Pass2Done"
+        );
+        assert_restored(&client, &schema, &before, &marker, "finished import").await;
     })
     .await;
 }

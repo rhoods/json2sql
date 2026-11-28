@@ -13,8 +13,8 @@ use tokio::sync::Mutex;
 
 use json2sql::ipc::WorkerCommand;
 
-use crate::cancel::CancelToken;
 use crate::summary::ImportSummary;
+use tokio_util::sync::CancellationToken;
 
 /// Accept connections on `listener` until `cancel` is triggered.
 ///
@@ -25,7 +25,7 @@ use crate::summary::ImportSummary;
 pub async fn serve_connections(
     listener: tokio::net::UnixListener,
     summary: Arc<Mutex<ImportSummary>>,
-    cancel: CancelToken,
+    cancel: CancellationToken,
 ) {
     loop {
         tokio::select! {
@@ -52,11 +52,11 @@ pub async fn serve_connections(
 async fn handle_connection(
     stream: tokio::net::UnixStream,
     summary: Arc<Mutex<ImportSummary>>,
-    cancel: CancelToken,
+    cancel: CancellationToken,
 ) {
     let (read_half, write_half) = stream.into_split();
 
-    // Spawn command reader — translates `{"cmd":"cancel"}` into CancelToken signal.
+    // Spawn command reader — translates `{"cmd":"cancel"}` into CancellationToken signal.
     {
         let cancel2 = cancel.clone();
         tokio::spawn(async move {
@@ -190,7 +190,7 @@ mod tests {
             s.push(ProgressEvent::Pass1Log("hello".to_string()));
             s.push(ProgressEvent::Pass1Log("world".to_string()));
         }
-        let cancel = CancelToken::new();
+        let cancel = CancellationToken::new();
         tokio::spawn(serve_connections(
             listener,
             Arc::clone(&summary),
@@ -223,7 +223,7 @@ mod tests {
         let path = temp_path("delta");
         let listener = make_listener(&path).await;
         let summary = Arc::new(Mutex::new(ImportSummary::new()));
-        let cancel = CancelToken::new();
+        let cancel = CancellationToken::new();
         tokio::spawn(serve_connections(
             listener,
             Arc::clone(&summary),
@@ -257,7 +257,7 @@ mod tests {
         let path = temp_path("cancel-cmd");
         let listener = make_listener(&path).await;
         let summary = Arc::new(Mutex::new(ImportSummary::new()));
-        let cancel = CancelToken::new();
+        let cancel = CancellationToken::new();
         tokio::spawn(serve_connections(
             listener,
             Arc::clone(&summary),
@@ -280,7 +280,7 @@ mod tests {
         let path = temp_path("done");
         let listener = make_listener(&path).await;
         let summary = Arc::new(Mutex::new(ImportSummary::new()));
-        let cancel = CancelToken::new();
+        let cancel = CancellationToken::new();
         tokio::spawn(serve_connections(
             listener,
             Arc::clone(&summary),

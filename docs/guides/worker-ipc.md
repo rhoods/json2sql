@@ -36,8 +36,6 @@ symbols:
   - handle_connection
   - ImportSummary
   - ImportSummary::push
-  - CancelToken
-  - CancelToken::cancelled
   - spawn_worker
   - connect_with_retry
   - is_lockfile_free
@@ -97,7 +95,7 @@ Trois canaux, chacun dans un seul sens :
 | Nouveau statut ou donnée de fin | `WorkerResult`, rempli en fin de `run_pipeline`, lu par `AppState::apply_worker_result` | non pour `status` (une chaîne) |
 | Étape du worker avant ou après la Pass 2 | `run_pipeline` ; le cœur de l'import est dans [pass2.md](pass2.md) | non |
 | Démarrage, verrou, socket | `main.rs` du worker : `LockfileGuard`, `bind_socket` ; côté IHM `spawn_worker`, `connect_with_retry` | non |
-| Annulation | `CancelToken`, `spawn_signal_cancel` (worker) ; `WorkerKillHandle::terminate` (IHM) | non |
+| Annulation | `CancellationToken` (tokio-util), `spawn_signal_cancel` (worker) ; `WorkerKillHandle::terminate` (IHM) | non |
 | Reprise après redémarrage de l'IHM | `find_active_socket`, `ResumeScreen`, reconnexion dans `ImportScreen` | non |
 
 Les événements et ce qu'ils deviennent dans le protocole (leurs données : architecture.md) :
@@ -118,7 +116,7 @@ Les événements et ce qu'ils deviennent dans le protocole (leurs données : arc
 | `Pass2Error` | flusher, `COPY` en échec | oui | message seulement : la fin vient du fichier résultat |
 | `Pass2AnomalyUpdate` | `emit_completion_events` | oui | — |
 | `Pass2Log` | Pass 2, réglages PostgreSQL (`pg_tuning.rs`) | oui | — |
-| `Pass2Done` | `emit_completion_events`, en fin de `load_and_constrain` | oui | **ferme le flux** : le worker ferme chaque connexion, l'IHM cesse de lire (§ 3) |
+| `Pass2Done` | `emit_completion_events`, en fin de `run_interruptible`, après la remise en place des réglages (#120) | oui | **ferme le flux** : le worker ferme chaque connexion, l'IHM cesse de lire (§ 3) |
 
 ## 2. Flux
 
@@ -133,14 +131,14 @@ IHM : ImportScreen
 worker : main
   ├─ lit WorkerConfig sur stdin (illisible → sortie code 2)
   ├─ LockfileGuard::try_acquire (verrou dans temp_dir : un seul worker à la fois)
-  ├─ bind_socket ; spawn_signal_cancel (SIGTERM / SIGINT / SIGHUP → CancelToken)
+  ├─ bind_socket ; spawn_signal_cancel (SIGTERM / SIGINT / SIGHUP → CancellationToken)
   ├─ serve_connections (tâche à part) ──► handle_connection par client :
   │      historique complet d'ImportSummary, puis les suivants à chaque réveil ;
   │      lit les commandes du client ; ferme après Pass2Done ou à l'annulation
   ├─ run_pipeline : connexion PG (10 s) → create_tables_no_constraints → run_interruptible (voir pass2.md)
   │      les ProgressEvent passent par un canal → ImportSummary::push
   ├─ write_result (fichier .tmp puis renommage)
-  └─ CancelToken annulé : fin de serve_connections, sortie
+  └─ CancellationToken annulé : fin de serve_connections, sortie
 
 IHM : boucle d'ImportScreen
   ├─ SocketEventReader::next_event → lot appliqué toutes les 200 ms par AppState::apply_progress_event
@@ -156,10 +154,11 @@ Reprise : main.rs de l'IHM → find_active_socket → ResumeScreen → « Repren
 ## 3. Invariants et pièges
 
 - **`Pass2Done` ferme le flux.** `ImportSummary::push` marque l'import fini à `Pass2Done`, `handle_connection` ferme
-  alors la connexion, et l'IHM arrête de lire. Or `run_interruptible` remet les réglages PostgreSQL (autovacuum,
-  `max_wal_size`) **après** `load_and_constrain`, donc après `Pass2Done` : ses messages `Pass2Log` n'arrivent pas à
-  l'IHM, qui affiche « terminé » pendant que le worker travaille encore. Tout événement émis après `Pass2Done` est
-  perdu pour l'IHM.
+  alors la connexion, et l'IHM arrête de lire. Tout événement émis après `Pass2Done` est perdu pour l'IHM. C'est
+  pourquoi `run_interruptible` l'envoie en dernier, après la remise en place des réglages PostgreSQL (autovacuum,
+  `max_wal_size`) et leurs messages `Pass2Log` (#120).
+- **`ImportSummary::push` réveille toutes les connexions** (`notify_waiters`, #121). Ce réveil ne laisse pas de trace
+  pour une attente créée plus tard : `handle_connection` crée son `Notified` **avant** de relire l'historique.
 - **Un import en échec n'envoie pas de `Pass2Done`.** L'IHM l'apprend par le fichier résultat. D'où l'ordre dans
   `main.rs` du worker : `write_result` **avant** l'annulation qui ferme les connexions. Dans l'autre ordre, l'IHM lit un fichier
   absent et affiche « Worker disparu avant la fin de l'import ».
@@ -194,8 +193,8 @@ Reprise : main.rs de l'IHM → find_active_socket → ResumeScreen → « Repren
 - **En reprise, l'IHM n'a pas de processus attaché.** `WorkerKillHandle` est vide : `WorkerKillHandle::terminate` ne
   fait rien, seule la commande du socket arrête le worker.
 - **Un seul worker par dossier temporaire.** Le verrou (`lockfile_path`) est global ; `is_lockfile_free` n'est qu'un
-  avertissement, c'est le worker qui refuse (code 1). Le verrou reste tenu pendant la remise en place des réglages,
-  après `Pass2Done` : un nouvel import lancé aussitôt est refusé.
+  avertissement, c'est le worker qui refuse (code 1). Il est rendu quand le worker sort, juste
+  après `Pass2Done` (fichier résultat écrit, connexions fermées).
 - **Le worker n'affiche rien sur stdout** (redirigé vers rien) ; ses messages `eprintln!` vont sur le stderr du
   terminal qui a lancé l'IHM. `ProgressTracker` (barres de la CLI) n'est pas utilisé par le worker.
 
@@ -251,14 +250,9 @@ Vues en écrivant la fiche, pas tranchées. Voir aussi #80 (annulation lente) et
 1. **Protocole en chaînes** (#119). `WorkerCommand` porte une chaîne, `WorkerResult` un statut en chaîne ; la commande
    d'annulation est recopiée en texte dans deux écrans ; `"cancelled"` est annoncé et jamais écrit. Des enums sérialisés
    feraient signaler au compilateur chaque côté à modifier.
-2. **Messages perdus après `Pass2Done`** (#120, non reproduit). La remise en place des réglages PostgreSQL logue après
-   la fermeture du flux, et l'IHM se dit terminée avant le worker. Un événement de fin émis par le worker après
-   `run_interruptible` réglerait les deux.
-3. **Deux usages de `Notify` à vérifier** (#121, non reproduit). `CancelToken::cancelled` lit l'état puis se met en
-   attente : une annulation qui tombe entre les deux ne réveille rien (`notify_waiters` ne garde pas de trace), et la
-   Pass 2 ne serait arrêtée que par le SIGKILL de secours. `CancellationToken` de tokio-util, déjà utilisé par la Pass
-   2, fait la même chose sans ce trou. `ImportSummary::push` réveille un seul client (`notify_one`) : avec deux
-   connexions, l'autre attend l'événement suivant.
+2. ~~**Messages perdus après `Pass2Done`**~~ Réglé par #120 : `Pass2Done` part après la remise en place des réglages.
+3. ~~**Deux usages de `Notify` à vérifier**~~ Réglé par #121 : `CancellationToken` de tokio-util remplace `CancelToken`,
+   et `ImportSummary::push` réveille toutes les connexions.
 4. **Fichiers temporaires** (#122). Le chemin du résultat est déduit de celui du socket en trois endroits de l'IHM ; le
    socket et le fichier résultat ne sont jamais supprimés après un import normal, seulement par « Abandonner » ou au
    démarrage suivant de l'IHM (sockets seulement).

@@ -192,7 +192,6 @@ Process worker séparé : exécute le pipeline d'import (Pass 2) hors du process
 | `pipeline.rs` | `run_pipeline()` — connexion PG → DDL → Pass 2 → `WorkerResult`, relaie les événements vers `ImportSummary` |
 | `serve.rs` | Sert le socket Unix : diffuse historique + événements en direct, traduit `{"cmd":"cancel"}` |
 | `summary.rs` | `ImportSummary` — état en mémoire de l'import (historique d'événements + notification) |
-| `cancel.rs` | `CancelToken` — signal d'annulation partagé entre le handler de commande et la boucle d'import |
 
 ---
 

@@ -3122,6 +3122,7 @@ dependencies = [
  "testcontainers-modules",
  "tokio",
  "tokio-postgres",
+ "tokio-util",
  "urlencoding",
  "uuid",
 ]
