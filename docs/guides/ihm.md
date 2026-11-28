@@ -21,6 +21,7 @@ symbols:
   - absorbed_names
   - AppState
   - AppState::cancel
+  - AppState::cancel_import
   - AppState::start_analysis
   - AppState::worker_exited
   - AppState::load_snapshot
@@ -145,7 +146,7 @@ Les écrans, un par variante d'`AppScreen` :
 | `Setup` | `SetupScreen` (`setup.rs`) | le démarrage ; `AppState::cancel` (depuis Analysis, Import, Resume) ; le fil d'Ariane de Strategy et Preview, **sans** `AppState::cancel` |
 | `Analysis` | `AnalysisScreen` (`analysis.rs`) | Setup « Start Analysis » (`AppState::start_analysis`, relance la Pass 1) ; Strategy « ‹ Analysis » (garde la Pass 1 finie, #140) |
 | `Strategy` | `StrategyScreen` (`strategy.rs`) | Analysis « Review schema » ; Setup quand un snapshot est chargé ; Preview |
-| `Preview` | `PreviewScreen` (`preview.rs`) | Strategy « Preview SQL schema » ; le fil d'Ariane d'Import |
+| `Preview` | `PreviewScreen` (`preview.rs`) | Strategy « Preview SQL schema » ; le fil d'Ariane d'Import ; Import « Cancel » (`AppState::cancel_import`, schéma gardé, #70) |
 | `Import` | `ImportScreen` (`import.rs`) | Preview « Start Import » ; Resume « Reprendre » |
 | `Resume` | `ResumeScreen` (`resume.rs`) | le démarrage, quand `find_active_socket` trouve un worker encore actif |
 
@@ -186,6 +187,7 @@ Trois couches de SchemaState (#217 U2) :
                               (fin sans événement : AppState::apply_worker_result)
 
 AppState::cancel : arrête la Pass 1 ou le worker (WorkerKillHandle), SchemaState::clear, retour à Setup
+AppState::cancel_import : arrête le worker, garde le schéma et les choix, retour à Preview (#70)
 ```
 
 ## 3. Invariants et pièges
@@ -210,7 +212,7 @@ AppState::cancel : arrête la Pass 1 ou le worker (WorkerKillHandle), SchemaStat
   par `AppState::cancel` et `AppState::clear_snapshot` sans rien écrire de plus.
 - **Changer d'écran ne remet rien à zéro.** Seul `AppState::cancel` le fait. Le fil d'Ariane « Setup » de Strategy
   et de Preview change seulement `screen`. Si l'utilisateur choisit alors un autre fichier et relance l'analyse,
-  `AnalysisScreen` remplace les schémas mais garde le TOML du projet (choix et groupes) et la sélection. Les choix du TOML, rangés par nom de table, s'appliquent aux tables du
+  `AnalysisScreen` remplace les schémas mais garde le TOML du projet (choix et groupes) ; la sélection est vidée par la nouvelle Pass 1 (`SchemaState::set_pass1`, #140). Les choix du TOML, rangés par nom de table, s'appliquent aux tables du
   nouveau fichier qui portent le même nom : c'est voulu depuis #217 (le TOML est le projet), et une table absente
   donne un avertissement `UnknownTable`.
 
@@ -325,7 +327,7 @@ Vues en écrivant la fiche, pas tranchées.
 2. **Navigation sans règle de remise à zéro.** Le fil d'Ariane « Setup » fait `AppState::cancel` depuis Analysis et
    Import, mais pas depuis Strategy et Preview. Voir aussi #70. Réglé par #217 (U1) : « ‹ Analysis » ne relance
    plus la Pass 1 (seul « Start Analysis » la remet à zéro, `AppState::start_analysis`), et `resume_socket` est vidé
-   avec le worker à la fin de l'import (`AppState::worker_exited`).
+   avec le worker à la fin de l'import (`AppState::worker_exited`). « Cancel » pendant l'import revient à Preview sans effacer le schéma (`AppState::cancel_import`, #70).
 3. ~~**`SchemaState::clear` recopie `Default` champ par champ.**~~ Il repart de `Default` depuis #217.
    `AppState::load_snapshot` ne relit pas `overflow_warnings`, pourtant écrit dans le snapshot : les avertissements
    de débordement d'un snapshot déjà coupé disparaissent au rechargement (le split au chargement donne les siens).

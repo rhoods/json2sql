@@ -45,6 +45,10 @@ pub fn PreviewScreen(mut state: Signal<AppState>) -> Element {
 
     let schemas = build_effective_schemas(&schemas_orig);
 
+    // Hooks before the early return: Dioxus needs the same hooks in the same order at each render (#143).
+    let mut left_collapsed: Signal<bool> = use_signal(|| false);
+    let mut right_collapsed: Signal<bool> = use_signal(|| false);
+
     if schemas.is_empty() {
         return rsx! {
             div { style: "display:flex;align-items:center;justify-content:center;height:100vh;background:var(--bg);",
@@ -52,9 +56,6 @@ pub fn PreviewScreen(mut state: Signal<AppState>) -> Element {
             }
         };
     }
-
-    let mut left_collapsed: Signal<bool> = use_signal(|| false);
-    let mut right_collapsed: Signal<bool> = use_signal(|| false);
 
     let pg_schema = state.read().project.pg_schema.clone();
     let idx = state.read().schema.last_position(&schemas);
