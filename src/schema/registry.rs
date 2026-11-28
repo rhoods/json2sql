@@ -112,6 +112,11 @@ impl SchemaRegistry {
         self.observer.observe_root(root_name, obj);
     }
 
+    /// `observe_root` for the row `row` of the file, from a Pass 1 worker (#90).
+    pub fn observe_row(&mut self, row: u64, root_name: &str, obj: &serde_json::Map<String, Value>) {
+        self.observer.observe_row(row, root_name, obj);
+    }
+
     /// Convert all accumulated observations into finalized `TableSchema` objects,
     /// sorted topologically (parents before children).
     /// The PG column-limit guard is NOT applied — Pass 1 runs use `split_wide_tables`, which applies it.

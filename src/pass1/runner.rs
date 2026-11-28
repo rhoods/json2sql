@@ -451,7 +451,7 @@ pub fn run_parallel_before_split(
 
     // Bounded MPMC channel — capacity: 4 slots per worker gives the reader a small lead.
     // At typical JSON object sizes (~1–100 KB), peak buffer ≈ num_workers × 4 × object_size.
-    let (tx, rx) = crossbeam_channel::bounded::<(Option<String>, Vec<u8>)>(num_workers * 4);
+    let (tx, rx) = crossbeam_channel::bounded::<(u64, Option<String>, Vec<u8>)>(num_workers * 4);
     let worker_handles = spawn_worker_threads(rx, config, num_workers);
 
     let mut sampler = RowSampler::new(total_bytes);
@@ -482,7 +482,7 @@ pub fn run_parallel_before_split(
 /// each worker holds its own clone.
 #[allow(clippy::needless_pass_by_value)] // rx is dropped here to signal workers that reading is done
 fn spawn_worker_threads(
-    rx: crossbeam_channel::Receiver<(Option<String>, Vec<u8>)>,
+    rx: crossbeam_channel::Receiver<(u64, Option<String>, Vec<u8>)>,
     config: &Pass1Config,
     num_workers: usize,
 ) -> Vec<std::thread::JoinHandle<crate::error::Result<SchemaRegistry>>> {
@@ -496,11 +496,11 @@ fn spawn_worker_threads(
             let registry_cfg = registry_cfg.clone();
             let mut reg = SchemaRegistry::new(registry_cfg);
             std::thread::spawn(move || {
-                while let Ok((key, mut bytes)) = rx.recv() {
+                while let Ok((row, key, mut bytes)) = rx.recv() {
                     let root = key.as_deref().unwrap_or(&fallback_root);
                     // simd_json mutates the slice in-place (zero-copy parsing); bytes is owned here.
                     match simd_json::from_slice::<serde_json::Value>(&mut bytes) {
-                        Ok(serde_json::Value::Object(obj)) => reg.observe_root(root, &obj),
+                        Ok(serde_json::Value::Object(obj)) => reg.observe_row(row, root, &obj),
                         Ok(other) => {
                             return Err(crate::error::J2sError::InvalidInput(format!(
                                 "Expected JSON object at root level, found: {other}"
@@ -530,7 +530,7 @@ fn spawn_worker_threads(
 #[allow(clippy::too_many_lines)] // streaming read+dispatch loop; do not split — extracting would move tx/rx across fn boundaries
 fn read_and_dispatch(
     path: &Path,
-    tx: crossbeam_channel::Sender<(Option<String>, Vec<u8>)>,
+    tx: crossbeam_channel::Sender<(u64, Option<String>, Vec<u8>)>,
     progress: Option<&ProgressTracker>,
     progress_tx: Option<&ProgressTx>,
     total_bytes: u64,
@@ -552,7 +552,8 @@ fn read_and_dispatch(
                 if sampler.wants(end) {
                     sampler.keep(end, key.clone(), bytes.clone());
                 }
-                if tx.send((key, bytes)).is_err() {
+                // the row index lets the merge put the columns back in the order of the file (#90)
+                if tx.send((total_rows, key, bytes)).is_err() {
                     break;
                 } // all workers died
                 total_rows += 1;
@@ -814,6 +815,45 @@ mod tests {
                 a.sample.values.vocabulary(c),
                 b.sample.values.vocabulary(c),
                 "column {c}"
+            );
+        }
+    }
+
+    /// #90: the columns come in the order of the file whatever the number of workers, so two runs give the same DDL.
+    #[test]
+    fn parallel_pass_1_keeps_the_column_order_of_the_file() {
+        use std::io::Write as _;
+        let mut f = tempfile::NamedTempFile::new().unwrap();
+        // every row brings new keys, at the root, in a child object and in an array of objects
+        for i in 0..3_000 {
+            let k = i % 400;
+            writeln!(
+                f,
+                r#"{{"id":{i},"k{k}":1,"tags":["t"],"t{k}":["x"],"o":{{"o{k}":true}},"a":[{{"a{k}":"v"}}]}}"#
+            )
+            .unwrap();
+        }
+        let config = Pass1Config {
+            num_workers: Some(8),
+            ..run_config_for("rows")
+        };
+        let order = |r: &Pass1Result| -> Vec<(String, Vec<String>)> {
+            r.schemas
+                .iter()
+                .map(|s| {
+                    (
+                        s.name.clone(),
+                        s.columns.iter().map(|c| c.name.clone()).collect(),
+                    )
+                })
+                .collect()
+        };
+        let sequential = order(&run(f.path(), &config, None).unwrap());
+        assert!(sequential.iter().any(|(_, cols)| cols.len() > 400));
+        for _ in 0..5 {
+            assert_eq!(
+                order(&run_parallel(f.path(), &config, None).unwrap()),
+                sequential
             );
         }
     }
