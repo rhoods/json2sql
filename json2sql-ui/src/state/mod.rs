@@ -31,12 +31,15 @@
 //! - struct `SchemaState` — état des écrans Analysis/Strategy/Preview (schémas, overrides, sélection)
 //! - fn `SchemaState::set_pass1` — pose la couche Pass 1 (avant TOML et split, #217 U2)
 //! - fn `SchemaState::next_generation` — numéro d'un nouveau recalcul (#217 U3)
+//! - fn `SchemaState::recomputing` — un recalcul demandé n'est pas encore affiché (#217)
+//! - fn `SchemaState::recompute_failed` — le recalcul a échoué : il ne tourne plus (#217)
 //! - fn `SchemaState::set_derived_for` — pose un recalcul sauf si un plus récent a été demandé depuis (#217 U3)
 //! - fn `SchemaState::set_derived` — remplace le schéma montré par celui dérivé (#217 U2)
 //! - fn `SchemaState::clear` — réinitialise l'état schéma (nouveau fichier / annulation)
 //! - struct `ImportState` — état de l'écran Import (progression Pass 2)
 //! - struct `UiState` — état de layout réservé (largeurs de panneaux, à venir)
 //! - struct `AppState` — état racine partagé entre tous les écrans via `Signal<AppState>`
+//! - fn `AppState::discard_toml_edits` — le TOML du projet remis tel que sur le disque quand il a des choix non enregistrés (#217)
 //! - fn `AppState::load_snapshot` — recharge un `SchemaSnapshot` sauvegardé (dédoublonne les tables)
 //! - fn `AppState::take_choices` — les choix d'un ancien snapshot de l'IHM vont dans le TOML du projet (#217)
 //! - fn `AppState::check_source` — compare la source du projet à celle du snapshot : source reprise s'il n'y en a pas, avertissement sinon (#217 U4)
@@ -466,6 +469,8 @@ pub struct SchemaState {
     pub overflow_warnings: Vec<OverflowWarning>,
     /// Number of the last recompute asked (`rederive`): a result for an older one is dropped (#217 U3).
     pub generation: u64,
+    /// Number of the last recompute whose result is shown: below `generation`, a recompute is running (#217).
+    pub shown_generation: u64,
     /// The Pass 1 in memory may not match the source file: a snapshot made from another file, or a source chosen
     /// since (#217 U4). Cleared by a new Pass 1.
     pub source_warning: Option<String>,
@@ -509,6 +514,21 @@ impl SchemaState {
         self.generation
     }
 
+    /// A recompute was asked and its result is not shown yet: the screens say so, since it takes about 1 s on
+    /// `OpenFoodFacts` (#217, #220).
+    pub const fn recomputing(&self) -> bool {
+        self.shown_generation < self.generation
+    }
+
+    /// The recompute numbered `generation` panicked: it no longer runs, unless a newer one was asked since. Returns
+    /// the error to show.
+    pub fn recompute_failed(&mut self, generation: u64) -> String {
+        if generation == self.generation {
+            self.shown_generation = generation;
+        }
+        "Task panicked".to_string()
+    }
+
     /// `set_derived` for the recompute numbered `generation`, unless a newer one was asked since: a slow result never
     /// replaces a newer choice (#217 U3).
     pub fn set_derived_for(&mut self, generation: u64, derived: Derived) -> Option<String> {
@@ -522,6 +542,7 @@ impl SchemaState {
     /// The schema derived from the Pass 1 and the TOML replaces the one shown, with its warnings. Returns why the TOML
     /// did not apply, to show (#217 U2).
     pub fn set_derived(&mut self, derived: Derived) -> Option<String> {
+        self.shown_generation = self.generation;
         self.schemas = derived.schemas;
         self.stats = derived.stats;
         self.overflow_warnings = derived.overflow;
@@ -584,6 +605,8 @@ pub struct AppState {
 impl AppState {
     /// Populate `AppState` from a loaded `SchemaSnapshot`.
     pub fn load_snapshot(&mut self, snapshot: json2sql::schema::persistence::SchemaSnapshot) {
+        // The snapshot holds the Pass 1 alone: loading it again drops the choices not saved (#217)
+        self.discard_toml_edits();
         let source = snapshot.source.clone();
         // Dedup defensively: snapshots saved before the finalizer fix may contain
         // duplicate table names → add_constraints() would fail with 42P16.
@@ -606,6 +629,29 @@ impl AppState {
         self.schema.selected_tables = HashSet::new();
         self.schema.last_selected = String::new();
         self.schema.detected_format = snapshot.detected_format;
+    }
+
+    /// The TOML of the project back as on disk (empty without a file), when it has choices not saved. A file that can
+    /// no longer be read leaves the choices as they are.
+    fn discard_toml_edits(&mut self) {
+        if !self.project.toml_dirty {
+            return;
+        }
+        let saved = match &self.project.schema_config {
+            Some(path) => match read_toml_doc(path) {
+                Ok(doc) => doc,
+                Err(e) => {
+                    eprintln!(
+                        "json2sql-ui: {}: {e}; the choices not saved are kept",
+                        path.display()
+                    );
+                    return;
+                }
+            },
+            None => toml_edit::Document::new(),
+        };
+        self.project.toml_doc = saved;
+        self.project.toml_dirty = false;
     }
 
     /// The choices an older snapshot of the UI holds (strategies, tables ticked for column groups) go to the TOML of the
@@ -1065,12 +1111,17 @@ mod tests {
         s.set_pass1(r.schemas.clone(), r.stats.clone());
         let old = s.next_generation();
         let new = s.next_generation();
+        assert!(s.recomputing());
         assert_eq!(s.set_derived_for(new, derived(&r, &doc(&toml))), None);
+        assert!(!s.recomputing(), "the newer result is shown");
         assert_eq!(
             s.set_derived_for(old, derived(&r, &toml_edit::Document::new())),
             None
         );
         assert_eq!(names(&s.schemas), ["items"], "the newer result stays");
+        let failed = s.next_generation();
+        s.recompute_failed(failed);
+        assert!(!s.recomputing(), "a failed recompute no longer runs");
     }
 
     /// `r` saved as a snapshot (`persistence::save`, as `--schema-output` does).
@@ -1321,6 +1372,49 @@ mod tests {
             s.project.toml_doc.to_string(),
             "[products]\ncolumn_groups = \"auto\"\n"
         );
+    }
+
+    fn empty_snapshot() -> json2sql::schema::persistence::SchemaSnapshot {
+        json2sql::schema::persistence::SchemaSnapshot {
+            version: 2,
+            total_rows: 0,
+            schemas: vec![],
+            truncated_names: vec![],
+            column_collisions: vec![],
+            stats: vec![],
+            strategy_overrides: HashMap::new(),
+            overflow_warnings: vec![],
+            detected_format: None,
+            group_columns: vec![],
+            samples: Vec::new(),
+            source: None,
+        }
+    }
+
+    /// #217: choices made in Strategy, not saved, then the snapshot loaded again: the TOML is back as on disk.
+    #[test]
+    fn loading_a_snapshot_again_drops_the_choices_not_saved() {
+        let path = std::env::temp_dir().join(format!("j2s-ui-{}.toml", uuid::Uuid::now_v7()));
+        std::fs::write(&path, "[a]\nstrategy = \"jsonb\"\n").expect("write the TOML");
+        let mut s = AppState::default();
+        s.project.schema_config = Some(path.clone());
+        s.project.toml_doc = read_toml_doc(&path).expect("read the TOML");
+        set_table_strategy(&mut s.project.toml_doc, "b", Some("skip"));
+        s.project.toml_dirty = true;
+        s.load_snapshot(empty_snapshot());
+        std::fs::remove_file(&path).ok();
+        assert_eq!(
+            s.project.toml_doc.to_string(),
+            "[a]\nstrategy = \"jsonb\"\n"
+        );
+        assert!(!s.project.toml_dirty);
+
+        // without a TOML file: no choice left
+        set_table_strategy(&mut s.project.toml_doc, "b", Some("skip"));
+        s.project.toml_dirty = true;
+        s.project.schema_config = None;
+        s.load_snapshot(empty_snapshot());
+        assert!(toml_strategies(&s.project.toml_doc).is_empty());
     }
 
     #[test]

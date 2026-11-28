@@ -10,6 +10,7 @@
 //! - fn `compute_jaccard_display` — calcule les infos d'affichage Jaccard pour une sélection de tables
 //! - fn `choose` — écrit le choix de tables dans le TOML du projet (ou le retire), puis relance le recalcul (#217 U3)
 //! - fn `choose_groups` — coche ou décoche les groupes de colonnes de tables dans le TOML, puis relance le recalcul
+//! - fn `locked` — pourquoi le TOML ne peut pas régler une table listée (table de groupe, compagnon du découpage)
 //! - fn `edit_toml` — applique une modification au TOML pour des tables de la Pass 1, puis relance le recalcul
 //! - fn `StrategyScreen` — composant unique : liste triable/filtrable, détail colonnes ou résumé de sélection multiple, configurateur de stratégie (single) ou application en masse (multi), export du schéma via `pick_save_file`
 #![allow(clippy::disallowed_methods, clippy::derive_partial_eq_without_eq)]
@@ -86,6 +87,30 @@ pub fn compute_jaccard_display(schemas: &[TableSchema], indices: &[usize]) -> Ja
         score: pairwise_jaccard_min(schemas, &indices),
         common,
         union_count: union_cols.len(),
+    }
+}
+
+/// A table listed that the TOML cannot set, since the Pass 1 does not have it (#217).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Locked {
+    /// A group table, set from its parent (Column groups).
+    Group,
+    /// A table the split makes from its parent (`_wide` companion).
+    Split,
+}
+
+/// Why `table` cannot be set: `None` for a table of the Pass 1, removed ones included (to come back on a Skip).
+fn locked(table: &str, pass1: &[TableSchema], derived: &[TableSchema]) -> Option<Locked> {
+    if pass1.iter().any(|t| t.name == table) {
+        return None;
+    }
+    if derived
+        .iter()
+        .any(|t| t.column_groups.iter().any(|g| g == table))
+    {
+        Some(Locked::Group)
+    } else {
+        Some(Locked::Split)
     }
 }
 
@@ -181,6 +206,7 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
         .collect();
 
     let tables_count = schemas.len();
+    let recomputing = state.read().schema.recomputing();
     let columns_count: usize = schemas.iter().map(|s| s.columns.len()).sum();
     let overflow_count = overflow_warnings.len();
 
@@ -216,7 +242,10 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
         GroupPreview::Unavailable(why) => (Vec::new(), format!("Not available: {why}.")),
     };
     let groups_available = !preview_groups.is_empty();
-    let is_group_row = idx >= originals.len();
+    // The tables removed by a choice come after the derived ones: they keep their buttons, to come back (#217).
+    let lock = locked(&sel_name, &state.read().schema.pass1_schemas, &originals);
+    let is_group_row = lock == Some(Locked::Group);
+    let is_split_row = lock == Some(Locked::Split);
     let group_parent = selected_table.parent_table.clone().unwrap_or_default();
 
     // Jaccard info + derived display strings — computed only when multi-select is active.
@@ -306,6 +335,9 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
                 }
                 span { class: "grow" }
                 div { class: "row gap-md",
+                    if recomputing {
+                        span { class: "badge warn sq", title: "the schema is derived again from the Pass 1 and the TOML", "⟳ Recomputing…" }
+                    }
                     span { class: "badge muted sq", "{tables_count} tables" }
                     span { class: "badge muted sq", "{columns_count} cols" }
                     if overflow_count > 0 {
@@ -880,6 +912,13 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
                                         span { style: "font-family:'JetBrains Mono',monospace;color:var(--fg-2);", "{group_parent}" }
                                         ": a 1:1 table with the same j2s_id. Switch it from that table (Column groups)."
                                     }
+                                } else if is_split_row {
+                                    // ── Companion of a split (#217): read-only ──
+                                    p { style: "font-size:var(--fs-sm);color:var(--fg-3);line-height:1.6;",
+                                        "Made by the split of "
+                                        span { style: "font-family:'JetBrains Mono',monospace;color:var(--fg-2);", "{group_parent}" }
+                                        ": it holds the columns that moved out of it. Set the strategy on that table."
+                                    }
                                 } else {
                                     // ── Single-table strategy ─────────────
                                     div { class: "strat-list",
@@ -1090,6 +1129,27 @@ mod tests {
             });
         }
         s
+    }
+
+    /// #217: a table a Skip removes keeps its buttons; a group table and a companion of the split are read-only.
+    #[test]
+    fn only_the_tables_of_the_pass1_can_be_set() {
+        let pass1 = vec![make_schema("p", None), make_schema("p_tags", Some("p"))];
+        let mut p = make_schema("p", None);
+        p.column_groups.push("p_kiwi".to_string());
+        let derived = vec![
+            p,
+            make_schema("p_kiwi", Some("p")),
+            make_schema("p_wide", Some("p")),
+        ];
+        assert_eq!(locked("p", &pass1, &derived), None);
+        assert_eq!(
+            locked("p_tags", &pass1, &derived),
+            None,
+            "removed by a Skip"
+        );
+        assert_eq!(locked("p_kiwi", &pass1, &derived), Some(Locked::Group));
+        assert_eq!(locked("p_wide", &pass1, &derived), Some(Locked::Split));
     }
 
     #[test]

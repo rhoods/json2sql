@@ -369,9 +369,12 @@ pub fn PreviewScreen(mut state: Signal<AppState>) -> Element {
                         "The choices changed: save the project (Strategy › Save project as…) before the import"
                     }
                 }
+                if state.read().schema.recomputing() {
+                    span { style: "color:var(--fg-3);font-size:var(--fs-xs);margin-right:8px;", "⟳ Recomputing the schema…" }
+                }
                 button {
                     class: "btn primary",
-                    disabled: state.read().project.toml_dirty,
+                    disabled: state.read().project.toml_dirty || state.read().schema.recomputing(),
                     onclick: move |_| { state.write().screen = AppScreen::Import; },
                     "Start Import →"
                 }

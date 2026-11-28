@@ -58,10 +58,10 @@ pub async fn rederive(mut state: Signal<AppState>) -> Option<String> {
         crate::state::derive(&layer, &toml, &registry, all_groups)
     })
     .await;
-    derived.map_or_else(
-        |_| Some("Task panicked".to_string()),
-        |derived| state.write().schema.set_derived_for(generation, derived),
-    )
+    match derived {
+        Ok(derived) => state.write().schema.set_derived_for(generation, derived),
+        Err(_) => Some(state.write().schema.recompute_failed(generation)),
+    }
 }
 
 /// The schema imported: a copy of the derived schema, where the choices and the column groups of the TOML are already

@@ -306,11 +306,13 @@ clé `snapshot` (#217).
 
 - **Choix** : les boutons de l'écran Strategy (Pivot, Jsonb, Skip, Reset) et les cases des groupes de colonnes
   écrivent dans le TOML, en gardant ses commentaires ; le schéma affiché est recalculé à chaque clic (environ 1 s sur
-  OpenFoodFacts complet). Une table que le TOML retire (Skip, absorbée par son parent) reste dans la liste, avec son
-  badge, pour revenir sur le choix.
+  OpenFoodFacts complet) ; un badge « Recomputing… » le signale, et « Start Import » attend la fin. Une table que le TOML retire (Skip, absorbée par son parent) reste dans la liste, avec son
+  badge, pour revenir sur le choix. Une table de groupe ou une table que le découpage crée (`…_wide`) se règle depuis
+  sa table d'origine : son panneau le rappelle, sans boutons.
 - **Enregistrer** : « Save project as… » (écran Strategy) écrit le TOML et `pass1.json` dans le dossier choisi. Le
   TOML chargé n'est remplacé que s'il est choisi dans la boîte de dialogue. Tant qu'un choix n'est pas enregistré,
-  « Start Import » est désactivé.
+  « Start Import » est désactivé. Recharger un snapshot (Setup > Schema snapshot) abandonne les choix non enregistrés :
+  le TOML revient tel qu'il est sur le disque (vide sans fichier).
 - **Ouvrir** : charger un TOML (Setup > Schema config) charge aussi son `pass1.json`, sans Pass 1 ; sans ce fichier,
   « Start Analysis » lance la Pass 1. Un projet ouvert sans fichier source reprend celui de sa Pass 1.
 - **Fichier source** : si le JSON n'est plus celui de la Pass 1 (taille ou date), ou si un autre fichier est choisi,
