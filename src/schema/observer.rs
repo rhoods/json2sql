@@ -13,6 +13,7 @@
 //! - fn `TableEntry::array_column_type` — type PG d'une colonne array, élargi par les occurrences scalaires (#48) ;
 //!   `JSONB[]` dès qu'un élément est lui-même un tableau (#83).
 //! - fn `TableEntry::observe_field` — met à jour le `TypeTracker` d'un champ scalaire.
+//! - fn `TableEntry::sort_columns` — remet les colonnes dans l'ordre du fichier (#90).
 //! - struct `SchemaObserver` — accumulateur par worker des observations JSON brutes (Pass 1).
 //! - fn `SchemaObserver::new` — crée l'observateur (seuil texte).
 //! - struct `FirstSeen` — horloge `(ligne, rang dans la ligne)` des premières apparitions (#90).

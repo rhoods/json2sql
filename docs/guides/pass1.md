@@ -58,6 +58,9 @@ symbols:
   - SchemaFinalizer
   - SchemaObserver
   - SchemaObserver::observe_root
+  - SchemaObserver::observe_row
+  - SchemaObserver::merge
+  - FirstSeen::tick
   - TableEntry
   - TableEntry::merge
   - TableEntry::array_column_type
