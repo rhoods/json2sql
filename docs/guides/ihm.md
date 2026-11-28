@@ -70,6 +70,7 @@ symbols:
   - grouped_tables
   - set_table_groups
   - save_project
+  - new_project_toml
   - AppState::pass1_snapshot
   - AppState::check_source
   - AppState::source_changed

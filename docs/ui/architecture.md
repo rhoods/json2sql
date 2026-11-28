@@ -121,7 +121,7 @@ Appelé par `analysis.rs`, `preview.rs`, `import.rs`, et `strategy.rs`.
 - Les cases de l'écran Strategy écrivent dans le TOML du projet (`set_table_groups`) : `column_groups = "auto"` pour cocher, la clé retirée pour décocher ; avec la case de Setup, décocher écrit `column_groups = {}` (le refus), et retire aussi des groupes écrits à la main.
 - `display_schemas(schemas, pass1)` : la liste de l'écran Strategy ; le schéma dérivé, où chaque table de groupe suit sa table mère, puis les tables de la Pass 1 que le TOML retire. `grouped_tables(schemas)` : les tables découpées (badge `groups`).
 - `group_preview(schemas, samples, table)` : les tables de groupe d'une table déjà découpée, ou celles que ses noms donneraient (`PreviewGroup` : colonnes, candidats à confirmer, fusion confirmée par les données), ou la raison de leur absence.
-- `samples` est `SchemaState.pass1_samples` : les échantillons du Pass 1, remplis par l'écran Analysis ou par le chargement d'un snapshot, écrits dans `pass1.json` par « Save project as ».
+- `samples` est `SchemaState.pass1_samples` : les échantillons du Pass 1, remplis par l'écran Analysis ou par le chargement d'un snapshot, écrits dans `pass1.json` au premier « Save » du projet.
 - Un ancien snapshot de l'IHM garde les tables cochées (`SchemaSnapshot.group_columns`) et ses choix (`strategy_overrides`) : `load_snapshot` les écrit dans le TOML (`"auto"`, `strategy`) et marque le projet modifié (`ProjectState.toml_dirty`).
 
 ### `compute_last_child(schemas) -> Vec<bool>`
@@ -244,7 +244,7 @@ Layout trois panneaux `.split-3` (25/45/30) :
 - Centre : liste des colonnes de la table sélectionnée (`table.t`, 2 colonnes : nom / type).
 - Droite : `StrategyConfigurator`.
 
-Top bar `.subbar` : breadcrumb + stats + bouton « Save project as… » (rfd, #217 U4) : `save_project` écrit le TOML du projet (clé `snapshot` ajoutée si absente) et `pass1.json` (la Pass 1 seule, `AppState::pass1_snapshot`) ; tant que le TOML est modifié (`toml_dirty`), le bouton est mis en avant et « Start Import » de Preview est désactivé.
+Top bar `.subbar` : breadcrumb + stats + boutons « Save » et « Save as… » (rfd, #217) : `save_project_ui` choisit le TOML (celui ouvert ; sans lui, un nouveau dossier projet par `new_project_toml` ; une variante pour Save as…), puis `save_to` → `save_project` écrit le TOML (clé `snapshot` ajoutée si absente) et `pass1.json` (la Pass 1 seule, `AppState::pass1_snapshot`) seulement quand `SchemaState.pass1_file` n'est pas déjà ce fichier ; tant que le TOML est modifié (`toml_dirty`), le bouton est mis en avant et « Start Import » de Preview est désactivé.
 
 **Sélection de tables** (multi-select implicite — actif dès 2 tables sélectionnées) :
 - **Clic simple** — sélectionne la table seule, met à jour l'ancre Shift.

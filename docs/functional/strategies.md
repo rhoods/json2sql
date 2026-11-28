@@ -30,11 +30,11 @@ l'IHM, ou avec `--group-columns` pour les groupes de colonnes. JSONB n'est jamai
 > | | TOML (`--schema-config`) | Snapshot (JSON) |
 > |---|---|---|
 > | Contenu | des règles et des choix : `strategy`, `suffix_columns`, `prefix_columns`, `column_groups`, `flatten`, `[group.*]`, types | le résultat de la Pass 1 seul |
-> | Écrit par | l'utilisateur, `--suggest`, l'IHM (Save project as) | la CLI (`--schema-output`), l'IHM (Save project as, `pass1.json`) |
+> | Écrit par | l'utilisateur, `--suggest`, l'IHM (Save, Save as…) | la CLI (`--schema-output`), l'IHM (premier Save du projet, `pass1.json`) |
 > | Lu par | la CLI (`--schema-config`), l'IHM (Setup > Schema config) | la CLI (`--schema-input`, ou la clé `snapshot` du TOML), l'IHM (en ouvrant le TOML, ou Load) |
 >
 > Dans l'IHM, le TOML est le projet (#217) : les choix de l'écran Strategy (Pivot, Jsonb, Skip, groupes de colonnes)
-> s'écrivent dans le TOML, et « Save project as » l'enregistre avec la Pass 1 (`pass1.json`, clé `snapshot`). Le TOML
+> s'écrivent dans le TOML, et « Save » l'enregistre, avec la Pass 1 la première fois (`pass1.json`, clé `snapshot`). Le TOML
 > s'applique comme dans la CLI : après la Pass 1 ou le chargement du snapshot, **avant** le split des tables larges.
 > Ses avertissements s'affichent en tête de l'écran Strategy.
 >

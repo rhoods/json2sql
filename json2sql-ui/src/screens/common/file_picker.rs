@@ -71,14 +71,22 @@ pub async fn pick_folder() -> PickResult {
 }
 
 /// A file to save: the TOML of the project (#217 U4). The system dialog asks before replacing a file.
-pub async fn pick_save_file(default_name: &str) -> PickResult {
+pub async fn pick_save_file(
+    title: &str,
+    folder: Option<&std::path::Path>,
+    default_name: &str,
+) -> PickResult {
     if PICKER_ACTIVE.swap(true, std::sync::atomic::Ordering::AcqRel) {
         return PickResult::Cancelled;
     }
     let _guard = PickerGuard;
-    let handle = rfd::AsyncFileDialog::new()
-        .set_title("Save project as")
-        .set_file_name(default_name)
+    let mut dialog = rfd::AsyncFileDialog::new()
+        .set_title(title)
+        .set_file_name(default_name);
+    if let Some(folder) = folder {
+        dialog = dialog.set_directory(folder);
+    }
+    let handle = dialog
         .add_filter("Project (TOML)", &["toml"])
         .save_file()
         .await;

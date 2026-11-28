@@ -301,17 +301,27 @@ dossier du TOML : le TOML et son snapshot se déplacent ensemble.
 
 ### Le projet dans l'IHM
 
-Dans l'IHM, un projet est un dossier : le TOML (les règles et les choix) et `pass1.json` (la Pass 1), que nomme sa
-clé `snapshot` (#217).
+Dans l'IHM, un projet est un dossier à son nom : le TOML (les règles et les choix) et `pass1.json` (la Pass 1), que
+nomme sa clé `snapshot` (#217).
+
+```
+openfoodfacts-products/
+  openfoodfacts-products.toml   les stratégies
+  openfoodfacts-products-2.toml une variante (Save as…), qui partage la même Pass 1
+  pass1.json                    la Pass 1
+```
 
 - **Choix** : les boutons de l'écran Strategy (Pivot, Jsonb, Skip, Reset) et les cases des groupes de colonnes
   écrivent dans le TOML, en gardant ses commentaires ; le schéma affiché est recalculé à chaque clic, hors de l'affichage (environ
   0,7 s sur OpenFoodFacts complet) ; un badge « Recomputing… » le signale, et « Start Import » attend la fin. Une table que le TOML retire (Skip, absorbée par son parent) reste dans la liste, avec son
   badge, pour revenir sur le choix. Une table de groupe ou une table que le découpage crée (`…_wide`) se règle depuis
   sa table d'origine : son panneau le rappelle, sans boutons.
-- **Enregistrer** : « Save project as… » (écran Strategy) écrit le TOML et `pass1.json` dans le dossier choisi. Le
-  TOML chargé n'est remplacé que s'il est choisi dans la boîte de dialogue. Tant qu'un choix n'est pas enregistré,
-  « Start Import » est désactivé. Recharger un snapshot (Setup > Schema snapshot) abandonne les choix non enregistrés :
+- **Enregistrer** (écran Strategy) : « Save » réécrit le TOML ouvert, sans boîte de dialogue. Sans TOML ouvert, il
+  crée le projet : on choisit un dossier et un nom (celui du fichier source par défaut), et l'IHM crée le dossier
+  `nom/` avec `nom.toml` dedans ; un projet de ce nom déjà là est refusé (à ouvrir plutôt). « Save as… » enregistre
+  les choix dans un autre TOML, une variante : dans le même dossier, elle partage `pass1.json`. `pass1.json` n'est
+  écrit que s'il manque ou ne contient pas la Pass 1 en mémoire (nouvelle analyse, snapshot chargé d'ailleurs) : sinon
+  seul le TOML change. Tant qu'un choix n'est pas enregistré, « Start Import » est désactivé. Recharger un snapshot (Setup > Schema snapshot) abandonne les choix non enregistrés :
   le TOML revient tel qu'il est sur le disque (vide sans fichier).
 - **Ouvrir** : charger un TOML (Setup > Schema config) charge aussi son `pass1.json`, sans Pass 1 ; sans ce fichier,
   « Start Analysis » lance la Pass 1. Un projet ouvert sans fichier source reprend celui de sa Pass 1.

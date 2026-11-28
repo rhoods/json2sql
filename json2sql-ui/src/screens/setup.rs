@@ -908,6 +908,7 @@ async fn load_snapshot_into(
     mut state: Signal<AppState>,
     path: std::path::PathBuf,
 ) -> Result<Option<String>, String> {
+    let file = path.clone();
     let snap = match tokio::task::spawn_blocking(move || json2sql::schema::persistence::load(&path))
         .await
     {
@@ -915,7 +916,11 @@ async fn load_snapshot_into(
         Ok(Err(e)) => return Err(format!("Failed: {e}")),
         Err(_) => return Err("Task panicked".to_string()),
     };
-    state.write().load_snapshot(snap);
+    {
+        let mut s = state.write();
+        s.load_snapshot(snap);
+        s.schema.pass1_file = Some(file);
+    }
     // the automatic groups (Setup switch, "auto" of the TOML) are part of the derived schema (#217 U3)
     Ok(crate::screens::rederive(state)
         .await

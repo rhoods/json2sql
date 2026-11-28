@@ -10,7 +10,9 @@
 //! - fn `set_table_groups` — coche ou décoche les groupes de colonnes d'une table dans le TOML, selon le réglage global
 //! - fn `remove_if_empty` — retire une section vidée
 //! - fn `project_snapshot` — le snapshot que nomme la clé `snapshot` d'un TOML, s'il existe : ce qu'ouvrir le projet charge (#217 U4)
-//! - fn `save_project` — enregistre le projet : le TOML avec sa clé `snapshot`, et la Pass 1 dans ce snapshot (#217 U4)
+//! - fn `new_project_toml` — le TOML d'un nouveau projet : un dossier à son nom, créé, avec le TOML dedans
+//! - fn `project_pass1_path` — le fichier de la Pass 1 d'un projet : celui de sa clé `snapshot`, `pass1.json` sans elle
+//! - fn `save_project` — enregistre le projet : le TOML avec sa clé `snapshot`, et la Pass 1 quand elle est à écrire (#217 U4)
 use std::collections::HashMap;
 
 use json2sql::schema::table_schema::UserOverride;
@@ -87,25 +89,60 @@ pub fn project_snapshot(
     config.snapshot_path(toml_path).filter(|p| p.exists())
 }
 
-/// Save the project at `toml_path` (#217 U4): `snapshot` (the Pass 1 alone, no choice) in the file the `snapshot` key of
-/// the TOML names, relative to its folder, `pass1.json` when the key is absent (it is then added); then the TOML, its
-/// comments kept. Returns the document as written.
+/// The TOML of a new project named as `chosen` (the path the dialog gave, `…/off.toml`): a folder of that name next to
+/// it, created, holding `off.toml` (#217). Refused when that folder already holds the project: it is to open instead.
+pub fn new_project_toml(chosen: &std::path::Path) -> Result<std::path::PathBuf, String> {
+    let name = chosen
+        .file_stem()
+        .ok_or_else(|| "the project has no name".to_string())?;
+    let dir = chosen
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new("."))
+        .join(name);
+    let toml = dir.join(name).with_extension("toml");
+    if toml.exists() {
+        return Err(format!(
+            "{} already exists: open it (Setup › Load .toml)",
+            toml.display()
+        ));
+    }
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    Ok(toml)
+}
+
+/// The file of the Pass 1 of the project at `toml_path`: the one its `snapshot` key names, relative to its folder;
+/// `pass1.json` there when the key is absent.
+pub fn project_pass1_path(
+    toml_path: &std::path::Path,
+    doc: &toml_edit::Document,
+) -> Result<std::path::PathBuf, String> {
+    let config: json2sql::schema::config::SchemaConfig =
+        toml::from_str(&doc.to_string()).map_err(|e| e.to_string())?;
+    Ok(config.snapshot_path(toml_path).unwrap_or_else(|| {
+        toml_path
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new("."))
+            .join("pass1.json")
+    }))
+}
+
+/// Save the project at `toml_path` (#217 U4): `snapshot` (the Pass 1 alone, no choice), when given, in its file
+/// (`project_pass1_path`); then the TOML, its comments kept, with a `snapshot` key (`pass1.json` when absent). The Pass 1
+/// never changes once made: it is only given when that file does not hold it yet. Returns the document as written.
 pub fn save_project(
     toml_path: &std::path::Path,
     doc: &toml_edit::Document,
-    snapshot: &json2sql::schema::persistence::SchemaSnapshot,
+    snapshot: Option<&json2sql::schema::persistence::SchemaSnapshot>,
 ) -> Result<toml_edit::Document, String> {
     let mut doc = doc.clone();
     if doc.get("snapshot").is_none() {
         doc.insert("snapshot", toml_edit::value("pass1.json"));
     }
-    let config: json2sql::schema::config::SchemaConfig =
-        toml::from_str(&doc.to_string()).map_err(|e| e.to_string())?;
-    let pass1 = config
-        .snapshot_path(toml_path)
-        .ok_or_else(|| "the snapshot key is not a path".to_string())?;
-    json2sql::schema::persistence::write_snapshot(snapshot, &pass1, true)
-        .map_err(|e| e.to_string())?;
+    if let Some(snapshot) = snapshot {
+        let pass1 = project_pass1_path(toml_path, &doc)?;
+        json2sql::schema::persistence::write_snapshot(snapshot, &pass1, true)
+            .map_err(|e| e.to_string())?;
+    }
     std::fs::write(toml_path, doc.to_string()).map_err(|e| e.to_string())?;
     Ok(doc)
 }
@@ -246,7 +283,7 @@ mod tests {
         let dir = TempDir::new("save");
         let toml = dir.0.join("json2sql.toml");
         let d = doc("# my rules\n[items]\nstrategy = \"jsonb\"\n");
-        let saved = save_project(&toml, &d, &snapshot_of(&["items"])).expect("save");
+        let saved = save_project(&toml, &d, Some(&snapshot_of(&["items"]))).expect("save");
         let text = std::fs::read_to_string(&toml).expect("the TOML is written");
         assert!(
             text.contains("snapshot = \"pass1.json\"") && text.contains("# my rules"),
@@ -269,7 +306,7 @@ mod tests {
     fn opening_a_project_finds_its_pass1() {
         let dir = TempDir::new("open");
         let toml = dir.0.join("json2sql.toml");
-        let saved = save_project(&toml, &doc(""), &snapshot_of(&["items"])).expect("save");
+        let saved = save_project(&toml, &doc(""), Some(&snapshot_of(&["items"]))).expect("save");
         assert_eq!(
             project_snapshot(&toml, &saved),
             Some(dir.0.join("pass1.json"))
@@ -285,9 +322,52 @@ mod tests {
         let dir = TempDir::new("keep");
         let toml = dir.0.join("other.toml");
         let d = doc("snapshot = \"off.pass1.json\"\n");
-        save_project(&toml, &d, &snapshot_of(&["a"])).expect("save");
+        save_project(&toml, &d, Some(&snapshot_of(&["a"]))).expect("save");
         assert!(dir.0.join("off.pass1.json").exists());
         assert!(!dir.0.join("pass1.json").exists());
+    }
+
+    /// #217: a new project is a folder of its name, holding its TOML; a second one of the same name is refused.
+    #[test]
+    fn a_new_project_gets_its_own_folder() {
+        let dir = TempDir::new("new");
+        let toml = new_project_toml(&dir.0.join("off.toml")).expect("a new project");
+        assert_eq!(toml, dir.0.join("off").join("off.toml"));
+        assert!(dir.0.join("off").is_dir());
+        save_project(&toml, &doc(""), Some(&snapshot_of(&["a"]))).expect("save");
+        assert!(dir.0.join("off").join("pass1.json").exists());
+        assert!(
+            new_project_toml(&dir.0.join("off.toml")).is_err(),
+            "already there"
+        );
+    }
+
+    /// #217: saving the choices again writes the TOML alone; a variant next to it shares the same Pass 1.
+    #[test]
+    fn saving_without_the_pass1_writes_the_toml_alone() {
+        let dir = TempDir::new("again");
+        let toml = dir.0.join("off.toml");
+        save_project(&toml, &doc(""), Some(&snapshot_of(&["a"]))).expect("save");
+        let pass1 = dir.0.join("pass1.json");
+        let written = std::fs::metadata(&pass1)
+            .and_then(|m| m.modified())
+            .expect("pass1.json");
+        let variant = dir.0.join("off-jsonb.toml");
+        let d = doc("[a]\nstrategy = \"jsonb\"\n");
+        assert_eq!(project_pass1_path(&variant, &d), Ok(pass1.clone()));
+        save_project(&variant, &d, None).expect("save the variant");
+        assert_eq!(
+            std::fs::metadata(&pass1)
+                .and_then(|m| m.modified())
+                .expect("pass1.json"),
+            written,
+            "pass1.json untouched"
+        );
+        let text = std::fs::read_to_string(&variant).expect("the variant");
+        assert!(
+            text.contains("snapshot = \"pass1.json\"") && text.contains("jsonb"),
+            "{text}"
+        );
     }
 
     #[test]

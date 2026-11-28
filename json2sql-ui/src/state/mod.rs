@@ -39,6 +39,7 @@
 //! - struct `ImportState` — état de l'écran Import (progression Pass 2)
 //! - struct `UiState` — état de layout réservé (largeurs de panneaux, à venir)
 //! - struct `AppState` — état racine partagé entre tous les écrans via `Signal<AppState>`
+//! - fn `AppState::project_saved` — le projet enregistré : son TOML, et le fichier de sa Pass 1 quand il a été écrit (#217)
 //! - fn `AppState::discard_toml_edits` — le TOML du projet remis tel que sur le disque quand il a des choix non enregistrés (#217)
 //! - fn `AppState::load_snapshot` — recharge un `SchemaSnapshot` sauvegardé (dédoublonne les tables)
 //! - fn `AppState::take_choices` — les choix d'un ancien snapshot de l'IHM vont dans le TOML du projet (#217)
@@ -72,7 +73,8 @@ use crate::worker_client::WorkerKillHandle;
 mod project_toml;
 mod selection;
 pub use project_toml::{
-    project_snapshot, save_project, set_table_groups, set_table_strategy, toml_strategies,
+    new_project_toml, project_pass1_path, project_snapshot, save_project, set_table_groups,
+    set_table_strategy, toml_strategies,
 };
 pub use selection::select_children_visible;
 
@@ -489,6 +491,9 @@ pub struct SchemaState {
     pub column_collisions: Vec<ColumnCollision>,
     /// Statistics of the Pass 1 or of the snapshot, before the TOML: never changed once set (#217 U2).
     pub pass1_stats: Arc<[ColumnStats]>,
+    /// The file on disk that holds this Pass 1 (the snapshot loaded or saved): saving the project writes `pass1.json`
+    /// only when it is another file (#217). `None` after a Pass 1 run.
+    pub pass1_file: Option<PathBuf>,
     /// True when schemas were loaded from a saved snapshot rather than a live Pass 1 run.
     pub schema_snapshot_loaded: bool,
     /// Warnings from TOML config overrides (unknown table, column, type, strategy).
@@ -505,6 +510,7 @@ impl SchemaState {
         self.stats.clone_from(&stats);
         self.pass1_schemas = schemas.into();
         self.pass1_stats = stats.into();
+        self.pass1_file = None;
         self.source_warning = None;
         self.snapshot_warning = None;
     }
@@ -630,6 +636,21 @@ impl AppState {
         self.schema.selected_tables = HashSet::new();
         self.schema.last_selected = String::new();
         self.schema.detected_format = snapshot.detected_format;
+    }
+
+    /// The project is saved at `toml` as `doc`; `pass1`: the file the Pass 1 was written to, when it was (#217).
+    pub fn project_saved(
+        &mut self,
+        toml: PathBuf,
+        doc: toml_edit::Document,
+        pass1: Option<PathBuf>,
+    ) {
+        self.project.toml_doc = doc;
+        self.project.schema_config = Some(toml);
+        self.project.toml_dirty = false;
+        if pass1.is_some() {
+            self.schema.pass1_file = pass1;
+        }
     }
 
     /// The TOML of the project back as on disk (empty without a file), when it has choices not saved. A file that can
@@ -1416,6 +1437,31 @@ mod tests {
         s.project.schema_config = None;
         s.load_snapshot(empty_snapshot());
         assert!(toml_strategies(&s.project.toml_doc).is_empty());
+    }
+
+    /// #217: a save that wrote the Pass 1 remembers its file; a save without it keeps the one known; a new Pass 1 forgets it.
+    #[test]
+    fn the_file_of_the_pass1_is_kept_until_a_new_pass1() {
+        let mut s = AppState::default();
+        s.project.toml_dirty = true;
+        s.project_saved(
+            PathBuf::from("/p/off.toml"),
+            toml_edit::Document::new(),
+            Some(PathBuf::from("/p/pass1.json")),
+        );
+        assert!(!s.project.toml_dirty);
+        s.project_saved(
+            PathBuf::from("/p/off-2.toml"),
+            toml_edit::Document::new(),
+            None,
+        );
+        assert_eq!(s.schema.pass1_file, Some(PathBuf::from("/p/pass1.json")));
+        assert_eq!(
+            s.project.schema_config,
+            Some(PathBuf::from("/p/off-2.toml"))
+        );
+        s.schema.set_pass1(Vec::new(), Vec::new());
+        assert_eq!(s.schema.pass1_file, None, "a new Pass 1 is to write");
     }
 
     #[test]

@@ -12,6 +12,10 @@
 //! - fn `choose_groups` — coche ou décoche les groupes de colonnes de tables dans le TOML, puis relance le recalcul
 //! - enum `Locked` — table listée que le TOML ne règle pas : table de groupe ou compagnon du découpage
 //! - fn `locked` — pourquoi le TOML ne peut pas régler une table listée (table de groupe, compagnon du découpage)
+//! - fn `save_project_ui` — boutons Save / Save as… : le TOML ouvert, un nouveau dossier projet, ou une variante
+//! - fn `pick_save_target` — le TOML que choisit le dialogue : une variante, ou un nouveau dossier projet
+//! - fn `save_dialog` — titre, dossier et nom proposés par le dialogue d'enregistrement
+//! - fn `save_to` — enregistre le projet : le TOML, et `pass1.json` seulement s'il ne contient pas déjà cette Pass 1
 //! - fn `edit_toml` — applique une modification au TOML pour des tables de la Pass 1, puis relance le recalcul
 //! - fn `StrategyScreen` — composant unique : liste triable/filtrable, détail colonnes ou résumé de sélection multiple, configurateur de stratégie (single) ou application en masse (multi), export du schéma via `pick_save_file`
 #![allow(clippy::disallowed_methods, clippy::derive_partial_eq_without_eq)]
@@ -117,6 +121,105 @@ fn locked(table: &str, pass1: &[TableSchema], derived: &[TableSchema]) -> Option
     } else {
         Some(Locked::Split)
     }
+}
+
+/// The Save buttons (#217): the TOML open, or a dialog (a new project folder, a variant with `variant`), then the save.
+/// `None`: the dialog was cancelled. `Ok`: the name of the file written.
+#[allow(clippy::future_not_send)] // Dioxus signals are not Send: the handlers run on the local executor
+async fn save_project_ui(state: Signal<AppState>, variant: bool) -> Option<Result<String, String>> {
+    let (open, source) = {
+        let s = state.read();
+        (
+            s.project.schema_config.clone(),
+            s.project.source_file.clone(),
+        )
+    };
+    let target = match open {
+        Some(toml) if !variant => toml,
+        _ => match pick_save_target(open.as_deref(), source.as_deref()).await? {
+            Ok(toml) => toml,
+            Err(e) => return Some(Err(e)),
+        },
+    };
+    Some(save_to(state, target).await)
+}
+
+/// The TOML the save dialog picks: a variant next to the TOML `open`, or without one a new project folder, named after
+/// the `source` file. `None`: cancelled.
+async fn pick_save_target(
+    open: Option<&std::path::Path>,
+    source: Option<&std::path::Path>,
+) -> Option<Result<std::path::PathBuf, String>> {
+    let (title, folder, name) = save_dialog(open, source);
+    let PickResult::Selected(chosen) = pick_save_file(title, folder, &name).await else {
+        return None;
+    };
+    Some(if open.is_some() {
+        Ok(chosen)
+    } else {
+        crate::state::new_project_toml(&chosen)
+    })
+}
+
+/// Title, folder and file name of the save dialog: next to the TOML `open` (`off-2.toml`), or a project named after the
+/// `source` file (`openfoodfacts-products.toml`, in its folder).
+#[allow(clippy::option_if_let_else)] // two cases of a dialog: a match reads better than map_or_else
+fn save_dialog<'a>(
+    open: Option<&'a std::path::Path>,
+    source: Option<&'a std::path::Path>,
+) -> (&'static str, Option<&'a std::path::Path>, String) {
+    let stem = |p: &std::path::Path| {
+        p.file_stem()
+            .and_then(|n| n.to_str())
+            .unwrap_or("json2sql")
+            .to_string()
+    };
+    match open {
+        Some(toml) => (
+            "Save the strategies as",
+            toml.parent(),
+            format!("{}-2.toml", stem(toml)),
+        ),
+        None => (
+            "New project (a folder of this name is created)",
+            source.and_then(std::path::Path::parent),
+            format!(
+                "{}.toml",
+                source.map_or_else(|| "json2sql".to_string(), stem)
+            ),
+        ),
+    }
+}
+
+/// Save the project at `target`: its TOML, and `pass1.json` only when the file of the project does not hold this Pass 1
+/// yet (#217). Returns the name of the TOML written.
+#[allow(clippy::future_not_send)] // Dioxus signals are not Send: the handlers run on the local executor
+async fn save_to(
+    mut state: Signal<AppState>,
+    target: std::path::PathBuf,
+) -> Result<String, String> {
+    let (doc, pass1) = {
+        let s = state.read();
+        let doc = s.project.toml_doc.clone();
+        let file = crate::state::project_pass1_path(&target, &doc)?;
+        let held = s.schema.pass1_file.as_deref() == Some(file.as_path()) && file.exists();
+        (doc, (!held).then(|| (file, s.pass1_snapshot())))
+    };
+    let path = target.clone();
+    let (doc, pass1) = tokio::task::spawn_blocking(move || {
+        crate::state::save_project(&path, &doc, pass1.as_ref().map(|(_, snapshot)| snapshot))
+            .map(|doc| (doc, pass1.map(|(file, _)| file)))
+    })
+    .await
+    .map_err(|e| format!("Save failed: {e}"))??;
+    let name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default()
+        .to_string();
+    state.write().project_saved(target, doc, pass1);
+    crate::config::try_save(&state.read().project);
+    Ok(name)
 }
 
 // ---------------------------------------------------------------------------
@@ -349,54 +452,27 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
                     if overflow_count > 0 {
                         span { class: "badge warn sq", "⚠ {overflow_count} overflow" }
                     }
-                    // Save project as (#217 U4): the TOML of the choices and its pass1.json; the TOML loaded is only
-                    // replaced when the dialog picks it, and the system dialog asks before.
-                    button {
-                        class: if state.read().project.toml_dirty { "btn primary sm" } else { "btn ghost sm" },
-                        disabled: picking_save(),
-                        title: "Save the TOML of the project and its pass1.json (the Pass 1) in a folder",
-                        onclick: move |_| {
-                            if picking_save() { return; }
-                            let (snapshot, doc, default_name) = {
-                                let s = state.read();
-                                let name = s.project.schema_config.as_deref()
-                                    .and_then(|p| p.file_name())
-                                    .and_then(|n| n.to_str())
-                                    .unwrap_or("json2sql.toml")
-                                    .to_string();
-                                (s.pass1_snapshot(), s.project.toml_doc.clone(), name)
-                            };
-                            spawn(async move {
-                                picking_save.set(true);
-                                save_feedback.set(None);
-                                if let PickResult::Selected(path) = pick_save_file(&default_name).await {
-                                    let filename = path.file_name()
-                                        .and_then(|n| n.to_str())
-                                        .unwrap_or("json2sql.toml")
-                                        .to_string();
-                                    let target = path.clone();
-                                    let result = tokio::task::spawn_blocking(move || {
-                                        crate::state::save_project(&target, &doc, &snapshot)
-                                    }).await;
-                                    match result {
-                                        Ok(Ok(saved)) => {
-                                            {
-                                                let mut s = state.write();
-                                                s.project.toml_doc = saved;
-                                                s.project.schema_config = Some(path);
-                                                s.project.toml_dirty = false;
-                                            }
-                                            crate::config::try_save(&state.read().project);
-                                            save_feedback.set(Some(Ok(filename)));
-                                        }
-                                        Ok(Err(e)) => save_feedback.set(Some(Err(e))),
-                                        Err(e)     => save_feedback.set(Some(Err(format!("Save failed: {e}")))),
+                    // Save (#217): the TOML of the project in place, a new project folder without one; Save as…: a
+                    // variant of the choices, sharing the pass1.json of its folder.
+                    for variant in [false, true] {
+                        button {
+                            key: "{variant}",
+                            class: if !variant && state.read().project.toml_dirty { "btn primary sm" } else { "btn ghost sm" },
+                            disabled: picking_save(),
+                            title: if variant { "Save the choices in another TOML (the same folder shares its pass1.json)" } else { "Save the TOML of the project; a new project gets its own folder" },
+                            onclick: move |_| {
+                                if picking_save() { return; }
+                                spawn(async move {
+                                    picking_save.set(true);
+                                    save_feedback.set(None);
+                                    if let Some(result) = save_project_ui(state, variant).await {
+                                        save_feedback.set(Some(result));
                                     }
-                                }
-                                picking_save.set(false);
-                            });
-                        },
-                        if picking_save() { "Saving…" } else if state.read().project.toml_dirty { "💾 Save project as… (changed)" } else { "💾 Save project as…" }
+                                    picking_save.set(false);
+                                });
+                            },
+                            if variant { "Save as…" } else if picking_save() { "Saving…" } else if state.read().project.toml_dirty { "💾 Save (changed)" } else { "💾 Save" }
+                        }
                     }
                     if let Some(ref fb) = *save_feedback.read() {
                         match fb {
@@ -1140,6 +1216,31 @@ mod tests {
             });
         }
         s
+    }
+
+    /// #217: a new project is named after the source; a variant goes next to the TOML open.
+    #[test]
+    fn the_save_dialog_names_the_project_after_the_source() {
+        use std::path::Path;
+        let source = Path::new("/data/openfoodfacts-products.jsonl");
+        assert_eq!(
+            save_dialog(None, Some(source)),
+            (
+                "New project (a folder of this name is created)",
+                Some(Path::new("/data")),
+                "openfoodfacts-products.toml".to_string()
+            )
+        );
+        let open = Path::new("/p/off/off.toml");
+        assert_eq!(
+            save_dialog(Some(open), Some(source)),
+            (
+                "Save the strategies as",
+                Some(Path::new("/p/off")),
+                "off-2.toml".to_string()
+            )
+        );
+        assert_eq!(save_dialog(None, None).2, "json2sql.toml");
     }
 
     /// #217: a table a Skip removes keeps its buttons; a group table and a companion of the split are read-only.
