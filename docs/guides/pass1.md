@@ -5,7 +5,6 @@ verified_at: 7c755c8
 files:
   - src/pass1/
   - src/io/reader.rs
-  - src/io/mem.rs
   - src/schema/registry.rs
   - src/schema/observer.rs
   - src/schema/type_tracker.rs
@@ -285,7 +284,6 @@ Vues en écrivant la fiche, pas tranchées.
    Les défauts existent en quatre endroits (§ 3).
 4. **`registry.rs` est surtout des tests du finaliseur** : environ 160 lignes de code pour 1 400 de tests, qui visent
    la finalisation, les tables sœurs et les stratégies plutôt que la façade.
-5. **`io/mem.rs` n'est appelé nulle part** : ses fonctions de mesure de la RAM n'ont pas d'appelant.
-6. **Docs décalées.** architecture.md cite un `SchemaReporter` qui n'existe pas ; l'en-tête de `runner.rs` parle de
+5. **Docs décalées.** architecture.md cite un `SchemaReporter` qui n'existe pas ; l'en-tête de `runner.rs` parle de
    tourniquet (le canal est partagé) ; le commentaire de l'assertion `const` de `type_tracker.rs` promet plus qu'elle
    ne vérifie ; `stats.rs` se dit réservé à `inspect`, alors que seule la Pass 1 complète calcule les stats.

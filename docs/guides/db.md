@@ -58,7 +58,6 @@ symbols:
   - set_tables_autovacuum
   - vacuum_analyze_tables
   - ConstraintWarning
-  - ConstraintKind
   - run_interruptible
   - load_and_constrain
   - put_back_autovacuum
@@ -259,9 +258,7 @@ Vues en écrivant la fiche, pas tranchées ; chacune a son issue.
    pourraient afficher la suite exacte des requêtes exécutées. (#148)
 3. **Quatre façons d'ouvrir une connexion**, avec des délais différents ; `to_fk_warning` recopie la mise en forme
    de `pg_err`. (#149)
-4. **Une variante jamais utilisée.** `ConstraintKind` a une variante `PrimaryKey` jamais construite, et le champ qui
-   la porte n'est jamais lu (tous deux marqués `#[allow(dead_code)]`). (#150)
-5. **Docs décalées.** architecture.md dit que l'aperçu sert au dry-run (c'est `generate_create_table`), que
+4. **Docs décalées.** architecture.md dit que l'aperçu sert au dry-run (c'est `generate_create_table`), que
    l'autovacuum revient « avec un `ANALYZE` avant les contraintes » (il revient après, le `VACUUM (ANALYZE)` est
-   lancé à part) et que `PrimaryKey` est « toujours fatal » (la variante n'est jamais créée) ; modules.md parle
+   lancé à part) ; modules.md parle
    d'« ordre topologique » et n'a pas de ligne pour `pg_tuning.rs`. (#151)
