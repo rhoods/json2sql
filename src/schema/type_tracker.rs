@@ -221,17 +221,26 @@ impl TypeTracker {
     /// Merge observations from `other` into `self`.
     /// Used to combine per-worker `TypeTrackers` after parallel Pass 1.
     pub fn merge(&mut self, other: &Self) {
-        self.total_count += other.total_count;
-        self.null_count += other.null_count;
-        for i in 0..InferredType::COUNT {
-            self.type_counts[i] += other.type_counts[i];
+        // No `..`: a new field does not compile until it is merged here, else `--workers` > 1 would lose it (#111).
+        let Self {
+            total_count,
+            null_count,
+            type_counts,
+            max_len,
+            text_threshold: _, // the same setting in every worker
+            max_abs,
+            max_decimals,
+            first_seen,
+        } = other;
+        self.total_count += total_count;
+        self.null_count += null_count;
+        for (count, other_count) in self.type_counts.iter_mut().zip(type_counts) {
+            *count += other_count;
         }
-        if other.max_len > self.max_len {
-            self.max_len = other.max_len;
-        }
-        self.max_abs = self.max_abs.max(other.max_abs);
-        self.max_decimals = self.max_decimals.max(other.max_decimals);
-        self.first_seen = self.first_seen.min(other.first_seen);
+        self.max_len = self.max_len.max(*max_len);
+        self.max_abs = self.max_abs.max(*max_abs);
+        self.max_decimals = self.max_decimals.max(*max_decimals);
+        self.first_seen = self.first_seen.min(*first_seen);
     }
 
     /// Widen the scale of the numbers seen with `n` (#211). No allocation: `observe` is the hot path.
@@ -642,6 +651,35 @@ const fn is_digit(c: u8) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// Two workers merged give what one worker sees on all the values, field by field (#111).
+    #[test]
+    fn merge_equals_one_tracker_over_all_values() {
+        // `left`, merged into `right`, alone sees the float, the string and the null.
+        let values = [
+            json!(-2.125),
+            json!(1),
+            json!("abcdef"),
+            json!(70000),
+            json!(null),
+            json!(true),
+        ];
+        let (mut whole, mut left, mut right) = (
+            TypeTracker::new(256),
+            TypeTracker::new(256),
+            TypeTracker::new(256),
+        );
+        for (i, v) in values.iter().enumerate() {
+            whole.observe(v);
+            if i % 2 == 0 {
+                left.observe(v);
+            } else {
+                right.observe(v);
+            }
+        }
+        right.merge(&left);
+        assert_eq!(format!("{right:?}"), format!("{whole:?}"));
+    }
 
     #[test]
     fn test_integer_inference() {

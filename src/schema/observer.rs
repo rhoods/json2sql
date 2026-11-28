@@ -87,20 +87,31 @@ impl TableEntry {
     }
 
     pub(crate) fn merge(&mut self, other: Self) {
-        self.row_count += other.row_count;
-        self.first_seen = self.first_seen.min(other.first_seen);
+        // No `..`: a new field does not compile until it is merged here (#111).
+        let Self {
+            path_key: _, // the key both entries were found under: path and parent follow from it
+            path: _,
+            parent_key: _,
+            columns,
+            child_kind,
+            array_columns,
+            row_count,
+            first_seen,
+        } = other;
+        self.row_count += row_count;
+        self.first_seen = self.first_seen.min(first_seen);
         // A key one worker saw as an array of objects is an array of objects, whatever the merge order (#169).
-        if other.child_kind == Some(ChildKind::ObjectArray) {
-            self.child_kind = other.child_kind;
+        if child_kind == Some(ChildKind::ObjectArray) {
+            self.child_kind = child_kind;
         }
-        for (name, tracker) in other.columns {
+        for (name, tracker) in columns {
             if let Some(existing) = self.columns.get_mut(&name) {
                 existing.merge(&tracker);
             } else {
                 self.columns.insert(name, tracker);
             }
         }
-        for (name, tracker) in other.array_columns {
+        for (name, tracker) in array_columns {
             if let Some(existing) = self.array_columns.get_mut(&name) {
                 existing.merge(&tracker);
             } else {
@@ -263,7 +274,14 @@ impl SchemaObserver {
     /// Merge all observations from `other` into `self`.
     /// Used after parallel Pass 1: each worker builds its own observer, then they are merged.
     pub fn merge(&mut self, other: Self) {
-        for (key, other_entry) in other.tables {
+        // No `..` (#111). The clock and the row counter only number the rows of each worker.
+        let Self {
+            tables,
+            text_threshold: _,
+            clock: _,
+            next_row: _,
+        } = other;
+        for (key, other_entry) in tables {
             if let Some(entry) = self.tables.get_mut(&key) {
                 entry.merge(other_entry);
             } else {
