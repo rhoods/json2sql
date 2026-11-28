@@ -19,6 +19,7 @@
 //! - struct `Pass1Layer` — la couche Pass 1 que lit `derive` : tables, statistiques, échantillon
 //! - fn `derive` — Pass 1 → TOML → split → groupes automatiques, sur des copies (la Pass 1 ne change jamais) ; le split a lieu même si le TOML échoue
 //! - fn `choice_name` — la `strategy` du TOML d'un choix de l'écran Strategy (#217 U3)
+//! - fn `already_split` — l'avertissement d'un ancien snapshot de l'IHM, déjà coupé (une table `AutoSplit`, #217 U5)
 //! - fn `read_toml_doc` — lit le TOML du projet en document (refusé s'il n'est pas du TOML ou pas une config de schéma)
 //! - struct `Pass1Progress` — état de progression de la Pass 1 (compteurs + logs)
 //! - fn `Pass1Progress::push_log` — ajoute une ligne au ring-buffer de logs
@@ -240,6 +241,20 @@ pub const fn choice_name(choice: &UserOverride) -> Option<&'static str> {
     }
 }
 
+/// The warning for a snapshot saved after the split, as the UI did before #217 (an `AutoSplit` table: only the split
+/// makes one): its choices go to the TOML, but a grid of the TOML cannot apply to its split tables (#217 U5).
+fn already_split(schemas: &[TableSchema]) -> Option<String> {
+    schemas
+        .iter()
+        .any(|t| matches!(t.inferred_strategy, json2sql::schema::table_schema::InferredStrategy::AutoSplit { .. }))
+        .then(|| {
+            "this snapshot was saved by an older json2sql-ui, already split: its choices are now in the TOML (save \
+             the project), but a grid of the TOML (suffix_columns, prefix_columns) cannot apply to its split tables: \
+             run Pass 1 again for that"
+                .to_string()
+        })
+}
+
 /// The TOML at `path` as the project document: refused when it is not TOML, or not a schema config (#217).
 pub fn read_toml_doc(path: &std::path::Path) -> Result<toml_edit::Document, String> {
     let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
@@ -454,6 +469,9 @@ pub struct SchemaState {
     /// The Pass 1 in memory may not match the source file: a snapshot made from another file, or a source chosen
     /// since (#217 U4). Cleared by a new Pass 1.
     pub source_warning: Option<String>,
+    /// The snapshot loaded is an older one of the UI, already split: a grid of the TOML cannot apply to its split
+    /// tables (#217 U5).
+    pub snapshot_warning: Option<String>,
     /// Presence and values of the wide tables in the Pass 1 sample (#91, phase 2): kept for the snapshot and the
     /// data signals of the column groups.
     pub pass1_samples: Vec<json2sql::schema::grouping::sample::StoredSample>,
@@ -482,6 +500,7 @@ impl SchemaState {
         self.pass1_schemas = schemas;
         self.pass1_stats = stats;
         self.source_warning = None;
+        self.snapshot_warning = None;
     }
 
     /// A new recompute is asked: its number, to give back to `set_derived_for` (#217 U3).
@@ -576,6 +595,7 @@ impl AppState {
             .collect();
         self.schema.set_pass1(schemas, snapshot.stats);
         self.take_choices(&snapshot.strategy_overrides, &snapshot.group_columns);
+        self.schema.snapshot_warning = already_split(&self.schema.pass1_schemas);
         self.schema.truncated_names = snapshot.truncated_names;
         self.schema.column_collisions = snapshot.column_collisions;
         self.check_source(source.as_ref());
@@ -1198,6 +1218,27 @@ mod tests {
         s.load_snapshot(snapshot_from(None));
         s.source_changed();
         assert!(s.schema.source_warning.is_some());
+    }
+
+    /// #217 U5: an older snapshot of the UI is already split (an `AutoSplit` table: only the split makes one); its
+    /// choices go to the TOML, and a warning says a grid of the TOML cannot apply to its split tables. A snapshot saved
+    /// before the split (CLI, `pass1.json`) gives none.
+    #[test]
+    fn an_older_snapshot_already_split_gives_a_warning() {
+        let mut s = AppState::default();
+        s.load_snapshot(snapshot_from(None));
+        assert_eq!(s.schema.snapshot_warning, None, "saved before the split");
+
+        let mut split = snapshot_from(None);
+        split.schemas[0].inferred_strategy =
+            json2sql::schema::table_schema::InferredStrategy::AutoSplit {
+                stable_threshold: 0.1,
+                medium_keys: HashSet::new(),
+                wide_table_name: "t_wide".to_string(),
+            };
+        let mut s = AppState::default();
+        s.load_snapshot(split);
+        assert!(s.schema.snapshot_warning.is_some());
     }
 
     // --- Sub-struct defaults ---

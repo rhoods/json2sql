@@ -230,8 +230,10 @@ IHM : Pass 1 (AnalysisScreen : run_before_split) ou Load (setup.rs : persistence
   Pivot et Columns sont refusés (avertissement sur stderr seulement : l'IHM ne l'affiche pas), Jsonb reconstruit.
   Depuis #217 U3, l'IHM n'y arrive plus : un clic Pivot remplace la `strategy` de `t` dans le TOML, il n'y a plus de
   second override.
-  Autre limite : un snapshot enregistré par l'IHM est déjà coupé, et une grille du TOML y est refusée sur la table
-  `AutoSplit` (`InvalidOverride`, test `a_grid_of_the_toml_is_refused_on_a_snapshot_already_split`).
+  Autre limite : un snapshot enregistré par l'IHM avant #217 est déjà coupé, et une grille du TOML y est refusée sur
+  la table `AutoSplit` (`InvalidOverride`, test `a_grid_of_the_toml_is_refused_on_a_snapshot_already_split`) ; l'IHM
+  l'annonce au chargement (`SchemaState.snapshot_warning`, U5). Depuis #217 U4, l'IHM enregistre la Pass 1 seule
+  (`pass1.json`), avant le split : la limite ne touche plus que ces anciens snapshots.
   Vérifié en `--dry-run` sur les quatre enchaînements. **Limites** : `structured_pivot` / `suffix_columns` et
   `flatten` ne posent pas `toml_override`. Rejouer les mêmes `suffix_columns` sur un snapshot ne change rien
   (`suffix_columns_already_applied`, #163) ; d'autres suffixes donnent `InvalidOverride`. Un `pivot` posé ensuite sur

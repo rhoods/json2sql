@@ -435,6 +435,9 @@ pub fn SetupScreen(mut state: Signal<AppState>) -> Element {
                                 if let Some(warning) = state.read().schema.source_warning.clone() {
                                     p { style: "color:var(--warning);font-size:var(--fs-xs);margin:6px 0 0;", "⚠ Source file: {warning}" }
                                 }
+                                if let Some(warning) = state.read().schema.snapshot_warning.clone() {
+                                    p { style: "color:var(--warning);font-size:var(--fs-xs);margin:6px 0 0;", "⚠ Snapshot: {warning}" }
+                                }
                                 if let Some(ref err) = toml_error() {
                                     p { style: "color:var(--danger);font-size:var(--fs-xs);margin:6px 0 0;", "{err}" }
                                 }

@@ -158,6 +158,7 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
     let overflow_warnings = state.read().schema.overflow_warnings.clone();
     let config_warnings = state.read().schema.config_warnings.clone();
     let source_warning = state.read().schema.source_warning.clone();
+    let snapshot_warning = state.read().schema.snapshot_warning.clone();
     // The selection is kept by name (#217 U2): its positions in the list shown; a group table no longer listed (column
     // groups unticked) drops out (#91).
     let selected_indices = state.read().schema.selected_positions(&schemas);
@@ -411,6 +412,12 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
             if let Some(ref warning) = source_warning {
                 div { style: "padding:6px 16px;background:#2A1A00;border-bottom:1px solid rgba(240,176,114,.2);",
                     span { style: "color:var(--warning);font-size:var(--fs-xs);", "⚠ Source file: {warning}" }
+                }
+            }
+
+            if let Some(ref warning) = snapshot_warning {
+                div { style: "padding:6px 16px;background:#2A1A00;border-bottom:1px solid rgba(240,176,114,.2);",
+                    span { style: "color:var(--warning);font-size:var(--fs-xs);", "⚠ Snapshot: {warning}" }
                 }
             }
 
