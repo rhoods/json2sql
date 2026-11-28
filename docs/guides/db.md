@@ -23,6 +23,9 @@ symbols:
   - connect
   - cancel_on_drop
   - pg_err
+  - pg_detail
+  - parent_fk_column
+  - CONNECT_TIMEOUT
   - connect_and_create_tables
   - print_dry_run_ddl
   - create_tables_no_constraints
@@ -109,7 +112,7 @@ un `kill -9`.
 | Réglage de session des connexions de contraintes | `try_configure_constraints_conn` (le `VACUUM` règle sa propre connexion dans `vacuum_analyze_tables`, le chargement les siennes, voir pass2.md ; `try_set_synchronous_commit_off` sert aux deux) | non |
 | Réglage temporaire du serveur (comme `max_wal_size`) | `pg_tuning.rs`, sur le modèle de `record_then_raise` (§ 4) | non |
 | Conseil au démarrage (réglage serveur peu adapté) | `tuning_hints` ou `wal_level_hint`, fonctions pures testées sans base | non |
-| Connexion (TLS, délai d'attente) | quatre endroits ouvrent une connexion (§ 3) | non |
+| Connexion (TLS, délai d'attente) | `db::connection::connect`, par où passent toutes les connexions (§ 3, #149) | non |
 
 Rendu SQL de chaque type et type accepté dans un override TOML (`parse_pg_type`). Le test `guides_consistency`
 vérifie que chaque variante de `PgType` a sa ligne.
@@ -200,9 +203,10 @@ Les deux points d'entrée (CLI et worker de l'IHM) créent les tables chacun de 
   `RESET (autovacuum_enabled)`, pas à sa valeur d'avant (limite connue, commentée dans le code).
 - **Les requêtes longues passent par `cancel_on_drop`.** Une requête abandonnée sans lui continue côté serveur et
   garde ses verrous. Toute nouvelle requête longue (index, `VACUUM`, `VALIDATE`) doit y passer.
-- **Quatre façons d'ouvrir une connexion.** `connect` (CLI, chargement, `VACUUM`, autovacuum), `open_constraints_conn`
-  (contraintes, la connexion réglée), le worker (`tokio_postgres::connect` avec 10 s de délai) et le bouton de test
-  de l'écran de configuration de l'IHM (5 s). Ajouter TLS ou un délai se fait dans les quatre.
+- **Une seule façon d'ouvrir une connexion : `connect`** (`NoTls`, 10 s au plus, `CONNECT_TIMEOUT`). La CLI, le
+  chargement, `VACUUM`, l'autovacuum, `open_constraints_conn` (qui règle ensuite sa session), le worker et le bouton de
+  test de l'IHM y passent (#149) : TLS ou un autre délai s'ajoutent là. Un nouvel appel direct à
+  `tokio_postgres::connect` perdrait le délai et la tâche de fond qui pilote la connexion.
 - **`generate_ddl_preview` porte `#[allow(dead_code)]`** mais l'IHM l'appelle : ne pas le supprimer.
 - **Les tests PostgreSQL passent au vert sans base.** Sans `TEST_DATABASE_URL`, ils affichent `[SKIP]`. Les tests
   `tc_*` démarrent un PostgreSQL dans Docker.
@@ -213,7 +217,7 @@ Les fonctions `generate_*` de `ddl.rs` sont pures (du texte SQL, sans base) : ch
 un test unitaire dans `ddl.rs`, comme ceux qui existent.
 
 **Renommer une contrainte, ou en ajouter une.** Les noms `pk_<table>` et `fk_<table>_parent` viennent de `pk_name`
-et `fk_name` ; la recherche de la colonne parente (repli sur `j2s_parent_id`) est écrite en dur. À faire à la main :
+et `fk_name`, la colonne parente de `parent_fk_column` (repli sur `j2s_parent_id`, #147). À faire à la main :
 
 - [ ] `generate_add_pk_sql`, `generate_add_fk_sql`, `generate_validate_fk_sql` ;
 - [ ] la suppression de la FK non validée dans `drop_unvalidated_fk` ;
@@ -252,13 +256,9 @@ Les tests `tc_*` démarrent un PostgreSQL dans Docker (testcontainers) : il faut
 
 Vues en écrivant la fiche, pas tranchées ; chacune a son issue.
 
-1. **Recherche de la colonne parente recopiée.** Les noms de contraintes passent par `pk_name` et `fk_name` (#179),
-   mais la recherche de la colonne parente est encore écrite dans plusieurs fonctions, dont une dans `pipeline.rs`. (#147)
-2. **Trois rendus du `CREATE TABLE`**, déjà différents de ce qui est exécuté (§ 3). Le dry-run et l'aperçu
+1. **Trois rendus du `CREATE TABLE`**, déjà différents de ce qui est exécuté (§ 3). Le dry-run et l'aperçu
    pourraient afficher la suite exacte des requêtes exécutées. (#148)
-3. **Quatre façons d'ouvrir une connexion**, avec des délais différents ; `to_fk_warning` recopie la mise en forme
-   de `pg_err`. (#149)
-4. **Docs décalées.** architecture.md dit que l'aperçu sert au dry-run (c'est `generate_create_table`), que
+2. **Docs décalées.** architecture.md dit que l'aperçu sert au dry-run (c'est `generate_create_table`), que
    l'autovacuum revient « avec un `ANALYZE` avant les contraintes » (il revient après, le `VACUUM (ANALYZE)` est
    lancé à part) ; modules.md parle
    d'« ordre topologique » et n'a pas de ligne pour `pg_tuning.rs`. (#151)
