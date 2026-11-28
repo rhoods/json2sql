@@ -126,7 +126,7 @@ La DDL est séparée en deux temps : **création de tables sans contraintes** (a
 - **`generate_add_fk_sql()`** : génère l'`ALTER TABLE … ADD CONSTRAINT … FOREIGN KEY` pour un schéma enfant. Retourne `None` pour les tables racines.
 - **`add_constraints()`** : ajoute d'abord les PK (fatal en cas d'erreur — collision UUID = bug), puis les FK (échecs → `ConstraintWarning`). Appelé en fin de Pass 2, après le chargement complet (sauté avec `--no-constraints`).
 - **`ConstraintWarning`** : clé étrangère non appliquée après le chargement (table, message). Une clé primaire qui échoue est une erreur, pas un warning (#150).
-- **`generate_ddl_preview()`** : DDL lisible avec FK inline, pour affichage uniquement (dry-run, IHM).
+- **`generate_ddl_preview()`** : les requêtes exécutées pour une table, dans l'ordre (`CREATE`, PK, FK `NOT VALID`, `VALIDATE`), pour l'aperçu de l'IHM ; le `--dry-run` affiche les mêmes pour toutes les tables (#148).
 - **`quote_ident()`** : échappe les identifiants PostgreSQL avec guillemets doubles.
 
 ### `copy_text.rs`

@@ -430,6 +430,11 @@ fn tokenize_ddl(line: &str) -> Vec<DdlToken> {
         "IDENTITY",
         "CONSTRAINT",
         "UNIQUE",
+        "ALTER",
+        "ADD",
+        "VALID",
+        "VALIDATE",
+        "WITH",
     ];
     const TY: &[&str] = &[
         "BIGINT",
