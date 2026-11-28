@@ -108,6 +108,7 @@ pub(super) fn make_pivot_preamble(parent_name: &str, array_children: bool) -> Ve
             not_null: true,
             is_generated: true,
             is_parent_fk: true,
+            numeric_scale: None,
         },
     ];
     if array_children {
@@ -224,31 +225,14 @@ mod tests {
     fn make_sibling(name: &str, parent: &str, data_keys: &[&str]) -> TableSchema {
         let mut t = TableSchema::new(name.to_string(), vec![name.to_string()], 1);
         t.parent_table = Some(parent.to_string());
+        t.columns
+            .push(ColumnSchema::generated("j2s_id", PgType::BigInt));
         t.columns.push(ColumnSchema {
-            name: "j2s_id".to_string(),
-            original_name: "j2s_id".to_string(),
-            pg_type: PgType::BigInt,
-            not_null: true,
-            is_generated: true,
-            is_parent_fk: false,
-        });
-        t.columns.push(ColumnSchema {
-            name: "j2s_parent_id".to_string(),
-            original_name: "j2s_parent_id".to_string(),
-            pg_type: PgType::BigInt,
-            not_null: true,
-            is_generated: true,
             is_parent_fk: true,
+            ..ColumnSchema::generated("j2s_parent_id", PgType::BigInt)
         });
         for &k in data_keys {
-            t.columns.push(ColumnSchema {
-                name: k.to_string(),
-                original_name: k.to_string(),
-                pg_type: PgType::Text,
-                not_null: false,
-                is_generated: false,
-                is_parent_fk: false,
-            });
+            t.columns.push(ColumnSchema::data(k, PgType::Text, false));
         }
         t
     }

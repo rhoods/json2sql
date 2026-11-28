@@ -57,6 +57,9 @@ symbols:
   - write_row
   - insert_jsonb_object
   - coerce
+  - coerce_with_scale
+  - read_numeric_string
+  - NumericScale
   - CoerceResult
   - infer_string_type
   - to_utc
@@ -192,6 +195,11 @@ se partager, et les PK/FK ne sont posées qu'à la fin.
   donnée. Une colonne UUID, DATE ou TIMESTAMP ne reçoit que ce que la Pass 1 type ainsi (`infer_string_type`) ;
   une autre chaîne laisse une anomalie `string_invalid_format` (#116). Les éléments d'un tableau de ces types sont
   vérifiés de la même façon : un élément d'un autre format devient `NULL` dans le tableau, une anomalie par cellule.
+  Une chaîne vers une colonne numérique passe par `coerce_with_scale` (#211) : lue par `read_numeric_string`
+  (séparateurs, zéro de tête, cas ambigu), contrôlée contre l'échelle de la colonne (`NumericScale`, notée par la
+  Pass 1 dans `ColumnSchema::numeric_scale`), puis coercée comme un nombre JSON. Sans échelle (ancien snapshot,
+  valeur d'une ligne large, élément de tableau), elle reste une anomalie `string`. `push_coerced` passe l'échelle de
+  la colonne ; un nouvel appel à `push_coerced_as` doit passer la sienne, ou `None`. Règles : schema-inference.md § 1.
   PostgreSQL ignore le décalage horaire d'une valeur TIMESTAMP : une valeur avec décalage (`±HH`, `±HHMM`, `±HH:MM`)
   est donc écrite en heure UTC (`to_utc`, #194), dans une colonne comme dans un tableau ; `Z`, une heure sans fuseau
   et une date restent telles qu'écrites. Une colonne qui mêle heures sans fuseau et heures avec décalage mêle ainsi

@@ -37,6 +37,8 @@
 //! - enum `UserOverride` — override utilisateur (IHM/TOML) d'une `InferredStrategy`.
 //! - fn `InferredStrategy::from` — implémente `From<&UserOverride>`, projette un override utilisateur
 //!   vers la stratégie inférée équivalente.
+//! - struct `NumericScale` — échelle des nombres JSON d'une colonne vue en Pass 1 (#211).
+//! - fn `NumericScale::union` — échelle d'une colonne fusionnée de deux : le plus grand de chaque.
 //! - struct `ColumnSchema` — une colonne dans un schéma de table finalisé.
 //! - fn `ColumnSchema::generated` — construit une colonne générée (`j2s_id`, `j2s_order`...).
 //! - fn `ColumnSchema::data` — construit une colonne de données (non générée) nommée d'après sa clé JSON.
@@ -445,6 +447,30 @@ impl From<&UserOverride> for InferredStrategy {
     }
 }
 
+/// Scale of the numbers Pass 1 saw in a column: a string that reads as a number is converted only within it
+/// (#211).
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct NumericScale {
+    /// Largest absolute value of the JSON numbers of the column.
+    pub max_abs: f64,
+    /// Largest number of decimals of those numbers (0 for integers).
+    pub max_decimals: u32,
+}
+
+impl NumericScale {
+    /// The scale of a column merged from two (sibling tables): the larger of each, or the one known.
+    #[must_use]
+    pub fn union(a: Option<Self>, b: Option<Self>) -> Option<Self> {
+        match (a, b) {
+            (Some(a), Some(b)) => Some(Self {
+                max_abs: a.max_abs.max(b.max_abs),
+                max_decimals: a.max_decimals.max(b.max_decimals),
+            }),
+            (a, b) => a.or(b),
+        }
+    }
+}
+
 /// A column in a finalized table schema.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ColumnSchema {
@@ -460,6 +486,10 @@ pub struct ColumnSchema {
     /// Allows reliable identification independent of the column name.
     #[serde(default)]
     pub is_parent_fk: bool,
+    /// Scale of the JSON numbers of the column, from Pass 1; `None` when unknown (snapshot saved before #211, a
+    /// column built from statistics): a string is then never converted to a number.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub numeric_scale: Option<NumericScale>,
 }
 
 impl ColumnSchema {
@@ -473,6 +503,7 @@ impl ColumnSchema {
             not_null: true,
             is_generated: true,
             is_parent_fk: false,
+            numeric_scale: None,
         }
     }
 
@@ -486,6 +517,7 @@ impl ColumnSchema {
             not_null,
             is_generated: false,
             is_parent_fk: false,
+            numeric_scale: None,
         }
     }
 
@@ -510,6 +542,7 @@ impl ColumnSchema {
             not_null: true,
             is_generated: true,
             is_parent_fk: true,
+            numeric_scale: None,
         }
     }
 }

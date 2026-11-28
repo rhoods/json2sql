@@ -560,6 +560,7 @@ mod tests {
             not_null: false,
             is_generated: false,
             is_parent_fk: false,
+            numeric_scale: None,
         }));
         t.child_kind = child;
         t.parent_table = (path.len() > 1).then(|| path[0].to_string());

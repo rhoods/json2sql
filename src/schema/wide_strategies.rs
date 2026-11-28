@@ -21,7 +21,7 @@
 //! - fn `array_column_names` — noms des colonnes PG array d'une table, séparés par des virgules.
 //! - fn `warn_dropped_arrays` — avertit des colonnes PG array qu'écarte `StructuredPivot` (#85).
 //! - fn `widen_union_type` — `widen_pg_types` où un côté pg-array l'emporte (`Array(widen(elem, scalaire))`, #61).
-//! - fn `build_union_columns` — union des colonnes de données de plusieurs tables enfants (types élargis).
+//! - fn `build_union_columns` — union des colonnes de données de plusieurs tables enfants (types et échelles élargis, #211).
 //! - fn `classify_key_shape` — classe un ensemble de clés (Numeric/`IsoLang`/Mixed/Slug).
 //!   `id_column` + colonnes union.
 //! - fn `resolve_child_info` — résout enfant/parent pour `apply_flatten`.
@@ -35,7 +35,7 @@ use indexmap::IndexMap;
 use super::finalizer::exclude_absorbed_children;
 use super::stats::ObservedKeys;
 use super::table_schema::{
-    ChildKind, ColumnSchema, InferredStrategy, KeyShape, SuffixSchema, TableSchema,
+    ChildKind, ColumnSchema, InferredStrategy, KeyShape, NumericScale, SuffixSchema, TableSchema,
 };
 use super::type_tracker::{widen_pg_types, PgType};
 use crate::error::{J2sError, Result};
@@ -91,6 +91,7 @@ fn apply_pivot_columns(schema: &mut TableSchema) {
         not_null: true,
         is_generated: false,
         is_parent_fk: false,
+        numeric_scale: None,
     });
     schema.columns.push(ColumnSchema {
         name: "value".to_string(),
@@ -99,6 +100,7 @@ fn apply_pivot_columns(schema: &mut TableSchema) {
         not_null: false,
         is_generated: false,
         is_parent_fk: false,
+        numeric_scale: None,
     });
     schema.inferred_strategy = InferredStrategy::Pivot;
 }
@@ -128,6 +130,7 @@ pub fn apply_wide_strategy_columns(schema: &mut TableSchema, strategy: InferredS
                 not_null: false,
                 is_generated: false,
                 is_parent_fk: false,
+                numeric_scale: None,
             });
             schema.inferred_strategy = InferredStrategy::Jsonb;
         }
@@ -203,6 +206,7 @@ fn push_structured_pivot_columns(
             not_null: false,
             is_generated: false,
             is_parent_fk: false,
+            numeric_scale: None,
         });
     }
 }
@@ -243,25 +247,31 @@ fn widen_union_type(a: PgType, b: &PgType) -> PgType {
 
 #[must_use]
 pub fn build_union_columns(children: &[&TableSchema]) -> Vec<ColumnSchema> {
-    let mut col_map: IndexMap<String, (String, PgType)> = IndexMap::new();
+    let mut col_map: IndexMap<String, (String, PgType, Option<NumericScale>)> = IndexMap::new();
     for child in children {
         for col in child.data_columns() {
             col_map
                 .entry(col.original_name.clone())
-                .and_modify(|(_, t)| *t = widen_union_type(t.clone(), &col.pg_type))
-                .or_insert((col.name.clone(), col.pg_type.clone()));
+                .and_modify(|(_, t, scale)| {
+                    *t = widen_union_type(t.clone(), &col.pg_type);
+                    *scale = NumericScale::union(*scale, col.numeric_scale);
+                })
+                .or_insert((col.name.clone(), col.pg_type.clone(), col.numeric_scale));
         }
     }
     col_map
         .into_iter()
-        .map(|(original_name, (name, pg_type))| ColumnSchema {
-            name,
-            original_name,
-            pg_type,
-            not_null: false,
-            is_generated: false,
-            is_parent_fk: false,
-        })
+        .map(
+            |(original_name, (name, pg_type, numeric_scale))| ColumnSchema {
+                name,
+                original_name,
+                pg_type,
+                not_null: false,
+                is_generated: false,
+                is_parent_fk: false,
+                numeric_scale,
+            },
+        )
         .collect()
 }
 
@@ -339,6 +349,7 @@ fn collect_flatten_info(
             not_null: false, // flattened columns are always nullable in parent
             is_generated: false,
             is_parent_fk: false,
+            numeric_scale: col.numeric_scale,
         })
         .collect();
     Ok((parent_name, field_name, new_cols))
@@ -476,6 +487,32 @@ mod tests {
             pivot_columns(&[("_unit", "unit")]),
             pairs(&[("name", "name"), ("value", "value"), ("unit", "_unit")])
         );
+    }
+
+    /// Sibling tables merged into one: each column keeps the larger scale of the two, or the one known (#211).
+    #[test]
+    fn build_union_columns_keeps_the_larger_scale() {
+        let scaled = |max_abs, max_decimals| {
+            Some(NumericScale {
+                max_abs,
+                max_decimals,
+            })
+        };
+        let table = |name: &str, scale| {
+            let mut t = TableSchema::new(name.to_string(), vec![name.to_string()], 1);
+            t.columns.push(ColumnSchema {
+                numeric_scale: scale,
+                ..ColumnSchema::data("v", PgType::DoublePrecision, false)
+            });
+            t
+        };
+        let (a, b, c) = (
+            table("a", scaled(5.0, 2)),
+            table("b", scaled(40.0, 1)),
+            table("c", None),
+        );
+        let cols = build_union_columns(&[&a, &b, &c]);
+        assert_eq!(cols[0].numeric_scale, scaled(40.0, 2));
     }
 
     #[test]

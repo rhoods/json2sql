@@ -219,6 +219,7 @@ fn build_sub_pivot_columns(
             not_null: true,
             is_generated: true,
             is_parent_fk: true,
+            numeric_scale: None,
         },
         ColumnSchema {
             name: key_col_name.to_string(),
@@ -227,6 +228,7 @@ fn build_sub_pivot_columns(
             not_null: true,
             is_generated: false,
             is_parent_fk: false,
+            numeric_scale: None,
         },
     ];
     cols.extend(union_cols.iter().cloned());

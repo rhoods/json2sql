@@ -5,6 +5,7 @@
 //! eliminating the need for temp files. See [`runner`] for the main entry point.
 pub mod coercer;
 pub mod insert;
+pub mod numeric_string;
 pub mod runner;
 pub use runner::Pass2Config;
 pub mod sink;

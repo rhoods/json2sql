@@ -1037,6 +1037,7 @@ fn build_merged_keyed_pivot_schema(group_name: &str, cloned: &[TableSchema]) -> 
         not_null: true,
         is_generated: false,
         is_parent_fk: false,
+        numeric_scale: None,
     });
     for col in build_union_columns(&refs) {
         merged.columns.push(col);
@@ -1561,6 +1562,7 @@ mod tests {
                 not_null: false,
                 is_generated: false,
                 is_parent_fk: false,
+                numeric_scale: None,
             });
             s
         }];
@@ -1598,6 +1600,7 @@ mod tests {
                 not_null: false,
                 is_generated: false,
                 is_parent_fk: false,
+                numeric_scale: None,
             });
             s
         }];
@@ -1639,6 +1642,7 @@ mod tests {
                 not_null: false,
                 is_generated: false,
                 is_parent_fk: false,
+                numeric_scale: None,
             });
             s
         }];
@@ -1717,6 +1721,7 @@ mod tests {
                 not_null: false,
                 is_generated: false,
                 is_parent_fk: false,
+                numeric_scale: None,
             });
             s
         }];
@@ -1749,6 +1754,7 @@ mod tests {
                 not_null: false,
                 is_generated: false,
                 is_parent_fk: false,
+                numeric_scale: None,
             });
             s
         }];
@@ -2821,6 +2827,7 @@ mod tests {
                 not_null: false,
                 is_generated: false,
                 is_parent_fk: false,
+                numeric_scale: None,
             });
         }
         t
@@ -3008,6 +3015,7 @@ mod tests {
                     not_null: false,
                     is_generated: false,
                     is_parent_fk: false,
+                    numeric_scale: None,
                 });
                 t
             };
@@ -3328,6 +3336,7 @@ mod tests {
                 not_null: false,
                 is_generated: false,
                 is_parent_fk: false,
+                numeric_scale: None,
             });
         }
         t

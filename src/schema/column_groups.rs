@@ -511,6 +511,7 @@ mod tests {
             not_null: false,
             is_generated: false,
             is_parent_fk: false,
+            numeric_scale: None,
         }
     }
 
