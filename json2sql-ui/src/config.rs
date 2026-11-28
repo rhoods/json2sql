@@ -5,11 +5,11 @@
 //!
 //! Fonctions :
 //! - struct `ProjectConfig` — config projet sérialisable en TOML (sans password)
-//! - fn `ProjectConfig::default` — valeurs par défaut (host localhost, port 5432, `pass2_parallel` selon CPU)
+//! - fn `ProjectConfig::default` — les défauts de `ProjectState`, projetés (une seule source, #139)
 //! - fn `ProjectConfig::from_project` — projette `ProjectState` vers la struct sérialisable (sans password)
-//! - fn `ProjectConfig::apply_to` — réinjecte la config chargée dans `ProjectState` (password préservé, noms de stratégie invalides ignorés silencieusement)
+//! - fn `ProjectConfig::apply_to` — réinjecte la config chargée dans `ProjectState` (password préservé, noms de stratégie invalides ignorés silencieusement) ; déstructure `self`, si bien qu'un champ oublié ne compile pas (#139)
 //! - fn `config_path` — chemin `~/.config/json2sql/last_project.toml` (via `directories_next`)
-//! - fn `load` — charge et parse le TOML, `None` si absent/invalide
+//! - fn `load` — charge et parse le TOML, `None` si absent/invalide (raison sur stderr) ; un champ absent prend son défaut (#139)
 //! - fn `try_save` — sauvegarde best-effort (erreurs ignorées, ne doit jamais casser l'IHM)
 
 use std::collections::HashSet;
@@ -24,7 +24,9 @@ use json2sql::schema::strategies::StrategyName;
 // Serializable config struct (flat TOML — no nested sections)
 // ---------------------------------------------------------------------------
 
+/// A field absent from the file takes its default (`#[serde(default)]` on the struct): an older file still loads (#139).
 #[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(default)]
 #[allow(clippy::struct_excessive_bools)] // flat TOML: each bool is an independent persisted option
 pub struct ProjectConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -41,8 +43,6 @@ pub struct ProjectConfig {
     /// TOML of rules applied after Pass 1 or a snapshot load (#217).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schema_config: Option<PathBuf>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub temp_dir: Option<PathBuf>,
     pub workers: usize,
     pub pass2_parallel: usize,
     #[serde(default)]
@@ -58,31 +58,13 @@ pub struct ProjectConfig {
     /// Column groups by names on every table that can be split (#91, `--group-columns`), off by default.
     #[serde(default)]
     pub group_columns: bool,
+    /// Pass 2 verbose logs (RAM tick, DISPATCH every 10k rows), saved since #139.
+    pub verbose_logs: bool,
 }
 
 impl Default for ProjectConfig {
     fn default() -> Self {
-        Self {
-            source_file: None,
-            pg_host: "localhost".to_string(),
-            pg_port: 5432,
-            pg_database: String::new(),
-            pg_username: String::new(),
-            pg_schema: "public".to_string(),
-            drop_existing: false,
-            anomaly_dir: None,
-            schema_config: None,
-            temp_dir: None,
-            workers: 1,
-            pass2_parallel: std::thread::available_parallelism()
-                .map_or(4, std::num::NonZero::get)
-                .min(8),
-            disabled_strategies: Vec::new(),
-            import_limit: None,
-            skip_constraints: false,
-            tune_wal: false,
-            group_columns: false,
-        }
+        Self::from_project(&ProjectState::default())
     }
 }
 
@@ -98,7 +80,6 @@ impl ProjectConfig {
             drop_existing: p.drop_existing,
             anomaly_dir: p.anomaly_dir.clone(),
             schema_config: p.schema_config.clone(),
-            temp_dir: p.temp_dir.clone(),
             workers: p.workers,
             pass2_parallel: p.pass2_parallel,
             disabled_strategies: p
@@ -110,33 +91,54 @@ impl ProjectConfig {
             skip_constraints: p.skip_constraints,
             tune_wal: p.tune_wal,
             group_columns: p.group_columns,
+            verbose_logs: p.verbose_logs,
         }
     }
 
+    #[allow(clippy::too_many_lines)] // one line per field of the destructuring below, on purpose (#139)
     pub fn apply_to(&self, p: &mut ProjectState) {
-        p.source_file.clone_from(&self.source_file);
-        p.pg.host.clone_from(&self.pg_host);
-        p.pg.port = self.pg_port;
-        p.pg.database.clone_from(&self.pg_database);
-        p.pg.username.clone_from(&self.pg_username);
+        // No `..`: a field added to `ProjectConfig` and forgotten here does not compile (#139).
+        let Self {
+            source_file,
+            pg_host,
+            pg_port,
+            pg_database,
+            pg_username,
+            pg_schema,
+            drop_existing,
+            anomaly_dir,
+            schema_config,
+            workers,
+            pass2_parallel,
+            disabled_strategies,
+            import_limit,
+            skip_constraints,
+            tune_wal,
+            group_columns,
+            verbose_logs,
+        } = self;
+        p.source_file.clone_from(source_file);
+        p.pg.host.clone_from(pg_host);
+        p.pg.port = *pg_port;
+        p.pg.database.clone_from(pg_database);
+        p.pg.username.clone_from(pg_username);
         // password intentionally NOT restored
-        p.pg_schema.clone_from(&self.pg_schema);
-        p.drop_existing = self.drop_existing;
-        p.anomaly_dir.clone_from(&self.anomaly_dir);
-        p.schema_config.clone_from(&self.schema_config);
-        p.temp_dir.clone_from(&self.temp_dir);
-        p.workers = self.workers;
-        p.pass2_parallel = self.pass2_parallel;
+        p.pg_schema.clone_from(pg_schema);
+        p.drop_existing = *drop_existing;
+        p.anomaly_dir.clone_from(anomaly_dir);
+        p.schema_config.clone_from(schema_config);
+        p.workers = *workers;
+        p.pass2_parallel = *pass2_parallel;
         // Silently ignore invalid entries — config file may predate a strategy rename
-        p.disabled_strategies = self
-            .disabled_strategies
+        p.disabled_strategies = disabled_strategies
             .iter()
             .filter_map(|s| StrategyName::try_from(s.as_str()).ok())
             .collect::<HashSet<_>>();
-        p.import_limit = self.import_limit;
-        p.skip_constraints = self.skip_constraints;
-        p.tune_wal = self.tune_wal;
-        p.group_columns = self.group_columns;
+        p.import_limit = *import_limit;
+        p.skip_constraints = *skip_constraints;
+        p.tune_wal = *tune_wal;
+        p.group_columns = *group_columns;
+        p.verbose_logs = *verbose_logs;
     }
 }
 
@@ -152,7 +154,9 @@ pub fn config_path() -> Option<PathBuf> {
 pub fn load() -> Option<ProjectConfig> {
     let path = config_path()?;
     let content = std::fs::read_to_string(&path).ok()?;
-    toml::from_str(&content).ok()
+    toml::from_str(&content)
+        .map_err(|e| eprintln!("{}: not loaded, defaults used: {e}", path.display()))
+        .ok()
 }
 
 /// Silently persists `project` to TOML. Errors are ignored — config save
@@ -232,7 +236,6 @@ mod tests {
             pg_schema: "analytics".to_string(),
             drop_existing: false,
             anomaly_dir: None,
-            temp_dir: None,
             workers: 2,
             pass2_parallel: 3,
             disabled_strategies: Vec::new(),
@@ -287,7 +290,6 @@ mod tests {
             pg_schema: "staging".to_string(),
             drop_existing: true,
             anomaly_dir: Some(PathBuf::from("/tmp/anomalies")),
-            temp_dir: None,
             workers: 3,
             pass2_parallel: 5,
             disabled_strategies: Vec::new(),
@@ -411,31 +413,31 @@ mod tests {
 
     #[test]
     fn optional_fields_absent_when_none() {
-        let cfg = ProjectConfig::default(); // source_file, anomaly_dir, temp_dir are None
+        let cfg = ProjectConfig::default(); // source_file, anomaly_dir are None
         let toml_str = toml::to_string(&cfg).expect("serialize");
 
         assert!(!toml_str.contains("source_file"), "absent when None");
         assert!(!toml_str.contains("anomaly_dir"), "absent when None");
-        assert!(!toml_str.contains("temp_dir"), "absent when None");
     }
 
+    /// #139: `verbose_logs` is saved; a file without a field, or with the removed `temp_dir`, still loads.
     #[test]
-    fn temp_dir_round_trips_toml() {
+    fn verbose_logs_round_trips_and_an_older_file_loads() {
         let p = ProjectState {
-            temp_dir: Some(PathBuf::from("/data/tmp")),
+            verbose_logs: true,
             ..Default::default()
         };
-        let cfg = ProjectConfig::from_project(&p);
-        let toml_str = toml::to_string(&cfg).expect("serialize");
-        let parsed: ProjectConfig = toml::from_str(&toml_str).expect("deserialize");
-        assert_eq!(parsed.temp_dir, Some(PathBuf::from("/data/tmp")));
-    }
-
-    #[test]
-    fn temp_dir_absent_in_toml_when_none() {
-        let cfg = ProjectConfig::default();
-        let toml_str = toml::to_string(&cfg).expect("serialize");
-        assert!(!toml_str.contains("temp_dir"));
+        let parsed: ProjectConfig =
+            toml::from_str(&toml::to_string(&ProjectConfig::from_project(&p)).expect("serialize"))
+                .expect("deserialize");
+        let mut p2 = ProjectState::default();
+        parsed.apply_to(&mut p2);
+        assert!(p2.verbose_logs);
+        let old = "pg_host = \"db\"\ntemp_dir = \"/data/tmp\"\n";
+        let cfg = toml::from_str::<ProjectConfig>(old).expect("an older file loads");
+        assert_eq!(cfg.pg_host, "db");
+        assert_eq!(cfg.pg_port, 5432);
+        assert!(!cfg.verbose_logs);
     }
 
     #[test]

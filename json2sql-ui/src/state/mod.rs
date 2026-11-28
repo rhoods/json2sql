@@ -392,8 +392,6 @@ pub struct ProjectState {
     /// The TOML was changed since it was loaded or saved (Strategy, an older snapshot converted): the project must be
     /// saved before the import (#217 U4).
     pub toml_dirty: bool,
-    /// Optional directory for Pass 2 temporary files (default: system temp dir).
-    pub temp_dir: Option<PathBuf>,
     /// True while the "Test connection" check is in flight.
     pub pg_testing: bool,
     /// Some(true/false) after the test completes.
@@ -429,7 +427,6 @@ impl Default for ProjectState {
             schema_config: None,
             toml_doc: toml_edit::Document::new(),
             toml_dirty: false,
-            temp_dir: None,
             pg_testing: false,
             pg_ok: None,
             pg_error: None,
@@ -1736,11 +1733,6 @@ mod tests {
         let s = AppState::default();
         let cpus = std::thread::available_parallelism().map_or(4, std::num::NonZeroUsize::get);
         assert_eq!(s.project.pass2_parallel, cpus.min(8));
-    }
-
-    #[test]
-    fn temp_dir_defaults_to_none() {
-        assert!(ProjectState::default().temp_dir.is_none());
     }
 
     #[test]
