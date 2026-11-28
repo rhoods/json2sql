@@ -54,6 +54,7 @@ symbols:
   - ProjectConfig
   - ProjectConfig::from_project
   - ProjectConfig::apply_to
+  - ProjectState::default
   - ProjectConfig::default
   - load
   - try_save
@@ -130,7 +131,7 @@ et des groupes de colonnes, écrits dans le TOML du projet (`strategy`, `column_
 | Changement | Où | Le compilateur aide ? |
 |---|---|---|
 | Nouvel écran | `AppScreen`, son cas dans `App`, un fichier de `screens/`, les boutons qui y mènent (§ 4) | oui pour le cas dans `App`, non pour la navigation |
-| Nouveau réglage du projet, sauvé d'une session à l'autre | `ProjectState`, `ProjectConfig`, `ProjectConfig::apply_to`, un champ dans `SetupScreen` (§ 4) | en partie : pas `ProjectConfig::apply_to` ni `try_save` |
+| Nouveau réglage du projet, sauvé d'une session à l'autre | `ProjectState`, `ProjectConfig`, `ProjectConfig::apply_to`, un champ dans `SetupScreen` (§ 4) | en partie : `from_project` et `apply_to` oui (#139), pas `try_save` |
 | Nouveau réglage de la Pass 1 | `RegistryConfig`, construit par `pass1_registry_config` (Pass 1 et snapshot chargé) ; les seuils de l'IHM sont des constantes de `state/mod.rs` (§ 3) | oui : `RegistryConfig` est construit en littéral |
 | Nouveau paramètre d'import | `WorkerConfig` (`src/ipc.rs`), rempli dans `ImportScreen` ; côté worker, `WorkerConfig::into_pass2_config` | oui : `WorkerConfig` est construit en littéral |
 | Nouvelle stratégie ou nouvel override | badges : `strategy_label`, `strategy_badge`, `user_override_badge` ; boutons de `StrategyScreen` ; interrupteurs de `SetupScreen` | oui pour les badges (`match` sans cas par défaut), **non** pour les boutons et interrupteurs |
@@ -194,17 +195,16 @@ AppState::cancel_import : arrête le worker, garde le schéma et les choix, reto
 
 **Persistance du projet** (`config.rs`).
 
-- **Un nouveau champ de `ProjectConfig` doit être un `Option` ou porter `#[serde(default)]`.** Sinon, un fichier
-  sauvé par une version précédente ne se lit plus : `load` renvoie `None` sans message (`toml::from_str(..).ok()`),
-  l'IHM démarre avec les défauts, et le prochain `try_save` réécrit le fichier avec ces défauts. Le projet sauvé est
-  perdu, sans erreur.
-- **`ProjectConfig::apply_to` affecte les champs un par un.** Un champ oublié là compile : il est sauvé mais jamais
-  relu. `ProjectConfig::from_project`, construit en littéral, est signalé par le compilateur.
+- **Un fichier illisible est réécrit avec les défauts.** `ProjectConfig` porte `#[serde(default)]` : un champ absent
+  (fichier d'une version précédente) prend son défaut, une clé inconnue est ignorée (#139). Une valeur du mauvais
+  type, elle, fait échouer `load`, qui l'écrit sur stderr et renvoie `None` : l'IHM démarre avec les défauts, et le
+  prochain `try_save` réécrit le fichier avec eux.
+- **Le compilateur signale un champ oublié.** `ProjectConfig::from_project` le construit en littéral et
+  `ProjectConfig::apply_to` le déstructure sans `..` (#139). `ProjectConfig::default` part de `ProjectState::default`.
 - **`try_save` est appelé à la main dans chaque handler de `SetupScreen`.** Un champ sans cet appel n'est écrit
   qu'au prochain changement d'un autre champ.
 - **`ProjectState` mêle trois sortes de champs que rien ne distingue** : sauvés (dans `ProjectConfig`), transitoires
   (`pg_testing`, `pg_ok`, `pg_error`), et remis à zéro par `AppState::cancel` (`drop_existing`, volontairement).
-  `verbose_logs` appelle `try_save` mais n'est pas dans `ProjectConfig` : il n'est jamais sauvé.
 
 **Remises à zéro.**
 
@@ -287,8 +287,8 @@ rappelle pas ; le premier est la recette de #96 « Ajouter un écran ou un panne
 **Nouveau réglage du projet, sauvé d'une session à l'autre.**
 
 - [ ] le champ dans `ProjectState` et dans son `Default` ;
-- [ ] le champ dans `ProjectConfig`, en `Option` ou avec `#[serde(default)]` (§ 3), et dans `ProjectConfig::default` ;
-- [ ] `ProjectConfig::from_project` (le compilateur le signale), puis `ProjectConfig::apply_to` (il ne le signale pas) ;
+- [ ] le champ dans `ProjectConfig` (son défaut vient de `ProjectState::default`, § 3) ;
+- [ ] `ProjectConfig::from_project` et `ProjectConfig::apply_to` (le compilateur signale les deux, #139) ;
 - [ ] le widget dans `SetupScreen`, avec `try_save` dans son handler ;
 - [ ] sa transmission : `RegistryConfig` (Pass 1, `AnalysisScreen`) ou `WorkerConfig` (import, `ImportScreen`) ;
 - [ ] décider si `AppState::cancel` le remet à zéro ;
@@ -320,10 +320,9 @@ cargo run -p json2sql-ui
 
 Vues en écrivant la fiche, pas tranchées.
 
-1. **Persistance en trois copies.** Un réglage s'écrit dans `ProjectState`, `ProjectConfig` (avec un second
-   `Default` qui recopie le premier) et `ProjectConfig::apply_to`, plus un `try_save` dans chaque handler.
-   `verbose_logs` n'est pas sauvé ; `temp_dir` est sauvé et relu, mais aucun écran ne le règle et `WorkerConfig`
-   ne le transmet pas.
+1. **Un `try_save` dans chaque handler** de `SetupScreen`. Depuis #139, le compilateur signale un champ oublié dans
+   `ProjectConfig::from_project` ou `ProjectConfig::apply_to`, `ProjectConfig::default` part de
+   `ProjectState::default`, `verbose_logs` est sauvé et `temp_dir`, que rien ne réglait ni ne transmettait, est retiré.
 2. **Navigation sans règle de remise à zéro.** Le fil d'Ariane « Setup » fait `AppState::cancel` depuis Analysis et
    Import, mais pas depuis Strategy et Preview. Voir aussi #70. Réglé par #217 (U1) : « ‹ Analysis » ne relance
    plus la Pass 1 (seul « Start Analysis » la remet à zéro, `AppState::start_analysis`), et `resume_socket` est vidé
