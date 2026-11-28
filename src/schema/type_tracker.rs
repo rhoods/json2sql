@@ -166,6 +166,9 @@ pub struct TypeTracker {
     pub max_abs: f64,
     /// Largest number of decimals of the JSON numbers seen (#211).
     pub max_decimals: u32,
+    /// Where the field first appeared in the file, `(row, rank in that row)`: the Pass 1 keeps the columns in this
+    /// order whatever the number of workers (#90).
+    pub first_seen: (u64, u32),
 }
 
 impl TypeTracker {
@@ -179,6 +182,7 @@ impl TypeTracker {
             text_threshold,
             max_abs: 0.0,
             max_decimals: 0,
+            first_seen: (0, 0),
         }
     }
 
@@ -227,6 +231,7 @@ impl TypeTracker {
         }
         self.max_abs = self.max_abs.max(other.max_abs);
         self.max_decimals = self.max_decimals.max(other.max_decimals);
+        self.first_seen = self.first_seen.min(other.first_seen);
     }
 
     /// Widen the scale of the numbers seen with `n` (#211). No allocation: `observe` is the hot path.

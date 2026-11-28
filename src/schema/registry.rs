@@ -13,6 +13,7 @@
 //! - struct `SchemaRegistry` — façade combinant `SchemaObserver` et `SchemaFinalizer`.
 //! - fn `SchemaRegistry::new` — construit observer + naming à partir de `RegistryConfig`.
 //! - fn `SchemaRegistry::observe_root` — délègue à `SchemaObserver::observe_root`.
+//! - fn `SchemaRegistry::observe_row` — délègue à `SchemaObserver::observe_row` (Pass 1 parallèle, #90).
 //! - fn `SchemaRegistry::finalize` — `finalize_before_split`, puis le split d'après les stats, sans le guard 1600-colonnes.
 //! - fn `SchemaRegistry::finalize_before_split` — le schéma avant le split des tables larges (#200).
 //! - fn `SchemaRegistry::split_view` — une copie coupée du schéma, celle qu'échantillonne la Pass 1 (#200).
@@ -110,6 +111,11 @@ impl SchemaRegistry {
 
     pub fn observe_root(&mut self, root_name: &str, obj: &serde_json::Map<String, Value>) {
         self.observer.observe_root(root_name, obj);
+    }
+
+    /// `observe_root` for the row `row` of the file, from a Pass 1 worker (#90).
+    pub fn observe_row(&mut self, row: u64, root_name: &str, obj: &serde_json::Map<String, Value>) {
+        self.observer.observe_row(row, root_name, obj);
     }
 
     /// Convert all accumulated observations into finalized `TableSchema` objects,

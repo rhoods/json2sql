@@ -434,11 +434,11 @@ pub fn ImportScreen(mut state: Signal<AppState>) -> Element {
     let table_count = table_rows.len();
     let hidden_tables = table_count.saturating_sub(100);
     table_rows.truncate(100);
-    let anomaly_dir_label = state
-        .read()
-        .project
+    // The run's own subfolder (#71); the project folder only when the worker's result file stood in for `Pass2Done`.
+    let anomaly_dir_label = progress
         .anomaly_dir
-        .as_ref()
+        .clone()
+        .or_else(|| state.read().project.anomaly_dir.clone())
         .map(|p| p.display().to_string());
 
     rsx! {

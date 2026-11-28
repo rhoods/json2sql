@@ -77,7 +77,7 @@ pub struct Cli {
     pub drop_existing: bool,
 
     /// Directory for per-table NDJSON anomaly files streamed during Pass 2
-    /// (one file per table with anomalies: <dir>/<table>_anomalies.ndjson)
+    /// (one subfolder per import, one file per table with anomalies: <dir>/<YYYY-MM-DD_HHMMSS>/<table>_anomalies.ndjson)
     #[arg(long, value_name = "DIR")]
     pub anomaly_dir: Option<PathBuf>,
 

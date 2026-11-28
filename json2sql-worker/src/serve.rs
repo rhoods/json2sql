@@ -294,6 +294,7 @@ mod tests {
             total_rows: 10,
             anomaly_count: 0,
             constraint_warning_count: 0,
+            anomaly_dir: None,
         });
 
         let line = tokio::time::timeout(Duration::from_millis(300), lines.next_line())

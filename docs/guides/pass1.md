@@ -58,6 +58,9 @@ symbols:
   - SchemaFinalizer
   - SchemaObserver
   - SchemaObserver::observe_root
+  - SchemaObserver::observe_row
+  - SchemaObserver::merge
+  - FirstSeen::tick
   - TableEntry
   - TableEntry::merge
   - TableEntry::array_column_type
@@ -183,12 +186,15 @@ Le worker de l'IHM (`json2sql-worker`) ne fait jamais de Pass 1 : il reçoit les
   une forme que PostgreSQL refuse fait donc échouer le `COPY` ; un détecteur resserré fait passer des colonnes en
   texte. Dans une colonne, UUID et dates n'ont pas de type commun : mêlés entre eux, ou à des nombres ou des booléens,
   ils donnent du texte (`TypeTracker::has_frequent_strings`), sauf s'ils sont rares parmi les nombres.
-- **L'ordre des colonnes est l'ordre de première rencontre.** `TableEntry` range ses colonnes dans un `IndexMap`, et
-  la finalisation garde cet ordre pour le DDL. En parallèle, les threads prennent les lignes au fil de l'eau (pas en
-  tourniquet) et la fusion ajoute à la fin les colonnes inconnues : l'ordre des colonnes peut changer d'un run à
-  l'autre. Le genre d'une table, lui, ne dépend ni de l'ordre ni de la fusion : une clé vue tantôt comme objet,
-  tantôt comme tableau d'objets devient un tableau d'objets (`ensure_table_key`, `TableEntry::merge`, #169). Les tests de parité (`tests/integration_schema.rs`) cherchent les colonnes par nom et ne voient pas ces
-  écarts.
+- **L'ordre des colonnes est l'ordre de première rencontre dans le fichier.** `TableEntry` range ses colonnes dans un
+  `IndexMap`, et la finalisation garde cet ordre pour le DDL. En parallèle, les threads prennent les lignes au fil de
+  l'eau (pas en tourniquet) : chaque table et chaque colonne retient donc sa première apparition (`first_seen` : numéro
+  de la ligne, que le lecteur envoie avec ses octets, puis rang dans la ligne), la fusion garde la plus petite et
+  `SchemaObserver::merge` remet tables et colonnes dans cet ordre. Le DDL est le même quel que soit `--workers`
+  (#90). Une nouvelle façon de créer une table ou une colonne dans l'observateur doit prendre sa position avec
+  `FirstSeen::tick`, sinon elle remonte en tête après la fusion. Le genre d'une table, lui, ne dépend ni de l'ordre ni de la fusion : une clé vue tantôt comme objet,
+  tantôt comme tableau d'objets devient un tableau d'objets (`ensure_table_key`, `TableEntry::merge`, #169). Le test `parallel_pass_1_keeps_the_column_order_of_the_file`
+  (`src/pass1/runner.rs`) compare l'ordre des colonnes à 1 et 8 workers.
 - **L'échantillon n'est pas pris pareil dans les deux modes.** `scan_json_rows` garde la ligne réécrite en JSON
   compact, `read_and_dispatch` les octets bruts du fichier. Le budget en octets de `RowSampler` est donc atteint plus
   tôt en parallèle sur un fichier indenté, et les lignes gardées peuvent différer.

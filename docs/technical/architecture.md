@@ -95,7 +95,7 @@ Gestion des anomalies de type : valeurs qui ne peuvent pas être converties vers
 ### `collector.rs`
 
 - **`AnomalyExample`** : un exemple d'anomalie conservé en mémoire (row_id, valeur tronquée à 200 chars, type)
-- **`AnomalyCollector`** : accumulateur d'anomalies pendant la Pass 2. Consommation mémoire bornée : compteurs + max 5 exemples par `(table, colonne)`. Si `anomaly_dir` est fourni, chaque anomalie est streamée dans `<dir>/<table>_anomalies.ndjson`.
+- **`AnomalyCollector`** : accumulateur d'anomalies pendant la Pass 2. Consommation mémoire bornée : compteurs + max 5 exemples par `(table, colonne)`. Si `anomaly_dir` est fourni, chaque anomalie est streamée dans `<dir>/<AAAA-MM-JJ_HHMMSS>/<table>_anomalies.ndjson` (un sous-dossier par import, #71).
   - `record()` → `Result<()>` : fast-path quand les exemples sont cappés et qu'il n'y a pas de streaming fichier
   - Méthodes : `record()`, `inc_total()`, `summaries()`, `total_anomalies()` O(1), `finish()` (flush + idempotent), `written_paths()`, `overall_anomaly_rate()`
 - **`AnomalySummary`** : statistiques agrégées par `(table, colonne)` : count, total_rows, taux, jusqu'à 5 exemples

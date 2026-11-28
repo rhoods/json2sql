@@ -176,7 +176,7 @@ Détection et rapport des anomalies de type.
 
 | Fichier | Rôle |
 |---|---|
-| `collector.rs` | `AnomalyCollector` : accumule les anomalies pendant la Pass 2. Consommation mémoire bornée (5 exemples max par colonne). Streaming optionnel vers `<dir>/<table>_anomalies.ndjson` |
+| `collector.rs` | `AnomalyCollector` : accumule les anomalies pendant la Pass 2. Consommation mémoire bornée (5 exemples max par colonne). Streaming optionnel vers `<dir>/<AAAA-MM-JJ_HHMMSS>/<table>_anomalies.ndjson`, un sous-dossier par import (`anomaly::run_dir`, #71) |
 | `reporter.rs` | `write_report()` : génère le rapport de synthèse en JSON ou CSV |
 | `mod.rs` | Déclare le module |
 

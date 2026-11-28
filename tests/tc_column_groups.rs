@@ -256,10 +256,13 @@ async fn test_column_groups_are_written_from_the_object_of_their_table() {
         assert_eq!(joined, integration::row_count(&client, &schema, "items_reviews").await);
 
         // an anomaly in a moved column is reported for the group table
-        let file = anomalies.path().join("items_zulu_anomalies.ndjson");
+        // one subfolder for the run (#71)
+        let runs: Vec<_> = std::fs::read_dir(anomalies.path()).unwrap().map(|e| e.unwrap().path()).collect();
+        assert_eq!(runs.len(), 1, "one folder per run: {runs:?}");
+        let file = runs[0].join("items_zulu_anomalies.ndjson");
         let lines = std::fs::read_to_string(&file).unwrap_or_default().lines().count();
         assert_eq!(lines, 3, "rows 11, 22 and 33 have text in zulu_a: {}", file.display());
-        assert_eq!(std::fs::read_dir(anomalies.path()).unwrap().count(), 1, "no other table has anomalies");
+        assert_eq!(std::fs::read_dir(&runs[0]).unwrap().count(), 1, "no other table has anomalies");
     })
     .await;
 }

@@ -13,14 +13,19 @@
 //! - fn `TableEntry::array_column_type` — type PG d'une colonne array, élargi par les occurrences scalaires (#48) ;
 //!   `JSONB[]` dès qu'un élément est lui-même un tableau (#83).
 //! - fn `TableEntry::observe_field` — met à jour le `TypeTracker` d'un champ scalaire.
+//! - fn `TableEntry::sort_columns` — remet les colonnes dans l'ordre du fichier (#90).
 //! - struct `SchemaObserver` — accumulateur par worker des observations JSON brutes (Pass 1).
 //! - fn `SchemaObserver::new` — crée l'observateur (seuil texte).
+//! - struct `FirstSeen` — horloge `(ligne, rang dans la ligne)` des premières apparitions (#90).
+//! - fn `FirstSeen::tick` — la position de la table ou de la colonne qui apparaît maintenant.
+//! - fn `SchemaObserver::observe_row` — `observe_root` pour la ligne `row` du fichier (Pass 1 parallèle, #90).
+//! - fn `SchemaObserver::observe_scalar` — met à jour la colonne d'un champ scalaire d'une table du parcours.
 //! - fn `SchemaObserver::observe_root` — observe un objet racine via une pile explicite (pas de
 //!   récursion, évite tout stack overflow sur imbrication profonde).
-//! - fn `SchemaObserver::entry_mut` — entrée d'une table déjà rencontrée pendant le parcours.
 //! - fn `SchemaObserver::observe_array_field` — route un champ tableau (objets → table enfant,
 //!   scalaires → colonne PG array).
-//! - fn `SchemaObserver::merge` — fusionne un observateur d'un autre worker (Pass 1 parallèle).
+//! - fn `SchemaObserver::merge` — fusionne un observateur d'un autre worker (Pass 1 parallèle), puis remet tables et
+//!   colonnes dans l'ordre du fichier : le DDL ne dépend pas du nombre de workers (#90).
 //! - fn `SchemaObserver::anomaly_iter` — itère les colonnes ayant des anomalies de type.
 //! - fn `SchemaObserver::ensure_table_key` — crée l'entrée de table si absente ; une clé vue aussi en tableau
 //!   d'objets devient `ObjectArray`, quel que soit l'ordre (#169).
@@ -43,12 +48,34 @@ pub struct TableEntry {
     /// Element type trackers for scalar arrays, stored as PG array columns.
     pub(crate) array_columns: IndexMap<String, TypeTracker>,
     pub(crate) row_count: u64,
+    /// Where the table first appeared in the file (#90), like `TypeTracker::first_seen`.
+    pub(crate) first_seen: (u64, u32),
+}
+
+/// Clock of the first appearances: the row being observed and the rank of the next new table or column in it (#90).
+#[derive(Debug, Default)]
+struct FirstSeen {
+    row: u64,
+    rank: u32,
+}
+
+impl FirstSeen {
+    const fn tick(&mut self) -> (u64, u32) {
+        self.rank += 1;
+        (self.row, self.rank)
+    }
 }
 
 impl TableEntry {
-    fn new(path: Vec<String>, parent_key: String, child_kind: Option<ChildKind>) -> Self {
+    fn new(
+        path: Vec<String>,
+        parent_key: String,
+        child_kind: Option<ChildKind>,
+        first_seen: (u64, u32),
+    ) -> Self {
         let path_key = path.join(&PATH_SEP.to_string());
         Self {
+            first_seen,
             path_key,
             path,
             parent_key,
@@ -61,6 +88,7 @@ impl TableEntry {
 
     pub(crate) fn merge(&mut self, other: Self) {
         self.row_count += other.row_count;
+        self.first_seen = self.first_seen.min(other.first_seen);
         // A key one worker saw as an array of objects is an array of objects, whatever the merge order (#169).
         if other.child_kind == Some(ChildKind::ObjectArray) {
             self.child_kind = other.child_kind;
@@ -98,15 +126,29 @@ impl TableEntry {
         PgType::Array(Box::new(elem_type))
     }
 
-    fn observe_field(&mut self, field: &str, value: &Value, text_threshold: u32) {
+    fn observe_field(
+        &mut self,
+        field: &str,
+        value: &Value,
+        text_threshold: u32,
+        clock: &mut FirstSeen,
+    ) {
         if let Some(tracker) = self.columns.get_mut(field) {
             tracker.observe(value);
         } else {
-            self.columns
-                .entry(field.to_string())
-                .or_insert_with(|| TypeTracker::new(text_threshold))
-                .observe(value);
+            let mut tracker = TypeTracker::new(text_threshold);
+            tracker.first_seen = clock.tick();
+            tracker.observe(value);
+            self.columns.insert(field.to_string(), tracker);
         }
+    }
+
+    /// Columns back in the order of the file (#90).
+    fn sort_columns(&mut self) {
+        self.columns
+            .sort_by(|_, a, _, b| a.first_seen.cmp(&b.first_seen));
+        self.array_columns
+            .sort_by(|_, a, _, b| a.first_seen.cmp(&b.first_seen));
     }
 }
 
@@ -117,6 +159,9 @@ impl TableEntry {
 pub struct SchemaObserver {
     pub(crate) tables: IndexMap<String, TableEntry>,
     pub(crate) text_threshold: u32,
+    clock: FirstSeen,
+    /// Row index given to the next `observe_root`.
+    next_row: u64,
 }
 
 impl SchemaObserver {
@@ -125,6 +170,8 @@ impl SchemaObserver {
         Self {
             tables: IndexMap::new(),
             text_threshold,
+            clock: FirstSeen::default(),
+            next_row: 0,
         }
     }
 
@@ -133,6 +180,14 @@ impl SchemaObserver {
     /// Uses an explicit heap stack instead of recursion to handle arbitrarily
     /// deep nesting without risk of stack overflow.
     pub fn observe_root(&mut self, root_name: &str, obj: &serde_json::Map<String, Value>) {
+        self.observe_row(self.next_row, root_name, obj);
+    }
+
+    /// `observe_root` for the row `row` of the file: a Pass 1 worker sees only some of the rows, and gives their
+    /// index so that the merge puts the tables and columns back in the order of the file (#90).
+    pub fn observe_row(&mut self, row: u64, root_name: &str, obj: &serde_json::Map<String, Value>) {
+        self.clock = FirstSeen { row, rank: 0 };
+        self.next_row = row + 1;
         self.ensure_table_key(root_name, "", None);
 
         let mut stack: Vec<(String, &serde_json::Map<String, Value>)> =
@@ -156,21 +211,19 @@ impl SchemaObserver {
                             self.observe_array_field(&mut stack, &path_key, field, arr, &child_key);
                         }
                     }
-                    scalar => {
-                        let threshold = self.text_threshold;
-                        self.entry_mut(&path_key)
-                            .observe_field(field, scalar, threshold);
-                    }
+                    scalar => self.observe_scalar(&path_key, field, scalar),
                 }
             }
         }
     }
 
-    /// The entry of a table already on the walk (its key was popped from the stack).
-    fn entry_mut(&mut self, path_key: &str) -> &mut TableEntry {
+    /// A scalar field of a table already on the walk (its key was popped from the stack).
+    fn observe_scalar(&mut self, path_key: &str, field: &str, value: &Value) {
+        let threshold = self.text_threshold;
         self.tables
             .get_mut(path_key)
             .expect("invariant: path_key was popped from stack, must exist in tables")
+            .observe_field(field, value, threshold, &mut self.clock);
     }
 
     fn observe_array_field<'s>(
@@ -189,11 +242,18 @@ impl SchemaObserver {
             }
         } else {
             let threshold = self.text_threshold;
+            let clock = &mut self.clock;
             let tracker = self
-                .entry_mut(path_key)
+                .tables
+                .get_mut(path_key)
+                .expect("invariant: path_key was popped from stack, must exist in tables")
                 .array_columns
                 .entry(field.to_string())
-                .or_insert_with(|| TypeTracker::new(threshold));
+                .or_insert_with(|| {
+                    let mut t = TypeTracker::new(threshold);
+                    t.first_seen = clock.tick();
+                    t
+                });
             for item in arr {
                 tracker.observe(item);
             }
@@ -209,6 +269,12 @@ impl SchemaObserver {
             } else {
                 self.tables.insert(key, other_entry);
             }
+        }
+        // Each worker saw its rows in order, not the rows of the others: back to the order of the file (#90).
+        self.tables
+            .sort_by(|_, a, _, b| a.first_seen.cmp(&b.first_seen));
+        for entry in self.tables.values_mut() {
+            entry.sort_columns();
         }
     }
 
@@ -228,12 +294,13 @@ impl SchemaObserver {
 
     fn ensure_table_key(&mut self, key: &str, parent_key: &str, child_kind: Option<ChildKind>) {
         let is_array = child_kind == Some(ChildKind::ObjectArray);
+        let clock = &mut self.clock;
         let entry = self.tables.entry(key.to_string()).or_insert_with(|| {
             let path: Vec<String> = key
                 .split(PATH_SEP)
                 .map(std::string::ToString::to_string)
                 .collect();
-            TableEntry::new(path, parent_key.to_string(), child_kind)
+            TableEntry::new(path, parent_key.to_string(), child_kind, clock.tick())
         });
         // A key seen both as an object and as an array of objects is an array of objects, whatever the order (#169).
         if is_array {
