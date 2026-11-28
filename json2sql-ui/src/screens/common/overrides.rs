@@ -3,6 +3,7 @@
 //! Fonctions :
 //! - fn `build_effective_schemas` — le schéma importé : une copie du schéma dérivé (choix du TOML déjà appliqués, #217), dédupliquée défensivement, puis les tables cochées découpées en groupes de colonnes (#91)
 //! - fn `display_schemas` — tables de l'écran Strategy : le schéma dérivé, les tables de groupe des tables cochées, puis les tables de la Pass 1 que le TOML retire (Skip, cascade, absorbées), pour pouvoir revenir dessus.
+//! - fn `removed_by_choices` — tables de la Pass 1 retirées par un choix du TOML (sur elles ou un parent), pas celles que la fusion absorbe seule.
 //! - fn `grouped_tables` — tables découpées en groupes de colonnes dans le schéma dérivé : le badge `groups`.
 //! - enum `GroupPreview` — aperçu des groupes de colonnes d'une table : tables de groupe et leurs colonnes, ou raison de leur absence.
 //! - struct `PreviewGroup` — une table de groupe d'un aperçu : nom, colonnes et colonnes candidates à confirmer.
@@ -75,17 +76,51 @@ pub fn build_effective_schemas(schemas: &[TableSchema]) -> Vec<TableSchema> {
 }
 
 /// The tables the Strategy screen lists: the derived tables (a split table as the import will have it, without the
-/// columns that moved, and its group tables, which the tree shows under it), then the tables of the Pass 1 the TOML
-/// removes (Skip, cascade, absorbed), still listed so that the user can come back on a choice (#217 U3).
-pub fn display_schemas(schemas: &[TableSchema], pass1: &[TableSchema]) -> Vec<TableSchema> {
+/// columns that moved, and its group tables, which the tree shows under it), then the tables of the Pass 1 a choice
+/// of the TOML removes (Skip, cascade, absorbed by a Pivot or Jsonb parent), still listed so that the user can come back
+/// on a choice (#217 U3).
+pub fn display_schemas(
+    schemas: &[TableSchema],
+    pass1: &[TableSchema],
+    choices: &HashMap<String, UserOverride>,
+) -> Vec<TableSchema> {
     let mut shown = build_effective_schemas(schemas);
-    let removed: Vec<TableSchema> = pass1
-        .iter()
-        .filter(|t| !shown.iter().any(|s| s.name == t.name))
+    let removed: Vec<TableSchema> = removed_by_choices(pass1, &shown, choices)
+        .into_iter()
         .cloned()
         .collect();
     shown.extend(removed);
     shown
+}
+
+/// The tables of the Pass 1 missing from `derived` because of a choice of the TOML, on themselves or on an ancestor.
+/// The sibling fusion absorbs thousands of tables of the Pass 1 on its own (15 800 on OpenFoodFacts): they are left out.
+fn removed_by_choices<'a>(
+    pass1: &'a [TableSchema],
+    derived: &[TableSchema],
+    choices: &HashMap<String, UserOverride>,
+) -> Vec<&'a TableSchema> {
+    let kept: HashSet<&str> = derived.iter().map(|t| t.name.as_str()).collect();
+    let parent: HashMap<&str, &str> = pass1
+        .iter()
+        .filter_map(|t| Some((t.name.as_str(), t.parent_table.as_deref()?)))
+        .collect();
+    let chosen = |table: &str| {
+        let mut at = Some(table);
+        // bounded walk up the parents: a name cycle cannot loop
+        for _ in 0..=pass1.len() {
+            let Some(name) = at else { return false };
+            if choices.contains_key(name) {
+                return true;
+            }
+            at = parent.get(name).copied();
+        }
+        false
+    };
+    pass1
+        .iter()
+        .filter(|t| !kept.contains(t.name.as_str()) && chosen(&t.name))
+        .collect()
 }
 
 /// The tables split into column groups in the derived schema: the `groups` badge of the list.
@@ -251,9 +286,9 @@ pub fn absorbed_names(
     choices: &HashMap<String, UserOverride>,
 ) -> HashSet<String> {
     let (skipped, _) = json2sql::schema::config::compute_skip_cascade(pass1, choices);
-    pass1
-        .iter()
-        .filter(|t| !skipped.contains(&t.name) && !derived.iter().any(|e| e.name == t.name))
+    removed_by_choices(pass1, derived, choices)
+        .into_iter()
+        .filter(|t| !skipped.contains(&t.name))
         .map(|t| t.name.clone())
         .collect()
 }
@@ -346,7 +381,7 @@ mod tests {
     fn the_strategy_screen_lists_the_derived_tables_with_their_groups() {
         let schemas = vec![wide_table("a"), wide_table("b")];
         let derived = with_groups(&schemas, &["a"]);
-        let shown = display_schemas(&derived, &schemas);
+        let shown = display_schemas(&derived, &schemas, &HashMap::new());
         assert_eq!(names(&shown), ["a", "a_kiwi", "a_zulu", "b"]);
         let kept: Vec<&str> = shown[0].data_columns().map(|c| c.name.as_str()).collect();
         assert!(
@@ -354,7 +389,10 @@ mod tests {
             "a split table shows the columns it keeps: {kept:?}"
         );
         assert_eq!(grouped_tables(&derived), ticked(&["a"]));
-        assert_eq!(names(&display_schemas(&schemas, &schemas)), ["a", "b"]);
+        assert_eq!(
+            names(&display_schemas(&schemas, &schemas, &HashMap::new())),
+            ["a", "b"]
+        );
     }
 
     /// #217 U3: a table the TOML removes (Skip, or absorbed by its parent) stays listed, after the others, so that the
@@ -369,7 +407,7 @@ mod tests {
         let choices = HashMap::from([("a".to_string(), UserOverride::Skip)]);
         let derived = with_choices(&pass1, &choices);
         assert_eq!(names(&derived), ["b"]);
-        let shown = display_schemas(&derived, &pass1);
+        let shown = display_schemas(&derived, &pass1, &choices);
         assert_eq!(names(&shown), ["b", "a", "a_child"]);
     }
 
@@ -420,6 +458,25 @@ mod tests {
             }
             GroupPreview::Unavailable(why) => panic!("{why}"),
         }
+    }
+
+    /// #217: the sibling fusion absorbs thousands of tables of the Pass 1 on its own (15 800 on OpenFoodFacts): absent
+    /// from the derived schema without any choice, they are not listed; only a table a choice of the TOML removes
+    /// (itself or an ancestor) is.
+    #[test]
+    fn a_table_the_fusion_absorbs_is_not_listed() {
+        let pass1 = vec![
+            make_table("a", None),
+            make_table("a_child", Some("a")),
+            make_table("b", None),
+            make_table("b_42", Some("b")),
+        ];
+        // the fusion absorbed b_42 (gone from the derived schema), the TOML skips a
+        let choices = HashMap::from([("a".to_string(), UserOverride::Skip)]);
+        let derived = vec![make_table("b", None)];
+        let shown = display_schemas(&derived, &pass1, &choices);
+        assert_eq!(names(&shown), ["b", "a", "a_child"]);
+        assert!(absorbed_names(&pass1, &derived, &choices).is_empty());
     }
 
     #[test]

@@ -34,11 +34,10 @@ pub fn PreviewScreen(mut state: Signal<AppState>) -> Element {
     use json2sql::schema::table_schema::{InferredStrategy, UserOverride};
 
     // The choices are keys of the TOML (#217 U3); the tables it removes are only in the Pass 1.
-    let (schemas_orig, pass1, strategy_overrides, group_columns) = {
+    let (schemas_orig, strategy_overrides, group_columns) = {
         let s = state.read();
         (
             s.schema.schemas.clone(),
-            s.schema.pass1_schemas.clone(),
             crate::state::toml_strategies(&s.project.toml_doc),
             crate::screens::grouped_tables(&s.schema.schemas),
         )
@@ -75,8 +74,12 @@ pub fn PreviewScreen(mut state: Signal<AppState>) -> Element {
             }
         });
 
-    // Strategy diff — tables whose user override differs from the inferred strategy.
-    let diffs: Vec<DiffEntry> = pass1.iter()
+    // The Pass 1 is read in place, never copied: on OpenFoodFacts it holds 15 900 tables (#217).
+    let (diffs, cascade_warnings, mut absorbed) = {
+        let s = state.read();
+        let pass1 = &s.schema.pass1_schemas;
+        // Strategy diff — tables whose user override differs from the inferred strategy.
+        let diffs: Vec<DiffEntry> = pass1.iter()
         .filter_map(|orig| {
             let ov = strategy_overrides.get(&orig.name)?;
             let matches_inferred = match ov {
@@ -98,15 +101,17 @@ pub fn PreviewScreen(mut state: Signal<AppState>) -> Element {
         })
         .collect();
 
-    // Real children removed by cascade from a Skip elsewhere — never chosen by the user
-    // directly, so they never surface in `diffs` above. Surfaced separately here so the
-    // user sees, before importing, everything a Skip took down with it (#47). Same for the
-    // children a Pivot/Jsonb parent absorbs (#130).
-    let (_removed, cascade_warnings) =
-        json2sql::schema::config::compute_skip_cascade(&pass1, &strategy_overrides);
-    let mut absorbed: Vec<String> = absorbed_names(&pass1, &schemas_orig, &strategy_overrides)
-        .into_iter()
-        .collect();
+        // Real children removed by cascade from a Skip elsewhere — never chosen by the user
+        // directly, so they never surface in `diffs` above. Surfaced separately here so the
+        // user sees, before importing, everything a Skip took down with it (#47). Same for the
+        // children a Pivot/Jsonb parent absorbs (#130).
+        let (_removed, cascade_warnings) =
+            json2sql::schema::config::compute_skip_cascade(pass1, &strategy_overrides);
+        let absorbed: Vec<String> = absorbed_names(pass1, &schemas_orig, &strategy_overrides)
+            .into_iter()
+            .collect();
+        (diffs, cascade_warnings, absorbed)
+    };
     absorbed.sort();
     let cascade_diffs: Vec<DiffEntry> = cascade_warnings
         .iter()

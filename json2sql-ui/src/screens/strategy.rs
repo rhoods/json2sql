@@ -151,10 +151,21 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
     // The derived tables, their group tables shown read-only under them (#91), then the tables of the Pass 1 the TOML
     // removes. The choices and the groups are keys of the TOML (#217 U3).
     let originals = state.read().schema.schemas.clone();
-    let pass1 = state.read().schema.pass1_schemas.clone();
     let overrides_snap = crate::state::toml_strategies(&state.read().project.toml_doc);
     let grouped = crate::screens::grouped_tables(&originals);
-    let schemas = display_schemas(&originals, &pass1);
+    // The Pass 1 is read in place, never copied: on OpenFoodFacts it holds 15 900 tables (#217).
+    let (schemas, absorbed_names, cascaded_names) = {
+        let s = state.read();
+        let pass1 = &s.schema.pass1_schemas;
+        (
+            display_schemas(&originals, pass1, &overrides_snap),
+            // Children absorbed by a Pivot/Jsonb parent: not imported, badged "merged" (#130).
+            crate::screens::absorbed_names(pass1, &originals, &overrides_snap),
+            // Real children that a Skip of the TOML elsewhere removes by cascade (#47), on the Pass 1, which keeps
+            // them all.
+            crate::screens::skip_cascade_names(pass1, &overrides_snap),
+        )
+    };
     let overflow_warnings = state.read().schema.overflow_warnings.clone();
     let config_warnings = state.read().schema.config_warnings.clone();
     let source_warning = state.read().schema.source_warning.clone();
@@ -163,16 +174,11 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
     // groups unticked) drops out (#91).
     let selected_indices = state.read().schema.selected_positions(&schemas);
     let shown_names: Vec<String> = schemas.iter().map(|t| t.name.clone()).collect();
-    // Children absorbed by a Pivot/Jsonb parent: not imported, badged "merged" (#130).
-    let absorbed_names = crate::screens::absorbed_names(&pass1, &originals, &overrides_snap);
 
     let overflow_names: std::collections::HashSet<String> = overflow_warnings
         .iter()
         .map(|w| w.table_name.clone())
         .collect();
-    // Real children that a Skip of the TOML elsewhere removes by cascade — never chosen by the user directly (#47).
-    // Computed on the tables of the Pass 1, which keeps them all.
-    let cascaded_names = crate::screens::skip_cascade_names(&pass1, &overrides_snap);
 
     let tables_count = schemas.len();
     let columns_count: usize = schemas.iter().map(|s| s.columns.len()).sum();
