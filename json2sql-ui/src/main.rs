@@ -8,6 +8,8 @@
 #![deny(clippy::all)]
 #![deny(clippy::pedantic)]
 #![deny(clippy::nursery)]
+// Le derive `Props` de Dioxus 0.7 génère un enum vide pour chaque composant sans prop
+#![allow(clippy::empty_enums)]
 
 mod config;
 mod screens;
@@ -97,6 +99,19 @@ fn App() -> Element {
         let mut s = AppState::default();
         if let Some(cfg) = crate::config::load() {
             cfg.apply_to(&mut s.project);
+        }
+        // The TOML of the last project, as a document (#217 U2). Gone or broken: dropped, rather than shown unapplied.
+        if let Some(path) = s.project.schema_config.clone() {
+            match crate::state::read_toml_doc(&path) {
+                Ok(doc) => s.project.toml_doc = doc,
+                Err(e) => {
+                    eprintln!(
+                        "json2sql-ui: schema config '{}' not loaded: {e}",
+                        path.display()
+                    );
+                    s.project.schema_config = None;
+                }
+            }
         }
         s
     });

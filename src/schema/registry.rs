@@ -966,7 +966,7 @@ mod tests {
         let mut parent = make_wide_schema("products", None, 1601);
         parent.inferred_strategy = InferredStrategy::AutoSplit {
             stable_threshold: 0.5,
-            medium_keys: std::collections::HashSet::new(),
+            medium_keys: std::sync::Arc::default(),
             wide_table_name: "products_wide".to_string(),
         };
         parent.parent_table = None;

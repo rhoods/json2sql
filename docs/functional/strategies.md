@@ -29,20 +29,18 @@ l'IHM, ou avec `--group-columns` pour les groupes de colonnes. JSONB n'est jamai
 >
 > | | TOML (`--schema-config`) | Snapshot (JSON) |
 > |---|---|---|
-> | Contenu | des règles : `strategy`, `suffix_columns`, `prefix_columns`, `column_groups`, `flatten`, `[group.*]`, types | le résultat de la Pass 1, et les choix faits dans l'IHM (Pivot, Jsonb, Skip, groupes de colonnes cochés) |
-> | Écrit par | l'utilisateur, ou `--suggest` | la CLI (`--schema-output`), l'IHM (Save) |
-> | Lu par | la CLI (`--schema-config`), l'IHM (Setup > Schema config) | la CLI (`--schema-input`), l'IHM (Load) |
+> | Contenu | des règles et des choix : `strategy`, `suffix_columns`, `prefix_columns`, `column_groups`, `flatten`, `[group.*]`, types | le résultat de la Pass 1 seul |
+> | Écrit par | l'utilisateur, `--suggest`, l'IHM (Save, Save as…) | la CLI (`--schema-output`), l'IHM (premier Save du projet, `pass1.json`) |
+> | Lu par | la CLI (`--schema-config`), l'IHM (Setup > Schema config) | la CLI (`--schema-input`, ou la clé `snapshot` du TOML), l'IHM (en ouvrant le TOML, ou Load) |
 >
-> L'IHM applique le TOML comme la CLI (#217) : après la Pass 1 ou le chargement du snapshot, **avant** le split des
-> tables larges. Ses avertissements s'affichent en tête de l'écran Strategy. Changer de TOML recharge le snapshot,
-> sans Pass 1. La CLI écrit son snapshot **avant** le TOML ; celui de l'IHM (Save) est écrit après le TOML et le
-> split.
+> Dans l'IHM, le TOML est le projet (#217) : les choix de l'écran Strategy (Pivot, Jsonb, Skip, groupes de colonnes)
+> s'écrivent dans le TOML, et « Save » l'enregistre, avec la Pass 1 la première fois (`pass1.json`, clé `snapshot`). Le TOML
+> s'applique comme dans la CLI : après la Pass 1 ou le chargement du snapshot, **avant** le split des tables larges.
+> Ses avertissements s'affichent en tête de l'écran Strategy.
 >
-> **Limites** (corrigées par la suite de #217) : sur un snapshot enregistré par l'IHM, les tables larges sont déjà
-> coupées, et une grille du TOML (`suffix_columns`, `prefix_columns`) y est refusée (avertissement
-> `InvalidOverride`) : partir d'un snapshot de la CLI ou relancer la Pass 1. Les choix Pivot, Jsonb et Skip de
-> l'écran Strategy ne sont pas écrits dans le TOML, et Pivot sur une table que le TOML a mise en Jsonb (ou en
-> Pivot) est ignoré, alors que l'écran l'affiche.
+> **Limite** : un snapshot enregistré par l'IHM avant #217 est déjà coupé ; ses choix passent dans le TOML, mais une
+> grille du TOML (`suffix_columns`, `prefix_columns`) y est refusée (avertissement `InvalidOverride`, et un bandeau
+> dans l'IHM) : relancer la Pass 1 pour ça.
 
 ---
 

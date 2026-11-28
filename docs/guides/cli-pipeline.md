@@ -1,7 +1,7 @@
 ---
 type: carte
 sujet: CLI et pipeline d'import, des options de la ligne de commande aux rapports
-verified_at: 9cd4740
+verified_at: 7e65096
 files:
   - src/cli.rs
   - src/main.rs
@@ -38,6 +38,8 @@ symbols:
   - apply_schema_config
   - save_schema_snapshot
   - apply_group_columns
+  - apply_auto_groups
+  - derive
   - emit_schema_report
   - print_dry_run_ddl
   - connect_and_create_tables
@@ -109,8 +111,9 @@ main (src/main.rs)
         └─ finalize_pass2 : report_pass2_results, write_report, contrôle de --max-anomaly-rate
 ```
 
-L'IHM n'emprunte pas ce chemin : elle lance la Pass 1 elle-même (`json2sql-ui/src/screens/analysis.rs`), applique ses
-surcharges (`overrides.rs`), puis envoie les schémas finis au worker dans un `WorkerConfig` ; le `run_pipeline` du
+L'IHM n'emprunte pas ce chemin : elle lance la Pass 1 elle-même (`json2sql-ui/src/screens/analysis.rs`), applique le
+TOML du projet, le split et les groupes automatiques (`derive`, `json2sql-ui/src/state/mod.rs`, avec la même règle de
+groupes que la CLI : `apply_auto_groups`, #217), puis envoie les schémas finis au worker dans un `WorkerConfig` ; le `run_pipeline` du
 worker (`json2sql-worker/src/pipeline.rs`, un autre que celui de `src/pipeline.rs`) crée les tables et appelle
 `run_interruptible`.
 

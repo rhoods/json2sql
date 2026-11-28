@@ -16,6 +16,8 @@
 //! Fonctions :
 //! - fn `name_proposals` — propositions par les noms des tables à découper, dans l'ordre de leurs noms.
 //! - fn `apply_name_groups` — applique les groupes confirmés par les noms aux tables à découper ; avertissements de l'application.
+//! - fn `toml_group_tables` — tables du TOML avec une clé `column_groups` : groupes propres (ou `{}`), puis `"auto"`.
+//! - fn `apply_auto_groups` — groupes automatiques après le split, partagés par la CLI et l'IHM : réglage global, tables cochées, `"auto"` du TOML, jamais une table aux groupes propres (#217).
 //! - fn `confirmed_config` — la config `column_groups` des groupes confirmés d'une liste de propositions.
 //! - fn `signals_of` — signaux de données d'une table depuis son échantillon du Pass 1, ou la raison de leur absence.
 
@@ -98,6 +100,48 @@ pub fn apply_name_groups(
     apply_column_groups(schemas, &confirmed_config(&proposals))
 }
 
+/// The tables of `config` whose section has a `column_groups` key: those with their own groups (or `{}`, the opt-out),
+/// then those with `"auto"` (217b), which get the automatic groups.
+#[must_use]
+pub fn toml_group_tables(config: &SchemaConfig) -> (HashSet<String>, HashSet<String>) {
+    let (auto, own): (Vec<_>, Vec<_>) = config
+        .tables
+        .iter()
+        .filter_map(|(table, keys)| {
+            keys.get("column_groups")
+                .map(|g| (table.clone(), crate::schema::column_groups::is_auto(g)))
+        })
+        .partition(|(_, auto)| *auto);
+    let names = |v: Vec<(String, bool)>| v.into_iter().map(|(t, _)| t).collect();
+    (names(own), names(auto))
+}
+
+/// The automatic column groups, after the split, as the CLI and the UI apply them (#91, #217): on every table when
+/// `all` (`--group-columns`, the Setup switch), on the tables `ticked` (an older UI snapshot) and on those whose TOML
+/// section says `column_groups = "auto"`; never on a table with its own groups in the TOML, or `{}`. The statistics of
+/// the columns that move go with them. Nothing is read when nothing asks for groups.
+///
+/// # Errors
+/// A table with more columns than the lexical grouping accepts.
+pub fn apply_auto_groups(
+    schemas: &mut Vec<TableSchema>,
+    stats: &mut Vec<crate::schema::stats::ColumnStats>,
+    samples: &[StoredSample],
+    config: Option<&SchemaConfig>,
+    all: bool,
+    ticked: &[String],
+) -> Result<Vec<ConfigWarning>> {
+    let (own, auto) = config.map_or_default(toml_group_tables);
+    if !all && ticked.is_empty() && auto.is_empty() {
+        return Ok(Vec::new());
+    }
+    let warnings = apply_name_groups(schemas, samples, |t| {
+        (all || ticked.contains(&t.name) || auto.contains(&t.name)) && !own.contains(&t.name)
+    })?;
+    crate::schema::column_groups::reindex_stats(schemas, stats);
+    Ok(warnings)
+}
+
 /// The `[table.column_groups]` config of the confirmed groups of `proposals`, in `PostgreSQL` column names.
 fn confirmed_config(proposals: &[TableProposal]) -> SchemaConfig {
     let tables = proposals
@@ -176,6 +220,45 @@ mod tests {
 
     fn data_names(t: &TableSchema) -> Vec<&str> {
         t.data_columns().map(|c| c.name.as_str()).collect()
+    }
+
+    /// The tables of three wide ones `a`, `b`, `c` that `apply_auto_groups` splits.
+    fn auto_grouped(all: bool, config: Option<&SchemaConfig>) -> Vec<String> {
+        let mut schemas = vec![
+            table("a", &wide_names()),
+            table("b", &wide_names()),
+            table("c", &wide_names()),
+        ];
+        let mut stats = Vec::new();
+        apply_auto_groups(&mut schemas, &mut stats, &[], config, all, &[]).unwrap();
+        schemas
+            .iter()
+            .filter(|t| !t.column_groups.is_empty())
+            .map(|t| t.name.clone())
+            .collect()
+    }
+
+    /// #217 U3: the automatic groups, after the split, as the CLI and the UI apply them: every table with `all`
+    /// (`--group-columns`, the Setup switch), a table whose TOML says `"auto"`, never a table with its own groups or
+    /// `{}` in the TOML.
+    #[test]
+    fn the_automatic_groups_follow_the_switch_and_the_toml() {
+        let config: SchemaConfig = toml::from_str(
+            "[a]\ncolumn_groups = \"auto\"\n[b.column_groups]\nmine = [\"quartz\", \"bamboo\"]\n[c]\ncolumn_groups = {}\n",
+        )
+        .unwrap();
+        assert_eq!(auto_grouped(false, Some(&config)), ["a"], "only \"auto\"");
+        assert_eq!(
+            auto_grouped(true, Some(&config)),
+            ["a"],
+            "b and c keep their own choice"
+        );
+        assert_eq!(
+            auto_grouped(true, None),
+            ["a", "b", "c"],
+            "the switch alone: every table"
+        );
+        assert!(auto_grouped(false, None).is_empty(), "nothing asked");
     }
 
     #[test]

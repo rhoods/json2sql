@@ -48,6 +48,8 @@
 //! - fn `apply_overrides_complete` — enchaîne overrides + groupes de fusion + groupes de colonnes + `exclude_absorbed_children`.
 //! - fn `apply_config_file` — lit le TOML et l'applique (`apply_overrides_complete`, puis `reindex_stats`) : le même
 //!   appel pour la CLI et l'IHM (#217).
+//! - fn `apply_config` — applique une `SchemaConfig` déjà lue (overrides puis statistiques des groupes) :
+//!   `apply_config_file`, et l'IHM qui garde son TOML en mémoire (#217).
 //! - struct `SkipCascadeWarning` — table retirée par `Skip` ayant entraîné de vrais enfants en cascade.
 //! - fn `apply_user_overrides` — applique les overrides IHM (`Pivot`/`Jsonb`/`Skip`) après chargement
 //!   d'un snapshot ; `Skip` retire aussi la table `_wide` compagnon d'un `AutoSplit` et tout vrai
@@ -991,8 +993,17 @@ pub fn apply_config_file(
     stats: &mut Vec<crate::schema::stats::ColumnStats>,
     path: &Path,
 ) -> Result<Vec<ConfigWarning>> {
-    let config = SchemaConfig::from_file(path)?;
-    let warnings = apply_overrides_complete(schemas, &config)?;
+    apply_config(schemas, stats, &SchemaConfig::from_file(path)?)
+}
+
+/// Apply `config` with `apply_overrides_complete`, then move the statistics of the columns that went to a group table:
+/// `apply_config_file` once the TOML is read, and the UI on the TOML it keeps in memory (#217).
+pub fn apply_config(
+    schemas: &mut Vec<TableSchema>,
+    stats: &mut Vec<crate::schema::stats::ColumnStats>,
+    config: &SchemaConfig,
+) -> Result<Vec<ConfigWarning>> {
+    let warnings = apply_overrides_complete(schemas, config)?;
     crate::schema::column_groups::reindex_stats(schemas, stats);
     Ok(warnings)
 }
@@ -3115,7 +3126,7 @@ mod tests {
         let mut t = simple_table("products");
         t.inferred_strategy = InferredStrategy::AutoSplit {
             stable_threshold: 0.8,
-            medium_keys: std::collections::HashSet::default(),
+            medium_keys: std::sync::Arc::default(),
             wide_table_name: "products_wide".to_string(),
         };
         let mut schemas = vec![t, simple_table("products_wide"), simple_table("orders")];
@@ -3188,7 +3199,7 @@ mod tests {
         let mut t = simple_table("products");
         t.inferred_strategy = InferredStrategy::AutoSplit {
             stable_threshold: 0.8,
-            medium_keys: std::collections::HashSet::default(),
+            medium_keys: std::sync::Arc::default(),
             wide_table_name: "products_wide".to_string(),
         };
         let mut wide_child = simple_table("products_wide_tags");

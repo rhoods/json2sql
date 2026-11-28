@@ -43,7 +43,6 @@
 //! - fn `apply_schema_config` — applique le TOML de surcharges.
 //! - fn `save_schema_snapshot` — sauvegarde le snapshot si demandé.
 //! - fn `apply_group_columns` — stratégie `--group-columns` (#91) : groupes par les noms des tables larges (ou cochées dans le snapshot de l'IHM), après le snapshot ; le TOML l'emporte.
-//! - fn `toml_column_group_tables` — tables dont la section du TOML a une clé `column_groups`.
 //! - fn `emit_schema_report` — écrit le rapport de stats (stderr ou fichier).
 //!
 //! Dry-run & rapports :
@@ -434,8 +433,7 @@ fn print_schema_summary(pass1: &Pass1Result) {
             schema
                 .parent_table
                 .as_deref()
-                .map(|p| format!(" → parent: {p}"))
-                .unwrap_or_default()
+                .map_or_default(|p| format!(" → parent: {p}"))
         );
     }
 }
@@ -561,22 +559,23 @@ fn post_process_schema(
 /// `--group-columns` (#91): the groups the names confirm, for every wide table (or, without the flag, the tables
 /// ticked in the UI snapshot that was loaded, D3) whose TOML section has no `column_groups` key (even empty: that is
 /// the opt-out). Runs after the snapshot is saved, so that a snapshot never holds automatic groups and a TOML given
-/// later still wins (D1). Its warnings say they come from the strategy.
+/// later still wins (D1). Its warnings say they come from the strategy. The rule is `apply_auto_groups`, shared with
+/// the UI (#217).
 fn apply_group_columns(pass1: &mut Pass1Result, cfg: &PipelineConfig) -> Result<()> {
-    let (left_to_toml, auto) = toml_column_group_tables(cfg)?;
-    if !cfg.group_columns && pass1.group_columns.is_empty() && auto.is_empty() {
-        return Ok(());
-    }
-    let ticked = pass1.group_columns.clone();
-    let warnings = crate::schema::grouping::auto::apply_name_groups(
+    let config = cfg
+        .schema_config
+        .as_deref()
+        .map(crate::schema::config::SchemaConfig::from_file)
+        .transpose()?;
+    // shortcut: reads the small TOML a second time after apply_schema_config; pass the parsed config down if it grows.
+    let warnings = crate::schema::grouping::auto::apply_auto_groups(
         &mut pass1.schemas,
+        &mut pass1.stats,
         &pass1.samples,
-        |t| {
-            (cfg.group_columns || ticked.contains(&t.name) || auto.contains(&t.name))
-                && !left_to_toml.contains(&t.name)
-        },
+        config.as_ref(),
+        cfg.group_columns,
+        &pass1.group_columns,
     )?;
-    crate::schema::column_groups::reindex_stats(&pass1.schemas, &mut pass1.stats);
     for w in warnings {
         let message = w.to_message();
         eprintln!(
@@ -585,26 +584,6 @@ fn apply_group_columns(pass1: &mut Pass1Result, cfg: &PipelineConfig) -> Result<
         );
     }
     Ok(())
-}
-
-/// The tables whose section of the `--schema-config` TOML has a `column_groups` key: those with their own groups (or
-/// `{}`, the opt-out), then those with `"auto"` (217b), which get the automatic groups as with `--group-columns`.
-// shortcut: reads the small TOML a second time after apply_schema_config; pass the parsed config down if it grows.
-fn toml_column_group_tables(cfg: &PipelineConfig) -> Result<(HashSet<String>, HashSet<String>)> {
-    let Some(ref path) = cfg.schema_config else {
-        return Ok((HashSet::new(), HashSet::new()));
-    };
-    let config = crate::schema::config::SchemaConfig::from_file(path)?;
-    let (auto, own): (Vec<_>, Vec<_>) = config
-        .tables
-        .into_iter()
-        .filter_map(|(table, keys)| {
-            keys.get("column_groups")
-                .map(|g| (table, crate::schema::column_groups::is_auto(g)))
-        })
-        .partition(|(_, auto)| *auto);
-    let names = |v: Vec<(String, bool)>| v.into_iter().map(|(t, _)| t).collect();
-    Ok((names(own), names(auto)))
 }
 
 fn apply_schema_config(

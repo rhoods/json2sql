@@ -267,8 +267,8 @@ ALTER SYSTEM SET max_wal_senders = 0;
 Le fichier TOML permet de forcer des stratégies de stockage ou des types de colonnes que l'inférence automatique ne peut pas deviner.
 
 L'IHM lit le même fichier (Setup > Schema config, #217) et l'applique comme la CLI, après la Pass 1 ou le chargement
-d'un snapshot et avant le split ; voir l'encadré « TOML ou snapshot » de [strategies.md](strategies.md) pour ses
-limites.
+d'un snapshot et avant le split. Dans l'IHM, ce TOML est le fichier du projet : voir « Le projet dans l'IHM » plus bas,
+et l'encadré « TOML ou snapshot » de [strategies.md](strategies.md).
 
 ### Format général
 
@@ -299,6 +299,37 @@ dossier du TOML : le TOML et son snapshot se déplacent ensemble.
   vraiment changé. Le chemin n'est pas comparé, pour qu'un dossier déplacé ne prévienne pas.
 - Une table nommée `snapshot` ne peut pas être configurée (comme `group`).
 
+### Le projet dans l'IHM
+
+Dans l'IHM, un projet est un dossier à son nom : le TOML (les règles et les choix) et `pass1.json` (la Pass 1), que
+nomme sa clé `snapshot` (#217).
+
+```
+openfoodfacts-products/
+  openfoodfacts-products.toml   les stratégies
+  openfoodfacts-products-2.toml une variante (Save as…), qui partage la même Pass 1
+  pass1.json                    la Pass 1
+```
+
+- **Choix** : les boutons de l'écran Strategy (Pivot, Jsonb, Skip, Reset) et les cases des groupes de colonnes
+  écrivent dans le TOML, en gardant ses commentaires ; le schéma affiché est recalculé à chaque clic, hors de l'affichage (environ
+  0,7 s sur OpenFoodFacts complet) ; un badge « Recomputing… » le signale, et « Start Import » attend la fin. Une table que le TOML retire (Skip, absorbée par son parent) reste dans la liste, avec son
+  badge, pour revenir sur le choix. Une table de groupe ou une table que le découpage crée (`…_wide`) se règle depuis
+  sa table d'origine : son panneau le rappelle, sans boutons.
+- **Enregistrer** (écran Strategy) : « Save » réécrit le TOML ouvert, sans boîte de dialogue. Sans TOML ouvert, il
+  crée le projet : on choisit un dossier et un nom (celui du fichier source par défaut), et l'IHM crée le dossier
+  `nom/` avec `nom.toml` dedans ; un projet de ce nom déjà là est refusé (à ouvrir plutôt). « Save as… » enregistre
+  les choix dans un autre TOML, une variante : dans le même dossier, elle partage `pass1.json`. `pass1.json` n'est
+  écrit que s'il manque ou ne contient pas la Pass 1 en mémoire (nouvelle analyse, snapshot chargé d'ailleurs) : sinon
+  seul le TOML change. Tant qu'un choix n'est pas enregistré, « Start Import » est désactivé. Recharger un snapshot (Setup > Schema snapshot) abandonne les choix non enregistrés :
+  le TOML revient tel qu'il est sur le disque (vide sans fichier).
+- **Ouvrir** : charger un TOML (Setup > Schema config) charge aussi son `pass1.json`, sans Pass 1 ; sans ce fichier,
+  « Start Analysis » lance la Pass 1. Un projet ouvert sans fichier source reprend celui de sa Pass 1.
+- **Fichier source** : si le JSON n'est plus celui de la Pass 1 (taille ou date), ou si un autre fichier est choisi,
+  un bandeau prévient dans Setup et Strategy ; le TOML reste, « Start Analysis » relit le fichier.
+- **Ancien snapshot** : un snapshot enregistré par l'IHM avant #217 se charge encore (Load) : ses choix passent dans
+  le TOML (à enregistrer), et un bandeau rappelle qu'il est déjà coupé.
+
 ### Découper une table en groupes de colonnes (`column_groups`)
 
 La clé `column_groups` d'une table range des colonnes dans des tables filles 1:1, une par groupe. C'est le format que produit `--suggest` ; les noms de colonnes sont ceux de PostgreSQL.
@@ -328,7 +359,7 @@ Au lieu d'écrire les groupes, on peut laisser json2sql les trouver dans les nom
 - **Le TOML l'emporte** : une table dont la section a une clé `column_groups` garde ceux du TOML, même si tous sont rejetés ; `column_groups = {}` la garde entière. Une table déjà découpée, ou une table de groupe, ne l'est jamais une seconde fois.
 - **Snapshot** : le snapshot écrit par `--schema-output` ne contient jamais les groupes automatiques ; ils sont recalculés à chaque chargement avec `--group-columns` (quelques secondes sur OFF), et toujours de la même façon, quel que soit le nombre de workers.
 - **Noms** : `{table}_{mot}`. Si cette table existe déjà (un objet ou un tableau imbriqué du même nom, comme `ingredients`), le groupe devient `{mot}_cols`, puis `{mot}_cols_2`…
-- **IHM** : la case « Column groups » de Setup (Strategy selection), décochée par défaut, coche après la Pass 1 toutes les tables découpables ; l'écran Strategy garde une case par table, avec l'aperçu des tables de groupe ou la raison de leur absence. Les tables cochées sont enregistrées dans le snapshot (`group_columns`), et la CLI qui charge ce snapshot les découpe aussi, même sans `--group-columns`.
+- **IHM** : la case « Column groups » de Setup (Strategy selection), décochée par défaut, est l'équivalent de `--group-columns` : toute table découpable reçoit ses groupes. L'écran Strategy garde une case par table, avec l'aperçu des tables de groupe ou la raison de leur absence ; elle écrit dans le TOML du projet (`column_groups = "auto"`, ou `column_groups = {}` pour garder une table entière quand la case de Setup est cochée ; décocher retire aussi des groupes écrits à la main). La règle est la même que celle de la CLI (#217).
 - Les avertissements de la stratégie commencent par `group-columns:` (par exemple une table dont toutes les colonnes partiraient n'est pas découpée).
 - **Signaux de données** : chaque Pass 1 garde un échantillon des lignes, au plus 20 000 et 256 Mo, une ligne tous les `taille / 20 000` octets, le même quel que soit le nombre de workers. Il en tire, pour chaque table large, la présence et les valeurs de ses colonnes, et les range dans le snapshot (champ optionnel `samples`, lu sans erreur par une version antérieure qui l'ignore ; environ 10 Mo de plus sur le snapshot d'OFF). Avec ces signaux, la stratégie applique les fusions que les données confirment, comme `--suggest`, sans relire le fichier. Une table dont les colonnes ont changé depuis la Pass 1 (un `flatten` du TOML) ou un snapshot plus ancien se contente des noms.
 - **Candidats à confirmer** : une colonne laissée dans la table que les données rapprochent nettement d'un groupe (le groupe est rempli avec elle bien plus souvent que la richesse des fiches ne l'explique : lift moyen d'au moins 2, avec 30 % d'avance sur le groupe suivant, sur au moins 1 % des lignes) est signalée, jamais déplacée : dans le rapport `--suggest`, en commentaire sous son groupe dans le TOML (`# might join …, to confirm`), et dans l'aperçu de l'écran Strategy (« might join, to confirm »). Sur OFF complet il y en a 13 (`manufacturing_places`, vitamines et minéraux vers `additives`…), certains discutables : c'est une indication.

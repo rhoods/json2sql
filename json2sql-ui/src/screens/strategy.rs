@@ -8,6 +8,15 @@
 //! Fonctions :
 //! - struct `JaccardDisplay` — données d'affichage de similarité Jaccard (panneau multi-sélection)
 //! - fn `compute_jaccard_display` — calcule les infos d'affichage Jaccard pour une sélection de tables
+//! - fn `choose` — écrit le choix de tables dans le TOML du projet (ou le retire), puis relance le recalcul (#217 U3)
+//! - fn `choose_groups` — coche ou décoche les groupes de colonnes de tables dans le TOML, puis relance le recalcul
+//! - enum `Locked` — table listée que le TOML ne règle pas : table de groupe ou compagnon du découpage
+//! - fn `locked` — pourquoi le TOML ne peut pas régler une table listée (table de groupe, compagnon du découpage)
+//! - fn `save_project_ui` — boutons Save / Save as… : le TOML ouvert, un nouveau dossier projet, ou une variante
+//! - fn `pick_save_target` — le TOML que choisit le dialogue : une variante, ou un nouveau dossier projet
+//! - fn `save_dialog` — titre, dossier et nom proposés par le dialogue d'enregistrement
+//! - fn `save_to` — enregistre le projet : le TOML, et `pass1.json` seulement s'il ne contient pas déjà cette Pass 1
+//! - fn `edit_toml` — applique une modification au TOML pour des tables de la Pass 1, puis relance le recalcul
 //! - fn `StrategyScreen` — composant unique : liste triable/filtrable, détail colonnes ou résumé de sélection multiple, configurateur de stratégie (single) ou application en masse (multi), export du schéma via `pick_save_file`
 #![allow(clippy::disallowed_methods, clippy::derive_partial_eq_without_eq)]
 
@@ -86,11 +95,178 @@ pub fn compute_jaccard_display(schemas: &[TableSchema], indices: &[usize]) -> Ja
     }
 }
 
+/// Columns the detail pane shows at most: a table a Skip removes is listed as the Pass 1 has it, before the split,
+/// with up to 81 622 columns on `OpenFoodFacts` (#217).
+const SHOWN_COLUMNS: usize = 500;
+
+/// A table listed that the TOML cannot set, since the Pass 1 does not have it (#217).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Locked {
+    /// A group table, set from its parent (Column groups).
+    Group,
+    /// A table the split makes from its parent (`_wide` companion).
+    Split,
+}
+
+/// Why `table` cannot be set: `None` for a table of the Pass 1, removed ones included (to come back on a Skip).
+fn locked(table: &str, pass1: &[TableSchema], derived: &[TableSchema]) -> Option<Locked> {
+    if pass1.iter().any(|t| t.name == table) {
+        return None;
+    }
+    if derived
+        .iter()
+        .any(|t| t.column_groups.iter().any(|g| g == table))
+    {
+        Some(Locked::Group)
+    } else {
+        Some(Locked::Split)
+    }
+}
+
+/// The Save buttons (#217): the TOML open, or a dialog (a new project folder, a variant with `variant`), then the save.
+/// `None`: the dialog was cancelled. `Ok`: the name of the file written.
+#[allow(clippy::future_not_send)] // Dioxus signals are not Send: the handlers run on the local executor
+async fn save_project_ui(state: Signal<AppState>, variant: bool) -> Option<Result<String, String>> {
+    let (open, source) = {
+        let s = state.read();
+        (
+            s.project.schema_config.clone(),
+            s.project.source_file.clone(),
+        )
+    };
+    let target = match open {
+        Some(toml) if !variant => toml,
+        _ => match pick_save_target(open.as_deref(), source.as_deref()).await? {
+            Ok(toml) => toml,
+            Err(e) => return Some(Err(e)),
+        },
+    };
+    Some(save_to(state, target).await)
+}
+
+/// The TOML the save dialog picks: a variant next to the TOML `open`, or without one a new project folder, named after
+/// the `source` file. `None`: cancelled.
+async fn pick_save_target(
+    open: Option<&std::path::Path>,
+    source: Option<&std::path::Path>,
+) -> Option<Result<std::path::PathBuf, String>> {
+    let (title, folder, name) = save_dialog(open, source);
+    let PickResult::Selected(chosen) = pick_save_file(title, folder, &name).await else {
+        return None;
+    };
+    Some(if open.is_some() {
+        Ok(chosen)
+    } else {
+        crate::state::new_project_toml(&chosen)
+    })
+}
+
+/// Title, folder and file name of the save dialog: next to the TOML `open` (`off-2.toml`), or a project named after the
+/// `source` file (`openfoodfacts-products.toml`, in its folder).
+#[allow(clippy::option_if_let_else)] // two cases of a dialog: a match reads better than map_or_else
+fn save_dialog<'a>(
+    open: Option<&'a std::path::Path>,
+    source: Option<&'a std::path::Path>,
+) -> (&'static str, Option<&'a std::path::Path>, String) {
+    let stem = |p: &std::path::Path| {
+        p.file_stem()
+            .and_then(|n| n.to_str())
+            .unwrap_or("json2sql")
+            .to_string()
+    };
+    match open {
+        Some(toml) => (
+            "Save the strategies as",
+            toml.parent(),
+            format!("{}-2.toml", stem(toml)),
+        ),
+        None => (
+            "New project (a folder of this name is created)",
+            source.and_then(std::path::Path::parent),
+            format!(
+                "{}.toml",
+                source.map_or_else(|| "json2sql".to_string(), stem)
+            ),
+        ),
+    }
+}
+
+/// Save the project at `target`: its TOML, and `pass1.json` only when the file of the project does not hold this Pass 1
+/// yet (#217). Returns the name of the TOML written.
+#[allow(clippy::future_not_send)] // Dioxus signals are not Send: the handlers run on the local executor
+async fn save_to(
+    mut state: Signal<AppState>,
+    target: std::path::PathBuf,
+) -> Result<String, String> {
+    let (doc, pass1) = {
+        let s = state.read();
+        let doc = s.project.toml_doc.clone();
+        let file = crate::state::project_pass1_path(&target, &doc)?;
+        let held = s.schema.pass1_file.as_deref() == Some(file.as_path()) && file.exists();
+        (doc, (!held).then(|| (file, s.pass1_snapshot())))
+    };
+    let path = target.clone();
+    let (doc, pass1) = tokio::task::spawn_blocking(move || {
+        crate::state::save_project(&path, &doc, pass1.as_ref().map(|(_, snapshot)| snapshot))
+            .map(|doc| (doc, pass1.map(|(file, _)| file)))
+    })
+    .await
+    .map_err(|e| format!("Save failed: {e}"))??;
+    let name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default()
+        .to_string();
+    state.write().project_saved(target, doc, pass1);
+    crate::config::try_save(&state.read().project);
+    Ok(name)
+}
+
 // ---------------------------------------------------------------------------
 // Component
 // ---------------------------------------------------------------------------
 
 #[allow(clippy::derive_partial_eq_without_eq)]
+/// Write the choice of `tables` in the TOML of the project (`None`: Reset), then derive the schema again (#217 U3).
+fn choose(state: Signal<AppState>, tables: &[String], strategy: Option<&'static str>) {
+    edit_toml(state, tables, |doc, table, _| {
+        crate::state::set_table_strategy(doc, table, strategy);
+    });
+}
+
+/// Tick (`on`) or untick the column groups of `tables` in the TOML of the project, then derive the schema again
+/// (#217 U3).
+fn choose_groups(state: Signal<AppState>, tables: &[String], on: bool) {
+    edit_toml(state, tables, |doc, table, all| {
+        crate::state::set_table_groups(doc, table, on, all);
+    });
+}
+
+/// Apply `edit` to the TOML of the project for each of `tables` (with the Setup switch of the column groups), then
+/// derive the schema again, off the render. The tables the TOML cannot set (a companion the split makes, a group table)
+/// are left out.
+fn edit_toml(
+    mut state: Signal<AppState>,
+    tables: &[String],
+    edit: impl Fn(&mut toml_edit::Document, &str, bool),
+) {
+    {
+        let mut guard = state.write();
+        let s = &mut *guard;
+        for table in tables {
+            if s.schema.pass1_schemas.iter().any(|t| &t.name == table) {
+                edit(&mut s.project.toml_doc, table, s.project.group_columns);
+                s.project.toml_dirty = true;
+            }
+        }
+    }
+    spawn(async move {
+        if let Some(e) = crate::screens::rederive(state).await {
+            eprintln!("json2sql-ui: the TOML does not apply: {e}");
+        }
+    });
+}
+
 #[component]
 pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
     let mut left_collapsed: Signal<bool> = use_signal(|| false);
@@ -102,42 +278,43 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
     let mut picking_save: Signal<bool> = use_signal(|| false);
     let mut banner_dismissed: Signal<bool> = use_signal(|| false);
     let mut cfg_banner_dismissed: Signal<bool> = use_signal(|| false);
-    let mut anchor_idx: Signal<usize> = use_signal(|| 0);
+    let mut anchor: Signal<String> = use_signal(String::new);
 
     // ── Derived snapshot ──────────────────────────────────────────────────
-    // The original tables (the indices of the state point into them), then the group tables of the ticked tables,
-    // shown read-only under their parent (#91).
+    // The derived tables, their group tables shown read-only under them (#91), then the tables of the Pass 1 the TOML
+    // removes. The choices and the groups are keys of the TOML (#217 U3).
     let originals = state.read().schema.schemas.clone();
-    let overrides_snap = state.read().schema.strategy_overrides.clone();
-    let schemas = display_schemas(
-        &originals,
-        &overrides_snap,
-        &state.read().schema.group_columns,
-        &state.read().schema.pass1_samples,
-    );
+    let overrides_snap = crate::state::toml_strategies(&state.read().project.toml_doc);
+    let grouped = crate::screens::grouped_tables(&originals);
+    // The Pass 1 is read in place, never copied: on OpenFoodFacts it holds 15 900 tables (#217).
+    let (schemas, absorbed_names, cascaded_names) = {
+        let s = state.read();
+        let pass1 = &s.schema.pass1_schemas;
+        (
+            display_schemas(&originals, pass1, &overrides_snap),
+            // Children absorbed by a Pivot/Jsonb parent: not imported, badged "merged" (#130).
+            crate::screens::absorbed_names(pass1, &originals, &overrides_snap),
+            // Real children that a Skip of the TOML elsewhere removes by cascade (#47), on the Pass 1, which keeps
+            // them all.
+            crate::screens::skip_cascade_names(pass1, &overrides_snap),
+        )
+    };
     let overflow_warnings = state.read().schema.overflow_warnings.clone();
     let config_warnings = state.read().schema.config_warnings.clone();
-    // the indices of group tables that are no longer listed (column groups unticked) are dropped (#91)
-    let selected_indices: std::collections::HashSet<usize> = state
-        .read()
-        .schema
-        .selected_table_indices
-        .iter()
-        .copied()
-        .filter(|&i| i < schemas.len())
-        .collect();
-    // Children absorbed by a Pivot/Jsonb parent: not imported, badged "merged" (#130).
-    let absorbed_names = crate::screens::absorbed_names(&originals, &overrides_snap);
+    let source_warning = state.read().schema.source_warning.clone();
+    let snapshot_warning = state.read().schema.snapshot_warning.clone();
+    // The selection is kept by name (#217 U2): its positions in the list shown; a group table no longer listed (column
+    // groups unticked) drops out (#91).
+    let selected_indices = state.read().schema.selected_positions(&schemas);
+    let shown_names: Vec<String> = schemas.iter().map(|t| t.name.clone()).collect();
 
     let overflow_names: std::collections::HashSet<String> = overflow_warnings
         .iter()
         .map(|w| w.table_name.clone())
         .collect();
-    // Real children that a Skip elsewhere in strategy_overrides will remove by cascade —
-    // never chosen by the user directly (#47). Computed on the full, un-reduced list.
-    let cascaded_names = crate::screens::skip_cascade_names(&originals, &overrides_snap);
 
     let tables_count = schemas.len();
+    let recomputing = state.read().schema.recomputing();
     let columns_count: usize = schemas.iter().map(|s| s.columns.len()).sum();
     let overflow_count = overflow_warnings.len();
 
@@ -149,26 +326,21 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
         };
     }
 
-    let idx = state
-        .read()
-        .schema
-        .last_selected_idx
-        .min(schemas.len().saturating_sub(1));
+    let idx = state.read().schema.last_position(&schemas);
     let selected_table = &schemas[idx];
     let eff_strategy = selected_table.effective_strategy();
     let inferred_strategy = &*eff_strategy;
     let current_override: Option<&UserOverride> = overrides_snap.get(&selected_table.name);
+    let sel_name = selected_table.name.clone();
 
     let is_multi = selected_indices.len() > 1;
+    let hidden_columns = selected_table.columns.len().saturating_sub(SHOWN_COLUMNS);
     let selection_count = selected_indices.len();
 
     // Column groups of the selected table (#91): what the switch would split, or why it cannot.
-    let group_columns_snap = state.read().schema.group_columns.clone();
-    let groups_on = group_columns_snap.contains(&selected_table.name);
+    let groups_on = grouped.contains(&selected_table.name);
     let (preview_groups, preview_note): (Vec<PreviewGroup>, String) = match group_preview(
         &originals,
-        &overrides_snap,
-        &group_columns_snap,
         &state.read().schema.pass1_samples,
         &selected_table.name,
     ) {
@@ -179,7 +351,10 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
         GroupPreview::Unavailable(why) => (Vec::new(), format!("Not available: {why}.")),
     };
     let groups_available = !preview_groups.is_empty();
-    let is_group_row = idx >= originals.len();
+    // The tables removed by a choice come after the derived ones: they keep their buttons, to come back (#217).
+    let lock = locked(&sel_name, &state.read().schema.pass1_schemas, &originals);
+    let is_group_row = lock == Some(Locked::Group);
+    let is_split_row = lock == Some(Locked::Split);
     let group_parent = selected_table.parent_table.clone().unwrap_or_default();
 
     // Jaccard info + derived display strings — computed only when multi-select is active.
@@ -230,7 +405,7 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
             filter: &filter,
             show_warn_only: show_warn,
             anomaly_counts: &anomaly_counts,
-            grouped: &state.read().schema.group_columns,
+            grouped: &grouped,
             show_modified_only: show_modified,
         },
     );
@@ -239,8 +414,14 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
         .filter(|r| r.visible)
         .map(|r| r.index)
         .collect();
-    let vi_all = visible_indices.clone();
-    let vi_children = visible_indices.clone();
+    // the visible rows by name, in the order shown: what the selection handlers work on (#217 U2)
+    let visible_names: Vec<String> = visible_indices
+        .iter()
+        .map(|&i| shown_names[i].clone())
+        .collect();
+    let vi_all = visible_names.clone();
+    let vi_children = visible_names.clone();
+    let row_names = shown_names.clone();
 
     // ── Render ────────────────────────────────────────────────────────────
     rsx! {
@@ -263,54 +444,35 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
                 }
                 span { class: "grow" }
                 div { class: "row gap-md",
+                    if recomputing {
+                        span { class: "badge warn sq", title: "the schema is derived again from the Pass 1 and the TOML", "⟳ Recomputing…" }
+                    }
                     span { class: "badge muted sq", "{tables_count} tables" }
                     span { class: "badge muted sq", "{columns_count} cols" }
                     if overflow_count > 0 {
                         span { class: "badge warn sq", "⚠ {overflow_count} overflow" }
                     }
-                    // Save schema
-                    button {
-                        class: "btn ghost sm",
-                        disabled: picking_save(),
-                        onclick: move |_| {
-                            if picking_save() { return; }
-                            let s = state.read();
-                            let snapshot = json2sql::schema::persistence::SchemaSnapshot {
-                                version: json2sql::schema::persistence::format_version(&s.schema.schemas),
-                                schemas: s.schema.schemas.clone(),
-                                total_rows: s.schema.pass1_progress.rows_scanned,
-                                truncated_names: s.schema.truncated_names.clone(),
-                                column_collisions: s.schema.column_collisions.clone(),
-                                stats: s.schema.pass1_stats.clone(),
-                                strategy_overrides: s.schema.strategy_overrides.clone(),
-                                overflow_warnings: s.schema.overflow_warnings.clone(),
-                                detected_format: s.schema.detected_format.clone(),
-                                group_columns: s.schema.group_columns.iter().cloned().collect(),
-                                samples: s.schema.pass1_samples.clone(),
-                                source: s.project.source_file.as_deref().and_then(json2sql::schema::persistence::SourceFingerprint::of),
-                            };
-                            drop(s);
-                            spawn(async move {
-                                picking_save.set(true);
-                                save_feedback.set(None);
-                                if let PickResult::Selected(path) = pick_save_file("schema.json").await {
-                                    let filename = path.file_name()
-                                        .and_then(|n| n.to_str())
-                                        .unwrap_or("schema.json")
-                                        .to_string();
-                                    let result = tokio::task::spawn_blocking(move || {
-                                        json2sql::schema::persistence::write_snapshot(&snapshot, &path, true)
-                                    }).await;
-                                    match result {
-                                        Ok(Ok(())) => save_feedback.set(Some(Ok(filename))),
-                                        Ok(Err(e)) => save_feedback.set(Some(Err(e.to_string()))),
-                                        Err(e)     => save_feedback.set(Some(Err(format!("Save failed: {e}")))),
+                    // Save (#217): the TOML of the project in place, a new project folder without one; Save as…: a
+                    // variant of the choices, sharing the pass1.json of its folder.
+                    for variant in [false, true] {
+                        button {
+                            key: "{variant}",
+                            class: if !variant && state.read().project.toml_dirty { "btn primary sm" } else { "btn ghost sm" },
+                            disabled: picking_save(),
+                            title: if variant { "Save the choices in another TOML (the same folder shares its pass1.json)" } else { "Save the TOML of the project; a new project gets its own folder" },
+                            onclick: move |_| {
+                                if picking_save() { return; }
+                                spawn(async move {
+                                    picking_save.set(true);
+                                    save_feedback.set(None);
+                                    if let Some(result) = save_project_ui(state, variant).await {
+                                        save_feedback.set(Some(result));
                                     }
-                                }
-                                picking_save.set(false);
-                            });
-                        },
-                        if picking_save() { "Saving…" } else { "💾 Save" }
+                                    picking_save.set(false);
+                                });
+                            },
+                            if variant { "Save as…" } else if picking_save() { "Saving…" } else if state.read().project.toml_dirty { "💾 Save (changed)" } else { "💾 Save" }
+                        }
                     }
                     if let Some(ref fb) = *save_feedback.read() {
                         match fb {
@@ -363,6 +525,19 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
                         onclick: move |_| { cfg_banner_dismissed.set(true); },
                         "×"
                     }
+                }
+            }
+
+            // ── Source banner (#217 U4): the schema may not match the source file ─
+            if let Some(ref warning) = source_warning {
+                div { style: "padding:6px 16px;background:#2A1A00;border-bottom:1px solid rgba(240,176,114,.2);",
+                    span { style: "color:var(--warning);font-size:var(--fs-xs);", "⚠ Source file: {warning}" }
+                }
+            }
+
+            if let Some(ref warning) = snapshot_warning {
+                div { style: "padding:6px 16px;background:#2A1A00;border-bottom:1px solid rgba(240,176,114,.2);",
+                    span { style: "color:var(--warning);font-size:var(--fs-xs);", "⚠ Snapshot: {warning}" }
                 }
             }
 
@@ -430,10 +605,9 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
                                     title: "Select all visible",
                                     onclick: move |_| {
                                         let mut s = state.write();
-                                        s.schema.selected_table_indices =
-                                            vi_all.iter().copied().collect();
-                                        if let Some(&last) = vi_all.last() {
-                                            s.schema.last_selected_idx = last;
+                                        s.schema.selected_tables = vi_all.iter().cloned().collect();
+                                        if let Some(last) = vi_all.last() {
+                                            s.schema.last_selected.clone_from(last);
                                         }
                                     },
                                     "⊕ all"
@@ -445,28 +619,30 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
                                 TableListPanel {
                                     rows: table_rows,
                                     show_checkboxes: true,
-                                    on_select_children: move |i| {
+                                    on_select_children: move |i: usize| {
+                                        let Some(parent) = row_names.get(i).cloned() else { return };
                                         let s = state.read();
                                         let children = select_children_visible(
-                                            &s.schema.schemas, i, &vi_children,
+                                            &s.schema.schemas, &parent, &vi_children,
                                         );
                                         drop(s);
                                         if !children.is_empty() {
                                             let mut s = state.write();
-                                            s.schema.selected_table_indices = children;
-                                            s.schema.last_selected_idx = i;
+                                            s.schema.selected_tables = children;
+                                            s.schema.last_selected = parent;
                                         }
                                     },
                                     on_select: move |(i, modifiers): (usize, Modifiers)| {
+                                        let Some(name) = shown_names.get(i).cloned() else { return };
                                         let shift = modifiers.contains(Modifiers::SHIFT);
                                         let ctrl  = modifiers.contains(Modifiers::CONTROL)
                                             || modifiers.contains(Modifiers::META);
                                         if shift {
-                                            let anchor = *anchor_idx.read();
-                                            state.write().schema.apply_shift_click(i, anchor, &visible_indices);
+                                            let from = anchor.read().clone();
+                                            state.write().schema.apply_shift_click(&name, &from, &visible_names);
                                         } else {
-                                            state.write().schema.apply_click(i, ctrl);
-                                            anchor_idx.set(i);
+                                            state.write().schema.apply_click(&name, ctrl);
+                                            anchor.set(name);
                                         }
                                     },
                                 }
@@ -481,9 +657,8 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
                                         button {
                                             class: "btn ghost sm",
                                             onclick: move |_| {
-                                                let last = state.read().schema.last_selected_idx;
-                                                state.write().schema.selected_table_indices =
-                                                    std::collections::HashSet::from([last]);
+                                                let last = state.read().schema.last_selected.clone();
+                                                state.write().schema.select_only(&last);
                                             },
                                             "Clear"
                                         }
@@ -588,7 +763,7 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
                                                 }
                                             }
                                             tbody {
-                                                for col in selected_table.columns.iter() {
+                                                for col in selected_table.columns.iter().take(SHOWN_COLUMNS) {
                                                     {
                                                         let type_str = col.pg_type.as_sql();
                                                         let name_style = if col.is_generated {
@@ -602,6 +777,11 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
                                                                 td { class: "mono fg-2", "{type_str}" }
                                                             }
                                                         }
+                                                    }
+                                                }
+                                                if hidden_columns > 0 {
+                                                    tr {
+                                                        td { class: "fg-3", colspan: "2", "… and {hidden_columns} more columns" }
                                                     }
                                                 }
                                             }
@@ -658,18 +838,15 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
                                 button {
                                     class: "btn ghost sm",
                                     title: if is_multi { "Reset all selected to auto-detected" } else { "Reset to auto-detected" },
-                                    onclick: move |_| {
-                                        let mut s = state.write();
-                                        if is_multi {
-                                            let names: Vec<String> = s.schema.selected_table_indices
-                                                .iter()
-                                                .filter_map(|&i| s.schema.schemas.get(i).map(|t| t.name.clone()))
-                                                .collect();
-                                            for name in names {
-                                                s.schema.strategy_overrides.remove(&name);
-                                            }
-                                        } else if let Some(name) = s.schema.schemas.get(idx).map(|t| t.name.clone()) {
-                                            s.schema.strategy_overrides.remove(&name);
+                                    onclick: {
+                                        let name = sel_name;
+                                        move |_| {
+                                            let names = if is_multi {
+                                                state.read().schema.selected_originals()
+                                            } else {
+                                                vec![name.clone()]
+                                            };
+                                            choose(state, &names, None);
                                         }
                                     },
                                     "↩"
@@ -717,14 +894,8 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
                                             button {
                                                 class: "strat-btn",
                                                 onclick: move |_| {
-                                                    let names: Vec<String> = {
-                                                        let s = state.read();
-                                                        s.schema.selected_table_indices.iter()
-                                                            .filter_map(|&i| s.schema.schemas.get(i).map(|t| t.name.clone()))
-                                                            .collect()
-                                                    };
-                                                    let mut s = state.write();
-                                                    for n in names { s.schema.strategy_overrides.remove(&n); }
+                                                    let names = state.read().schema.selected_originals();
+                                                    choose(state, &names, None);
                                                 },
                                                 span { class: "radio" }
                                                 span { class: "nm",
@@ -737,14 +908,8 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
                                             button {
                                                 class: "strat-btn",
                                                 onclick: move |_| {
-                                                    let names: Vec<String> = {
-                                                        let s = state.read();
-                                                        s.schema.selected_table_indices.iter()
-                                                            .filter_map(|&i| s.schema.schemas.get(i).map(|t| t.name.clone()))
-                                                            .collect()
-                                                    };
-                                                    let mut s = state.write();
-                                                    for n in names { s.schema.strategy_overrides.insert(n, UserOverride::Jsonb); }
+                                                    let names = state.read().schema.selected_originals();
+                                                    choose(state, &names, Some("jsonb"));
                                                 },
                                                 span { class: "radio" }
                                                 span { class: "nm",
@@ -757,14 +922,8 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
                                             button {
                                                 class: "strat-btn",
                                                 onclick: move |_| {
-                                                    let names: Vec<String> = {
-                                                        let s = state.read();
-                                                        s.schema.selected_table_indices.iter()
-                                                            .filter_map(|&i| s.schema.schemas.get(i).map(|t| t.name.clone()))
-                                                            .collect()
-                                                    };
-                                                    let mut s = state.write();
-                                                    for n in names { s.schema.strategy_overrides.insert(n, UserOverride::Pivot); }
+                                                    let names = state.read().schema.selected_originals();
+                                                    choose(state, &names, Some("pivot"));
                                                 },
                                                 span { class: "radio" }
                                                 span { class: "nm",
@@ -777,14 +936,8 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
                                             button {
                                                 class: "strat-btn",
                                                 onclick: move |_| {
-                                                    let names: Vec<String> = {
-                                                        let s = state.read();
-                                                        s.schema.selected_table_indices.iter()
-                                                            .filter_map(|&i| s.schema.schemas.get(i).map(|t| t.name.clone()))
-                                                            .collect()
-                                                    };
-                                                    let mut s = state.write();
-                                                    for n in names { s.schema.strategy_overrides.insert(n, UserOverride::Skip); }
+                                                    let names = state.read().schema.selected_originals();
+                                                    choose(state, &names, Some("skip"));
                                                 },
                                                 span { class: "radio" }
                                                 span { class: "nm",
@@ -808,15 +961,14 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
                                                 onclick: move |_| {
                                                     let names: Vec<String> = {
                                                         let s = state.read();
-                                                        s.schema.selected_table_indices.iter()
-                                                            .filter_map(|&i| s.schema.schemas.get(i).map(|t| t.name.clone()))
+                                                        s.schema.selected_originals().into_iter()
                                                             .filter(|n| matches!(
-                                                                group_preview(&s.schema.schemas, &s.schema.strategy_overrides, &s.schema.group_columns, &s.schema.pass1_samples, n),
+                                                                group_preview(&s.schema.schemas, &s.schema.pass1_samples, n),
                                                                 GroupPreview::Groups(_)
                                                             ))
                                                             .collect()
                                                     };
-                                                    state.write().schema.group_columns.extend(names);
+                                                    choose_groups(state, &names, true);
                                                 },
                                                 span { class: "radio" }
                                                 span { class: "nm",
@@ -828,14 +980,8 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
                                             button {
                                                 class: "strat-btn",
                                                 onclick: move |_| {
-                                                    let names: Vec<String> = {
-                                                        let s = state.read();
-                                                        s.schema.selected_table_indices.iter()
-                                                            .filter_map(|&i| s.schema.schemas.get(i).map(|t| t.name.clone()))
-                                                            .collect()
-                                                    };
-                                                    let mut s = state.write();
-                                                    for n in names { s.schema.group_columns.remove(&n); }
+                                                    let names = state.read().schema.selected_originals();
+                                                    choose_groups(state, &names, false);
                                                 },
                                                 span { class: "radio" }
                                                 span { class: "nm",
@@ -853,15 +999,22 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
                                         span { style: "font-family:'JetBrains Mono',monospace;color:var(--fg-2);", "{group_parent}" }
                                         ": a 1:1 table with the same j2s_id. Switch it from that table (Column groups)."
                                     }
+                                } else if is_split_row {
+                                    // ── Companion of a split (#217): read-only ──
+                                    p { style: "font-size:var(--fs-sm);color:var(--fg-3);line-height:1.6;",
+                                        "Made by the split of "
+                                        span { style: "font-family:'JetBrains Mono',monospace;color:var(--fg-2);", "{group_parent}" }
+                                        ": it holds the columns that moved out of it. Set the strategy on that table."
+                                    }
                                 } else {
                                     // ── Single-table strategy ─────────────
                                     div { class: "strat-list",
                                         // Default (= no user override — keep auto-detected)
                                         button {
                                             class: if current_override.is_none() { "strat-btn on" } else { "strat-btn" },
-                                            onclick: move |_| {
-                                                let Some(name) = state.read().schema.schemas.get(idx).map(|t| t.name.clone()) else { return };
-                                                state.write().schema.strategy_overrides.remove(&name);
+                                            onclick: {
+                                                let name = sel_name.clone();
+                                                move |_| choose(state, std::slice::from_ref(&name), None)
                                             },
                                             span { class: "radio" }
                                             span { class: "nm",
@@ -873,9 +1026,9 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
                                         // JSONB separate
                                         button {
                                             class: if matches!(current_override, Some(UserOverride::Jsonb)) { "strat-btn on" } else { "strat-btn" },
-                                            onclick: move |_| {
-                                                let Some(name) = state.read().schema.schemas.get(idx).map(|t| t.name.clone()) else { return };
-                                                state.write().schema.strategy_overrides.insert(name, UserOverride::Jsonb);
+                                            onclick: {
+                                                let name = sel_name.clone();
+                                                move |_| choose(state, std::slice::from_ref(&name), Some("jsonb"))
                                             },
                                             span { class: "radio" }
                                             span { class: "nm",
@@ -887,9 +1040,9 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
                                         // Pivot
                                         button {
                                             class: if matches!(current_override, Some(UserOverride::Pivot)) { "strat-btn on" } else { "strat-btn" },
-                                            onclick: move |_| {
-                                                let Some(name) = state.read().schema.schemas.get(idx).map(|t| t.name.clone()) else { return };
-                                                state.write().schema.strategy_overrides.insert(name, UserOverride::Pivot);
+                                            onclick: {
+                                                let name = sel_name.clone();
+                                                move |_| choose(state, std::slice::from_ref(&name), Some("pivot"))
                                             },
                                             span { class: "radio" }
                                             span { class: "nm",
@@ -901,9 +1054,9 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
                                         // Skip
                                         button {
                                             class: if matches!(current_override, Some(UserOverride::Skip)) { "strat-btn on" } else { "strat-btn" },
-                                            onclick: move |_| {
-                                                let Some(name) = state.read().schema.schemas.get(idx).map(|t| t.name.clone()) else { return };
-                                                state.write().schema.strategy_overrides.insert(name, UserOverride::Skip);
+                                            onclick: {
+                                                let name = sel_name.clone();
+                                                move |_| choose(state, std::slice::from_ref(&name), Some("skip"))
                                             },
                                             span { class: "radio" }
                                             span { class: "nm",
@@ -921,12 +1074,10 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
                                                 r#type: "checkbox",
                                                 checked: groups_on,
                                                 disabled: !groups_on && !groups_available,
-                                                onchange: move |e| {
-                                                    let Some(name) = state.read().schema.schemas.get(idx).map(|t| t.name.clone()) else { return };
-                                                    if e.value() == "true" {
-                                                        state.write().schema.group_columns.insert(name);
-                                                    } else {
-                                                        state.write().schema.group_columns.remove(&name);
+                                                onchange: {
+                                                    let name = sel_name.clone();
+                                                    move |e: Event<FormData>| {
+                                                        choose_groups(state, std::slice::from_ref(&name), e.value() == "true");
                                                     }
                                                 },
                                             }
@@ -1065,6 +1216,52 @@ mod tests {
             });
         }
         s
+    }
+
+    /// #217: a new project is named after the source; a variant goes next to the TOML open.
+    #[test]
+    fn the_save_dialog_names_the_project_after_the_source() {
+        use std::path::Path;
+        let source = Path::new("/data/openfoodfacts-products.jsonl");
+        assert_eq!(
+            save_dialog(None, Some(source)),
+            (
+                "New project (a folder of this name is created)",
+                Some(Path::new("/data")),
+                "openfoodfacts-products.toml".to_string()
+            )
+        );
+        let open = Path::new("/p/off/off.toml");
+        assert_eq!(
+            save_dialog(Some(open), Some(source)),
+            (
+                "Save the strategies as",
+                Some(Path::new("/p/off")),
+                "off-2.toml".to_string()
+            )
+        );
+        assert_eq!(save_dialog(None, None).2, "json2sql.toml");
+    }
+
+    /// #217: a table a Skip removes keeps its buttons; a group table and a companion of the split are read-only.
+    #[test]
+    fn only_the_tables_of_the_pass1_can_be_set() {
+        let pass1 = vec![make_schema("p", None), make_schema("p_tags", Some("p"))];
+        let mut p = make_schema("p", None);
+        p.column_groups.push("p_kiwi".to_string());
+        let derived = vec![
+            p,
+            make_schema("p_kiwi", Some("p")),
+            make_schema("p_wide", Some("p")),
+        ];
+        assert_eq!(locked("p", &pass1, &derived), None);
+        assert_eq!(
+            locked("p_tags", &pass1, &derived),
+            None,
+            "removed by a Skip"
+        );
+        assert_eq!(locked("p_kiwi", &pass1, &derived), Some(Locked::Group));
+        assert_eq!(locked("p_wide", &pass1, &derived), Some(Locked::Split));
     }
 
     #[test]

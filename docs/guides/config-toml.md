@@ -1,7 +1,7 @@
 ---
 type: carte
 sujet: Config TOML, overrides de l'IHM et snapshot du schéma
-verified_at: 9cd4740
+verified_at: 7e65096
 files:
   - src/schema/config.rs
   - src/schema/persistence.rs
@@ -30,8 +30,8 @@ symbols:
   - apply_overrides
   - apply_overrides_complete
   - apply_config_file
-  - apply_toml_then_split
-  - load_snapshot_with_toml
+  - apply_config
+  - derive
   - apply_strategy_override
   - apply_suffix_columns_override
   - suffix_columns_already_applied
@@ -89,7 +89,7 @@ symbols:
   - apply_schema_config
   - save_schema_snapshot
   - apply_group_columns
-  - toml_column_group_tables
+  - apply_auto_groups
   - toml_snapshot
   - warn_if_other_source
   - SchemaConfig::snapshot_path
@@ -197,15 +197,20 @@ CLI : run_pipeline
     │     ├─ apply_column_groups (column_groups)
     │     └─ exclude_absorbed_children
     ├─ split (pass1::runner) : les tables larges et creuses que le TOML n'a pas réglées (voir finalisation.md)
-    └─ apply_group_columns (--group-columns, tables cochées du snapshot, column_groups = "auto" ;
-                            toml_column_group_tables relit le TOML : groupes propres, puis "auto")
+    └─ apply_group_columns → apply_auto_groups (grouping/auto.rs, partagé avec l'IHM) : --group-columns, tables
+                            cochées du snapshot, column_groups = "auto" ; jamais une table aux groupes propres
 
-IHM : Pass 1 (AnalysisScreen : run_before_split) ou Load (setup.rs : load_snapshot_with_toml → persistence::load)
-  apply_toml_then_split : apply_config_file (TOML du projet, s'il y en a un) → split_wide_tables
-    avertissements → SchemaState.config_warnings (bannière de Strategy) ; un TOML illisible laisse le schéma sans lui
-  AppState::load_snapshot (Load) ; changer de TOML recharge le snapshot (SchemaState.snapshot_path)
-  StrategyScreen : boutons Pivot / Jsonb / Skip → strategy_overrides ; Save → SchemaSnapshot → write_snapshot
-  build_effective_schemas → apply_user_overrides sur une copie → le worker reçoit les schémas effectifs
+IHM : Pass 1 (AnalysisScreen : run_before_split) ou Load (setup.rs : persistence::load → AppState::load_snapshot)
+  la Pass 1 est gardée telle quelle (#217 U2) ; derive en part sur une copie, avec le TOML gardé en mémoire :
+  apply_config (TOML du projet, s'il y en a un) → split_wide_tables
+    avertissements → SchemaState.config_warnings (bannière de Strategy) ; un TOML qui ne s'applique pas laisse le
+    schéma sans lui
+  changer de TOML recalcule le schéma depuis la Pass 1 en mémoire (rederive), sans relire le snapshot
+  StrategyScreen : boutons Pivot / Jsonb / Skip / Reset → `strategy` dans le TOML en mémoire (set_table_strategy,
+    toml_edit, commentaires gardés, toml_dirty) → rederive ; « Save project as » → save_project : le TOML (clé
+    snapshot ajoutée si absente) et la Pass 1 seule (AppState::pass1_snapshot) dans ce snapshot ; import refusé tant
+    que toml_dirty (#217 U4)
+  build_effective_schemas : copie du schéma dérivé (choix déjà appliqués), puis groupes cochés → le worker
 ```
 
 ## 3. Invariants et pièges
@@ -223,10 +228,12 @@ IHM : Pass 1 (AnalysisScreen : run_before_split) ou Load (setup.rs : load_snapsh
   ignoré sans bruit (snapshot rechargé avec son TOML, usage normal), un autre donne `AlreadyOverridden` (l'IHM gagne,
   comme dans `effective_strategy`). Côté IHM, `kept_toml_rebuild` : sur des colonnes déjà reconstruites par le TOML,
   Pivot et Columns sont refusés (avertissement sur stderr seulement : l'IHM ne l'affiche pas), Jsonb reconstruit.
-  Depuis #217, l'IHM y arrive dans un usage normal : un TOML `jsonb` sur `t`, puis Pivot cliqué sur `t`. Le Pivot
-  est ignoré, mais `strategy_overrides` le garde : Strategy montre Pivot, l'import fait Jsonb (suite de #217).
-  Autre limite : un snapshot enregistré par l'IHM est déjà coupé, et une grille du TOML y est refusée sur la table
-  `AutoSplit` (`InvalidOverride`, test `a_grid_of_the_toml_is_refused_on_a_snapshot_already_split`).
+  Depuis #217 U3, l'IHM n'y arrive plus : un clic Pivot remplace la `strategy` de `t` dans le TOML, il n'y a plus de
+  second override.
+  Autre limite : un snapshot enregistré par l'IHM avant #217 est déjà coupé, et une grille du TOML y est refusée sur
+  la table `AutoSplit` (`InvalidOverride`, test `a_grid_of_the_toml_is_refused_on_a_snapshot_already_split`) ; l'IHM
+  l'annonce au chargement (`SchemaState.snapshot_warning`, U5). Depuis #217 U4, l'IHM enregistre la Pass 1 seule
+  (`pass1.json`), avant le split : la limite ne touche plus que ces anciens snapshots.
   Vérifié en `--dry-run` sur les quatre enchaînements. **Limites** : `structured_pivot` / `suffix_columns` et
   `flatten` ne posent pas `toml_override`. Rejouer les mêmes `suffix_columns` sur un snapshot ne change rien
   (`suffix_columns_already_applied`, #163) ; d'autres suffixes donnent `InvalidOverride`. Un `pivot` posé ensuite sur

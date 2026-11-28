@@ -326,7 +326,7 @@ Définit les types de données fondamentaux du schéma :
   - `StructuredPivot(SuffixSchema)` : grille de suffixes, posée seulement par `suffix_columns` du TOML (#200)
   - `SiblingCollapse(SiblingSchema)` : fusion de tables sœurs en une table, une ligne par clé
   - `SiblingCollapseMulti(Vec<SiblingGroup>)` : fusion de tables sœurs en une table pivot par forme de clé
-  - `AutoSplit { stable_threshold, medium_keys, wide_table_name }` : tri par fréquence (split de la racine, ou d'une table enfant aux types mélangés) ; aussi l'identité d'une grille `suffix_columns`
+  - `AutoSplit { stable_threshold, medium_keys, wide_table_name }` (`medium_keys` partagé en `Arc` : copier un schéma ne recopie pas les 190 000 clés de la racine d'OpenFoodFacts) : tri par fréquence (split de la racine, ou d'une table enfant aux types mélangés) ; aussi l'identité d'une grille `suffix_columns`
   - `Flatten { prefix, max_depth }` : surcharge (TOML)
   - `Ignore` : table retirée de l'import (tables absorbées par une fusion de tables sœurs, `Skip`)
 - **`UserOverride`** : choix de l'IHM (`Columns`, `Pivot`, `Jsonb`, `Skip`, `Flatten`), prioritaire sur `InferredStrategy` ; `TableSchema::effective_strategy` donne la stratégie retenue

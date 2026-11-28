@@ -1401,7 +1401,7 @@ async fn test_pivot_identity_companion_split_no_real_child() {
                 ..
             } => {
                 assert_eq!(
-                    medium_keys.clone(),
+                    **medium_keys,
                     HashSet::from([
                         "calcium".to_string(),
                         "iron".to_string(),

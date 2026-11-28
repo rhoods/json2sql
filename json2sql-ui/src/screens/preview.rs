@@ -33,21 +33,17 @@ use crate::state::{AppScreen, AppState};
 pub fn PreviewScreen(mut state: Signal<AppState>) -> Element {
     use json2sql::schema::table_schema::{InferredStrategy, UserOverride};
 
+    // The choices are keys of the TOML (#217 U3); the tables it removes are only in the Pass 1.
     let (schemas_orig, strategy_overrides, group_columns) = {
         let s = state.read();
         (
             s.schema.schemas.clone(),
-            s.schema.strategy_overrides.clone(),
-            s.schema.group_columns.clone(),
+            crate::state::toml_strategies(&s.project.toml_doc),
+            crate::screens::grouped_tables(&s.schema.schemas),
         )
     };
 
-    let schemas = build_effective_schemas(
-        &schemas_orig,
-        &strategy_overrides,
-        &group_columns,
-        &state.read().schema.pass1_samples,
-    );
+    let schemas = build_effective_schemas(&schemas_orig);
 
     if schemas.is_empty() {
         return rsx! {
@@ -61,11 +57,8 @@ pub fn PreviewScreen(mut state: Signal<AppState>) -> Element {
     let mut right_collapsed: Signal<bool> = use_signal(|| false);
 
     let pg_schema = state.read().project.pg_schema.clone();
-    let idx = state
-        .read()
-        .schema
-        .last_selected_idx
-        .min(schemas.len().saturating_sub(1));
+    let idx = state.read().schema.last_position(&schemas);
+    let shown_names: Vec<String> = schemas.iter().map(|t| t.name.clone()).collect();
 
     let selected = &schemas[idx];
     let ddl = generate_ddl_preview(selected, &pg_schema);
@@ -81,8 +74,12 @@ pub fn PreviewScreen(mut state: Signal<AppState>) -> Element {
             }
         });
 
-    // Strategy diff — tables whose user override differs from the inferred strategy.
-    let diffs: Vec<DiffEntry> = schemas_orig.iter()
+    // The Pass 1 is read in place, never copied: on OpenFoodFacts it holds 15 900 tables (#217).
+    let (diffs, cascade_warnings, mut absorbed) = {
+        let s = state.read();
+        let pass1 = &s.schema.pass1_schemas;
+        // Strategy diff — tables whose user override differs from the inferred strategy.
+        let diffs: Vec<DiffEntry> = pass1.iter()
         .filter_map(|orig| {
             let ov = strategy_overrides.get(&orig.name)?;
             let matches_inferred = match ov {
@@ -104,15 +101,17 @@ pub fn PreviewScreen(mut state: Signal<AppState>) -> Element {
         })
         .collect();
 
-    // Real children removed by cascade from a Skip elsewhere — never chosen by the user
-    // directly, so they never surface in `diffs` above. Surfaced separately here so the
-    // user sees, before importing, everything a Skip took down with it (#47). Same for the
-    // children a Pivot/Jsonb parent absorbs (#130).
-    let (_removed, cascade_warnings) =
-        json2sql::schema::config::compute_skip_cascade(&schemas_orig, &strategy_overrides);
-    let mut absorbed: Vec<String> = absorbed_names(&schemas_orig, &strategy_overrides)
-        .into_iter()
-        .collect();
+        // Real children removed by cascade from a Skip elsewhere — never chosen by the user
+        // directly, so they never surface in `diffs` above. Surfaced separately here so the
+        // user sees, before importing, everything a Skip took down with it (#47). Same for the
+        // children a Pivot/Jsonb parent absorbs (#130).
+        let (_removed, cascade_warnings) =
+            json2sql::schema::config::compute_skip_cascade(pass1, &strategy_overrides);
+        let absorbed: Vec<String> = absorbed_names(pass1, &schemas_orig, &strategy_overrides)
+            .into_iter()
+            .collect();
+        (diffs, cascade_warnings, absorbed)
+    };
     absorbed.sort();
     let cascade_diffs: Vec<DiffEntry> = cascade_warnings
         .iter()
@@ -214,9 +213,9 @@ pub fn PreviewScreen(mut state: Signal<AppState>) -> Element {
                             show_checkboxes: false,
                             on_select_children: move |_| {},
                             on_select: move |(i, _): (usize, _)| {
-                                let mut s = state.write();
-                                s.schema.selected_table_indices = std::collections::HashSet::from([i]);
-                                s.schema.last_selected_idx = i;
+                                if let Some(name) = shown_names.get(i) {
+                                    state.write().schema.select_only(name);
+                                }
                             },
                         }
                     }
@@ -364,8 +363,18 @@ pub fn PreviewScreen(mut state: Signal<AppState>) -> Element {
                     "← Back to Strategies"
                 }
                 span { class: "grow" }
+                // The project must be saved before the import when its TOML changed (#217 U4)
+                if state.read().project.toml_dirty {
+                    span { style: "color:var(--warning);font-size:var(--fs-xs);margin-right:8px;",
+                        "The choices changed: save the project (Strategy › Save project as…) before the import"
+                    }
+                }
+                if state.read().schema.recomputing() {
+                    span { style: "color:var(--fg-3);font-size:var(--fs-xs);margin-right:8px;", "⟳ Recomputing the schema…" }
+                }
                 button {
                     class: "btn primary",
+                    disabled: state.read().project.toml_dirty || state.read().schema.recomputing(),
                     onclick: move |_| { state.write().screen = AppScreen::Import; },
                     "Start Import →"
                 }

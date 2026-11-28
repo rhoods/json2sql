@@ -13,8 +13,8 @@ path = "src/main.rs"
 json2sql = { path = ".." }
 
 # Desktop UI
-dioxus = { version = "0.6", features = ["desktop"] }
-rfd = { version = "0.14", default-features = false, features = ["tokio", "xdg-portal"] }
+dioxus = { version = "0.7", features = ["desktop"] }
+rfd = { version = "0.17", default-features = false, features = ["xdg-portal", "wayland"] }
 
 # Async runtime (needed for spawn + channels alongside Dioxus)
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "net", "io-util", "process"] }
@@ -33,6 +33,8 @@ zeroize = "1"
 # Config persistence
 directories-next = "2"
 toml = "0.8"
+# The TOML of the project, kept in memory and edited with its comments (#217); the version `toml` 0.8 already pulls
+toml_edit = "0.20"
 
 # Disk free-space probe (cross-platform: statvfs on Unix, GetDiskFreeSpaceEx on Windows)
 fs2 = "0.4"

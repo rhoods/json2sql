@@ -23,13 +23,13 @@ pub type ObservedKeys = IndexMap<String, ColumnStats>;
 /// The scalar keys of each table in `stats`, by JSON key. A PG array column (a field also seen as an
 /// array, #48) is not a scalar key; objects and arrays have no statistics.
 #[must_use]
-pub fn observed_keys_by_table(
-    stats: &[ColumnStats],
-) -> std::collections::HashMap<&str, ObservedKeys> {
+pub fn observed_keys_by_table<'a>(
+    stats: impl IntoIterator<Item = &'a ColumnStats>,
+) -> std::collections::HashMap<&'a str, ObservedKeys> {
     let mut by_table: std::collections::HashMap<&str, ObservedKeys> =
         std::collections::HashMap::new();
     for stat in stats
-        .iter()
+        .into_iter()
         .filter(|s| !matches!(s.pg_type, PgType::Array(_)))
     {
         by_table

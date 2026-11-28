@@ -35,7 +35,7 @@ json2sql-ui/assets/
 - L'état de navigation (`screen: AppScreen`)
 - La config PostgreSQL (`pg: PgConfig`)
 - Les résultats de Pass 1 (`schemas`, `pass1_progress`, métadonnées)
-- Les overrides utilisateur (`strategy_overrides: HashMap<String, WideStrategy>`)
+- Le TOML du projet (`ProjectState.toml_doc`), où l'écran Strategy écrit les choix de l'utilisateur (#217) ; plus de `strategy_overrides`
 - L'état de Pass 2 (`pass2_progress`)
 - Le handle d'annulation (`abort_handle: Option<tokio::task::AbortHandle>`)
 
@@ -55,12 +55,16 @@ Méthodes de lifecycle :
 - `load_snapshot()` / `clear_snapshot()` — charge/efface un schéma sauvegardé
 
 Fonctions du TOML (#217, `state/mod.rs`) :
-- `apply_toml_then_split(...)` — le TOML du projet (`ProjectState.schema_config`, gardé dans `last_project.toml`), puis le split des tables larges : appelée à la fin de la Pass 1 (`AnalysisScreen`) ; le split a lieu même si le TOML échoue
-- `load_snapshot_with_toml(path, toml, registry)` — charge un snapshot puis appelle `apply_toml_then_split` ; Setup s'en sert au Load et quand le TOML change (`SchemaState.snapshot_path`). Les avertissements vont dans `SchemaState.config_warnings` (bannière de Strategy)
+- `read_toml_doc(path)` — lit le TOML du projet (`ProjectState.schema_config`, gardé dans `last_project.toml`) en document, gardé dans `ProjectState.toml_doc` ; refusé s'il n'est pas du TOML ou pas une config de schéma
+- `project_snapshot(toml_path, doc)` — le snapshot que nomme la clé `snapshot` du TOML, s'il existe : charger un TOML dans Setup ouvre ce projet (sa Pass 1 sans la relire) ; sans lui, la Pass 1 se lance par « Start Analysis » (#217 U4)
+- `AppState::check_source` / `AppState::source_changed` — l'empreinte du fichier source (taille, date) : un snapshot fait sur un autre fichier, ou une source choisie après la Pass 1, donnent `SchemaState.source_warning`, affiché dans Setup et Strategy ; un projet ouvert sans source reprend celle de son snapshot. Le TOML du projet reste
+- `derive(pass1_schemas, pass1_stats, toml, registry)` — le schéma montré : une copie de la Pass 1 (ou du snapshot), puis le TOML, puis le split des tables larges ; le split a lieu même si le TOML échoue. La Pass 1 (`SchemaState.pass1_schemas`, `pass1_stats`, partagés en `Arc<[…]>` : `rederive` ne les copie pas sur le fil de l'interface) n'est jamais modifiée
+- `rederive(state)` (`screens/common/overrides.rs`) — lance `derive` hors du rendu après une Pass 1, un Load ou un changement de TOML, et pose le résultat (`SchemaState::set_derived`). Les avertissements vont dans `SchemaState.config_warnings` (bannière de Strategy)
 
 Méthodes de sélection (sur `SchemaState`, champ `schema: SchemaState`) :
-- `apply_click(i, ctrl)` — clic simple ou Ctrl+clic : sélectionne `i` seul, ou toggle dans la sélection existante
-- `apply_shift_click(i, anchor, visible_indices)` — Shift+clic : remplace la sélection par la plage `[anchor..i]` restreinte aux indices visibles
+- `apply_click(name, ctrl)` — clic simple ou Ctrl+clic : sélectionne la table seule, ou l'ajoute / la retire de la sélection (par nom, #217)
+- `apply_shift_click(name, anchor, visible)` — Shift+clic : remplace la sélection par les tables visibles entre `anchor` et `name`, dans l'ordre affiché
+- `selected_positions(list)` / `last_position(list)` — positions de la sélection dans la liste qu'un écran affiche, au rendu
 - `apply_sibling_merge(key_col_name)` — appelle `build_keyed_pivot_from_siblings` sur la sélection courante, écrit `KeyedPivot`/`MultiKeyedPivot` sur le parent et `Ignore` sur les siblings absorbés, reset la sélection sur le parent
 
 Fonctions libres :
@@ -112,12 +116,13 @@ Puis les tables de `group_columns` (cases « Column groups », #91) sont découp
 
 Appelé par `analysis.rs`, `preview.rs`, `import.rs`, et `strategy.rs`.
 
-### Groupes de colonnes (#91)
-- `splittable_tables(schemas, overrides)` : les tables que les noms permettent de découper ; la case « Column groups » de Setup (`ProjectState.group_columns`, sauvée dans `last_project.toml`) les coche toutes après la Pass 1 ou le chargement d'un snapshot.
-- `display_schemas(schemas, overrides, group_columns)` : la liste de l'écran Strategy. Les tables d'origine gardent leurs index (une table découpée y est montrée sans ses colonnes déplacées), les tables de groupe viennent après ; l'arbre les place sous leur parent, en lecture seule.
-- `group_preview(schemas, overrides, group_columns, samples, table)` : les tables de groupe d'une table (`PreviewGroup` : colonnes, candidats à confirmer, fusion confirmée par les données), ou la raison de leur absence ; calculé avec les autres tables cochées, pour montrer les noms de l'import.
-- `samples` est `SchemaState.pass1_samples` : les échantillons du Pass 1, remplis par l'écran Analysis ou par le chargement d'un snapshot, écrits par « Save schema ». Toutes ces fonctions les prennent, pour que l'aperçu et l'import appliquent les mêmes fusions.
-- Les cases cochées vivent dans `SchemaState.group_columns`, sont écrites par « Save schema » (`SchemaSnapshot.group_columns`) et relues par `load_snapshot`.
+### Groupes de colonnes (#91, #217)
+- La case « Column groups » de Setup (`ProjectState.group_columns`, sauvée dans `last_project.toml`) est un réglage global, comme `--group-columns` : `derive` donne les groupes automatiques à toute table sans clé `column_groups` dans le TOML (`apply_auto_groups`, #217).
+- Les cases de l'écran Strategy écrivent dans le TOML du projet (`set_table_groups`) : `column_groups = "auto"` pour cocher, la clé retirée pour décocher ; avec la case de Setup, décocher écrit `column_groups = {}` (le refus), et retire aussi des groupes écrits à la main.
+- `display_schemas(schemas, pass1)` : la liste de l'écran Strategy ; le schéma dérivé, où chaque table de groupe suit sa table mère, puis les tables de la Pass 1 que le TOML retire. `grouped_tables(schemas)` : les tables découpées (badge `groups`).
+- `group_preview(schemas, samples, table)` : les tables de groupe d'une table déjà découpée, ou celles que ses noms donneraient (`PreviewGroup` : colonnes, candidats à confirmer, fusion confirmée par les données), ou la raison de leur absence.
+- `samples` est `SchemaState.pass1_samples` : les échantillons du Pass 1, remplis par l'écran Analysis ou par le chargement d'un snapshot, écrits dans `pass1.json` au premier « Save » du projet.
+- Un ancien snapshot de l'IHM garde les tables cochées (`SchemaSnapshot.group_columns`) et ses choix (`strategy_overrides`) : `load_snapshot` les écrit dans le TOML (`"auto"`, `strategy`) et marque le projet modifié (`ProjectState.toml_dirty`).
 
 ### `compute_last_child(schemas) -> Vec<bool>`
 Pour chaque table, indique si aucune table ultérieure ne partage le même parent.  
@@ -239,7 +244,7 @@ Layout trois panneaux `.split-3` (25/45/30) :
 - Centre : liste des colonnes de la table sélectionnée (`table.t`, 2 colonnes : nom / type).
 - Droite : `StrategyConfigurator`.
 
-Top bar `.subbar` : breadcrumb + stats + bouton "Save schema" (rfd).
+Top bar `.subbar` : breadcrumb + stats + boutons « Save » et « Save as… » (rfd, #217) : `save_project_ui` choisit le TOML (celui ouvert ; sans lui, un nouveau dossier projet par `new_project_toml` ; une variante pour Save as…), puis `save_to` → `save_project` écrit le TOML (clé `snapshot` ajoutée si absente) et `pass1.json` (la Pass 1 seule, `AppState::pass1_snapshot`) seulement quand `SchemaState.pass1_file` n'est pas déjà ce fichier ; tant que le TOML est modifié (`toml_dirty`), le bouton est mis en avant et « Start Import » de Preview est désactivé.
 
 **Sélection de tables** (multi-select implicite — actif dès 2 tables sélectionnées) :
 - **Clic simple** — sélectionne la table seule, met à jour l'ancre Shift.

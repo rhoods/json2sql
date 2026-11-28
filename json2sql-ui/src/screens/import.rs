@@ -119,12 +119,7 @@ pub fn ImportScreen(mut state: Signal<AppState>) -> Element {
                     s.project.pg.port,
                     s.project.pg.database.clone(),
                     s.project.pg.username.clone(),
-                    crate::screens::build_effective_schemas(
-                        &s.schema.schemas,
-                        &s.schema.strategy_overrides,
-                        &s.schema.group_columns,
-                        &s.schema.pass1_samples,
-                    ),
+                    crate::screens::build_effective_schemas(&s.schema.schemas),
                     s.project.drop_existing,
                     s.project.anomaly_dir.clone(),
                     s.project.pg_schema.clone(),
@@ -324,7 +319,7 @@ pub fn ImportScreen(mut state: Signal<AppState>) -> Element {
 
         // Keep the kill handle while the process lives, so Cancel still reaches it.
         if state.read().worker_kill.has_exited() {
-            state.write().worker_kill = WorkerKillHandle::default();
+            state.write().worker_exited();
         }
     });
 

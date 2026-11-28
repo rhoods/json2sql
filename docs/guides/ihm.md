@@ -1,7 +1,7 @@
 ---
 type: carte
 sujet: IHM, état, écrans, composants, persistance du projet
-verified_at: 7c755c8
+verified_at: 7e65096
 files:
   - json2sql-ui/src/main.rs
   - json2sql-ui/src/state/
@@ -21,11 +21,23 @@ symbols:
   - absorbed_names
   - AppState
   - AppState::cancel
+  - AppState::start_analysis
+  - AppState::worker_exited
   - AppState::load_snapshot
   - pass1_registry_config
   - split_wide_tables
-  - apply_toml_then_split
-  - load_snapshot_with_toml
+  - derive
+  - read_toml_doc
+  - rederive
+  - SchemaState::set_pass1
+  - SchemaState::set_derived
+  - SchemaState::selected_positions
+  - SchemaState::last_position
+  - SchemaState::selected_originals
+  - SchemaState::next_generation
+  - SchemaState::set_derived_for
+  - set_table_strategy
+  - toml_strategies
   - run_before_split
   - run_parallel_before_split
   - AppState::clear_snapshot
@@ -55,7 +67,14 @@ symbols:
   - use_elapsed_timer
   - build_effective_schemas
   - display_schemas
-  - splittable_tables
+  - grouped_tables
+  - set_table_groups
+  - save_project
+  - new_project_toml
+  - AppState::pass1_snapshot
+  - AppState::check_source
+  - AppState::source_changed
+  - project_snapshot
   - group_preview
   - skip_cascade_names
   - build_table_rows
@@ -101,8 +120,9 @@ L'IHM est une application Dioxus de bureau. Tout son état tient dans un seul `A
 `Signal<AppState>` que chaque écran reçoit. Elle fait tourner la Pass 1 **dans son propre processus**
 (`AnalysisScreen` appelle `run_before_split` ou `run_parallel_before_split`, puis applique le TOML du projet et le
 split, #217), puis confie la Pass 2 à un **sous-processus**, `json2sql-worker`
-(`ImportScreen` appelle `spawn_worker` avec un `WorkerConfig`). Entre les deux, l'utilisateur choisit des stratégies
-(overrides) et des groupes de colonnes, appliqués à une copie des schémas par `build_effective_schemas`.
+(`ImportScreen` appelle `spawn_worker` avec un `WorkerConfig`). Entre les deux, l'utilisateur choisit des stratégies,
+et des groupes de colonnes, écrits dans le TOML du projet (`strategy`, `column_groups = "auto"`) et appliqués par
+`derive` comme dans la CLI (#217).
 
 ## 1. Où intervenir
 
@@ -115,15 +135,15 @@ split, #217), puis confie la Pass 2 à un **sous-processus**, `json2sql-worker`
 | Nouvelle stratégie ou nouvel override | badges : `strategy_label`, `strategy_badge`, `user_override_badge` ; boutons de `StrategyScreen` ; interrupteurs de `SetupScreen` | oui pour les badges (`match` sans cas par défaut), **non** pour les boutons et interrupteurs |
 | Nouvel événement de progression | `ProgressEvent`, `AppState::apply_progress_event` | oui (`match` sans cas par défaut) |
 | Nouveau style | une classe dans `assets/styles.css`, chargée par `design_css` | **non** : les classes sont des chaînes |
-| Liste de tables, sélection | `build_table_rows` (ce qui s'affiche), `TableListPanel` (l'affichage), `SchemaState::apply_click`, `SchemaState::apply_shift_click`, `select_children_visible` (la sélection) | non : sélection par index (§ 3) |
-| Ce que montrent Strategy, Preview et l'import | `build_effective_schemas`, `display_schemas`, `splittable_tables`, `group_preview` | non |
+| Liste de tables, sélection | `build_table_rows` (ce qui s'affiche), `TableListPanel` (l'affichage), `SchemaState::apply_click`, `SchemaState::apply_shift_click`, `select_children_visible` (la sélection, par nom de table) | non : les positions viennent des noms au rendu (§ 3) |
+| Ce que montrent Strategy, Preview et l'import | `derive` (choix et groupes appliqués), `build_effective_schemas`, `display_schemas`, `grouped_tables`, `group_preview` | non |
 
 Les écrans, un par variante d'`AppScreen` :
 
 | `AppScreen` | Composant | On y arrive depuis |
 |---|---|---|
 | `Setup` | `SetupScreen` (`setup.rs`) | le démarrage ; `AppState::cancel` (depuis Analysis, Import, Resume) ; le fil d'Ariane de Strategy et Preview, **sans** `AppState::cancel` |
-| `Analysis` | `AnalysisScreen` (`analysis.rs`) | Setup « Start Analysis » ; Strategy « ‹ Analysis » (relance la Pass 1) |
+| `Analysis` | `AnalysisScreen` (`analysis.rs`) | Setup « Start Analysis » (`AppState::start_analysis`, relance la Pass 1) ; Strategy « ‹ Analysis » (garde la Pass 1 finie, #140) |
 | `Strategy` | `StrategyScreen` (`strategy.rs`) | Analysis « Review schema » ; Setup quand un snapshot est chargé ; Preview |
 | `Preview` | `PreviewScreen` (`preview.rs`) | Strategy « Preview SQL schema » ; le fil d'Ariane d'Import |
 | `Import` | `ImportScreen` (`import.rs`) | Preview « Start Import » ; Resume « Reprendre » |
@@ -138,14 +158,27 @@ main : CSS (design_css) + scripts, fenêtre
        ├─ find_active_socket : un worker tourne encore → AppScreen::Resume
        └─ match sur AppScreen (sans cas par défaut) → un écran, qui reçoit le Signal<AppState>
 
-SetupScreen : chaque champ modifié → try_save ; TOML (Schema config) lu au choix, chemin dans ProjectState ;
-             snapshot → load_snapshot_with_toml → apply_toml_then_split (TOML, puis split_wide_tables aux seuils de
-             pass1_registry_config, #200, #217) → AppState::load_snapshot ; changer de TOML recharge le snapshot
+SetupScreen : chaque champ modifié → try_save ; TOML (Schema config) lu au choix par read_toml_doc, gardé en
+             document (ProjectState.toml_doc, chemin dans schema_config) ; ouvrir un projet : son pass1.json
+             (project_snapshot, clé snapshot du TOML) → AppState::load_snapshot (couche Pass 1, check_source : source
+             reprise, ou avertissement d'empreinte) → rederive ; sans pass1.json → rederive, Pass 1 par Start Analysis
+             (#217 U4) ; changer de source → AppState::source_changed (le TOML reste, avertissement)
   └─ AnalysisScreen : Pass 1 dans l'IHM (Pass1Config + pass1_registry_config → run_before_split /
-       run_parallel_before_split → apply_toml_then_split) ; avertissements du TOML → config_warnings
+       run_parallel_before_split) → SchemaState::set_pass1, puis derive ; avertissements du TOML → config_warnings
        ├─ ProgressEvent → AppState::apply_progress_event
-       └─ résultat → SchemaState (schemas, échantillons…) ; cases des groupes : splittable_tables
-  └─ StrategyScreen : overrides et groupes dans SchemaState ; liste : display_schemas → build_table_rows → TableListPanel
+       └─ résultat → SchemaState (schemas, échantillons…) ; groupes automatiques dans derive (case de Setup,
+          column_groups = "auto" du TOML)
+
+Trois couches de SchemaState (#217 U2) :
+  pass1_schemas, pass1_stats   la Pass 1 ou le snapshot, avant le TOML et le split : jamais modifiés ; partagés
+                               (Arc), rederive les passe au calcul sans les copier
+  ProjectState.toml_doc        le TOML du projet en mémoire (vide sans TOML)
+  schemas, stats               dérivés : derive (copie de la Pass 1 → TOML → split_wide_tables), lancé hors du
+                               rendu par rederive (spawn_blocking) et posé par SchemaState::set_derived
+  └─ StrategyScreen : boutons Pivot / Jsonb / Skip / Reset → choose (set_table_strategy dans ProjectState.toml_doc,
+       puis rederive, #217 U3) ; badges : toml_strategies ; cases des groupes → choose_groups (set_table_groups :
+       "auto", {} avec la case de Setup) ;
+       liste : display_schemas (dérivé, groupes, puis tables de la Pass 1 que le TOML retire) → build_table_rows
   └─ PreviewScreen : DDL de build_effective_schemas
   └─ ImportScreen : WorkerConfig (schemas = build_effective_schemas) → spawn_worker
        ├─ config sur stdin, mot de passe dans J2S_PG_PASSWORD
@@ -173,21 +206,23 @@ AppState::cancel : arrête la Pass 1 ou le worker (WorkerKillHandle), SchemaStat
 
 **Remises à zéro.**
 
-- **`SchemaState::clear` remet les champs un par un**, pas avec `Default`. Un nouveau champ de `SchemaState` est
-  signalé dans `Default` (un littéral), pas dans `SchemaState::clear` : oublié là, il garde la valeur de l'analyse
-  précédente après `AppState::cancel` ou `AppState::clear_snapshot`.
+- **`SchemaState::clear` repart de `Default`** (dérivé, #217) : un nouveau champ de `SchemaState` est remis à zéro
+  par `AppState::cancel` et `AppState::clear_snapshot` sans rien écrire de plus.
 - **Changer d'écran ne remet rien à zéro.** Seul `AppState::cancel` le fait. Le fil d'Ariane « Setup » de Strategy
   et de Preview change seulement `screen`. Si l'utilisateur choisit alors un autre fichier et relance l'analyse,
-  `AnalysisScreen` remplace les schémas mais garde les overrides, la sélection et les cases des groupes (si
-  l'option « Column groups » est décochée). Les overrides, rangés par nom de table, s'appliquent en silence aux
-  tables du nouveau fichier qui portent le même nom.
+  `AnalysisScreen` remplace les schémas mais garde le TOML du projet (choix et groupes) et la sélection. Les choix du TOML, rangés par nom de table, s'appliquent aux tables du
+  nouveau fichier qui portent le même nom : c'est voulu depuis #217 (le TOML est le projet), et une table absente
+  donne un avertissement `UnknownTable`.
 
-**Sélection par index.** La sélection (`selected_table_indices`, `last_selected_idx`) est une liste de positions,
-pas de noms. Or les écrans indexent des listes différentes :
+**Sélection par nom (#217 U2).** La sélection (`selected_tables`, `last_selected`) garde des noms de table : un
+schéma dérivé de nouveau (TOML changé) peut ajouter ou retirer des tables, ce qui décalerait des positions. Chaque
+écran traduit les noms en positions de la liste qu'il affiche, au rendu (`SchemaState::selected_positions`,
+`SchemaState::last_position`) :
 
-- Strategy indexe `display_schemas` : les tables d'origine, puis les tables de groupe ajoutées à la fin ;
-- Preview indexe `build_effective_schemas`, qui retire les tables Skip : la même position y désigne une autre table ;
-- `select_children_visible` reçoit les tables d'origine, sans les tables de groupe.
+- Strategy affiche `display_schemas` : les tables d'origine, puis les tables de groupe ajoutées à la fin ;
+- Preview affiche `build_effective_schemas`, qui retire les tables Skip ;
+- les boutons de stratégie ne prennent que les tables du schéma dérivé (`SchemaState::selected_originals`), pas les
+  tables de groupe.
 
 Une position qui sort de la liste fait paniquer l'écran (corrigé pour Strategy dans `e6b5fa6`, en filtrant les
 positions trop grandes). Toute nouvelle liste affichée doit dire quelle liste elle indexe.
@@ -288,12 +323,12 @@ Vues en écrivant la fiche, pas tranchées.
    `verbose_logs` n'est pas sauvé ; `temp_dir` est sauvé et relu, mais aucun écran ne le règle et `WorkerConfig`
    ne le transmet pas.
 2. **Navigation sans règle de remise à zéro.** Le fil d'Ariane « Setup » fait `AppState::cancel` depuis Analysis et
-   Import, mais pas depuis Strategy et Preview. « ‹ Analysis » relance la Pass 1, y compris après un snapshot. Lu
-   dans le code, pas reproduit : `resume_socket` reste rempli après un import terminé, donc Import → Preview →
-   Import tenterait de se reconnecter à l'ancien worker au lieu d'en lancer un. Voir aussi #70.
-3. **`SchemaState::clear` recopie `Default` champ par champ.** `AppState::load_snapshot` ne relit pas
-   `overflow_warnings`, pourtant écrit dans le snapshot : les avertissements de débordement disparaissent au
-   rechargement.
+   Import, mais pas depuis Strategy et Preview. Voir aussi #70. Réglé par #217 (U1) : « ‹ Analysis » ne relance
+   plus la Pass 1 (seul « Start Analysis » la remet à zéro, `AppState::start_analysis`), et `resume_socket` est vidé
+   avec le worker à la fin de l'import (`AppState::worker_exited`).
+3. ~~**`SchemaState::clear` recopie `Default` champ par champ.**~~ Il repart de `Default` depuis #217.
+   `AppState::load_snapshot` ne relit pas `overflow_warnings`, pourtant écrit dans le snapshot : les avertissements
+   de débordement d'un snapshot déjà coupé disparaissent au rechargement (le split au chargement donne les siens).
 4. ~~**Un champ jamais écrit.**~~ `config_warnings` de `SchemaState` est rempli depuis #217 par le TOML du projet
    (Pass 1 ou Load) : la bannière de Strategy l'affiche. (`absorbed_names` est désormais calculé, #130.)
 5. **Hooks après un `return` anticipé** dans `PreviewScreen` (§ 3).
@@ -302,5 +337,5 @@ Vues en écrivant la fiche, pas tranchées.
    une fonction `theme::css()` et le sélecteur de répertoire temporaire, qui n'existent plus ; `UserOverride` y est
    absent.
 
-Déjà suivi ailleurs : les seuils de la Pass 1 (#112) ; la sélection par index, les boutons et interrupteurs écrits un
-par un, la notice « CLI only » et l'ergonomie générale (#94).
+Déjà suivi ailleurs : les seuils de la Pass 1 (#112) ; les boutons et interrupteurs écrits un par un, la notice
+« CLI only » et l'ergonomie générale (#94).

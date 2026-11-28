@@ -1,7 +1,7 @@
 ---
 type: carte
 sujet: Groupes de colonnes, proposition (--suggest) et application (TOML, --group-columns, IHM)
-verified_at: 9cd4740
+verified_at: 7e65096
 files:
   - src/schema/grouping/
   - src/schema/column_groups.rs
@@ -97,14 +97,17 @@ symbols:
   - apply_schema_config
   - save_schema_snapshot
   - apply_group_columns
-  - toml_column_group_tables
+  - apply_auto_groups
+  - toml_group_tables
   - is_auto
   - apply_overrides_complete
   - apply_user_overrides
   - build_effective_schemas
   - display_schemas
   - group_preview
-  - splittable_tables
+  - grouped_tables
+  - derive
+  - set_table_groups
   - insert_object
   - write_group_rows
   - column_value
@@ -149,7 +152,7 @@ plusieurs familles n'est confirmé que si un **signal de données** (tableau ci-
 | Nom des tables de groupe | `group_table_name` (`naming.rs`), `avoid_taken_names` | non |
 | Tables proposées | `eligible`, puis les filtres de `suggest` et de `name_proposals` (§ 3) | non |
 | Échantillon | Pass 1 : `samples_of_rows` ; `--suggest` : `sample_tables` ; stocké : `StoredSample` (§ 4) | non pour le snapshot |
-| IHM | `build_effective_schemas`, `display_schemas`, `group_preview`, `splittable_tables` (`overrides.rs`) | non |
+| IHM | cases de Strategy → `set_table_groups` (TOML du projet) ; `derive` → `apply_auto_groups` ; `display_schemas`, `grouped_tables`, `group_preview` (`overrides.rs`) | non |
 | Écriture en Pass 2 | `write_group_rows` (`insert.rs`) | non |
 | Stratégie qui accepte ou non les groupes | `TableSchema::takes_column_groups`, voir [ajouter-une-strategie.md](ajouter-une-strategie.md) | non |
 
@@ -172,8 +175,9 @@ CLI : post_process_schema (pipeline.rs)
   ├─ save_schema_snapshot                       ← avant le TOML : ni groupes du TOML, ni groupes automatiques
   ├─ apply_schema_config → apply_overrides_complete → apply_column_groups (TOML), reindex_stats
   ├─ split (pass1::runner)                      ← les groupes du TOML passent avant, ceux de --group-columns après
-  └─ apply_group_columns (--group-columns, tables cochées dans le snapshot de l'IHM, ou column_groups = "auto"
-     (is_auto, 217b) ; sauf tables dont le TOML a leurs propres column_groups : toml_column_group_tables)
+  └─ apply_group_columns → apply_auto_groups (auto.rs, la même règle pour l'IHM, dans derive, #217) :
+     --group-columns (IHM : la case de Setup), tables cochées dans un ancien snapshot de l'IHM, ou column_groups =
+     "auto" (is_auto, 217b) ; sauf tables dont le TOML a leurs propres column_groups ou {} (toml_group_tables)
        └─ apply_name_groups (auto.rs)
             ├─ name_proposals : tables eligible, pas déjà découpées, triées par nom
             │    └─ proposal_for(table, signals_of(table, échantillon Pass 1))

@@ -367,7 +367,7 @@ pub enum InferredStrategy {
     AutoSplit {
         stable_threshold: f64,
         /// Pre-computed set of the keys written to the _wide table in Pass 2.
-        medium_keys: std::collections::HashSet<String>,
+        medium_keys: std::sync::Arc<std::collections::HashSet<String>>,
         /// `PostgreSQL` name of the companion wide table, e.g. "`products_wide`".
         wide_table_name: String,
     },

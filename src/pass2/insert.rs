@@ -715,6 +715,8 @@ mod tests {
             stable_threshold: 0.1,
             medium_keys: ["fat", "fat_100g", "fat_prepared_100g", "salt_100g"]
                 .map(str::to_string)
+                .into_iter()
+                .collect::<std::collections::HashSet<_>>()
                 .into(),
             wide_table_name: "t_pivot".to_string(),
         };
@@ -757,7 +759,7 @@ mod tests {
         parent.columns.push(column("a", "a", PgType::Text));
         parent.inferred_strategy = InferredStrategy::AutoSplit {
             stable_threshold: 0.1,
-            medium_keys: ["m".to_string()].into(),
+            medium_keys: std::sync::Arc::new(["m".to_string()].into()),
             wide_table_name: "t_wide".to_string(),
         };
         let mut wide = TableSchema::new("t_wide".to_string(), vec!["t_wide".to_string()], 1);
