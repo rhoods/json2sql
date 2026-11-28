@@ -11,7 +11,8 @@
 //! stratégie donnée. `finalizer/` décide *quelle* stratégie appliquer à chaque table.
 //!
 //! Fonctions :
-//! - fn `suggest_wide_strategy` — Pivot si les valeurs sont homogènes en type, sinon Jsonb.
+//! - fn `suggest_wide_strategy` — Pivot si les valeurs sont homogènes en type, sinon Jsonb, que le split traduit
+//!   en `AutoSplit` (#200).
 //! - fn `apply_wide_strategy_columns` — dispatch principal : reconstruit les colonnes selon la
 //!   stratégie (Pivot/Jsonb/`StructuredPivot` appliqués ici ; les autres le sont ailleurs).
 //! - fn `apply_pivot_columns` — colonnes `(key, value)` avec type élargi.
@@ -44,7 +45,8 @@ use crate::error::{J2sError, Result};
 /// `KeyShape::Numeric` / `KeyShape::IsoLang` rather than Slug or Mixed.
 const KEY_SHAPE_DOMINANT_RATIO: f64 = 0.8;
 
-/// Determine whether a wide table's values are type-homogeneous (→ Pivot) or not (→ Jsonb).
+/// Determine whether a wide table's values are type-homogeneous (→ Pivot) or not (→ Jsonb). The split reads any
+/// answer but Pivot as `AutoSplit` (#200).
 pub fn suggest_wide_strategy(observed: &ObservedKeys) -> InferredStrategy {
     let mut has_string = false;
     let mut has_numeric = false;

@@ -129,7 +129,8 @@ pub enum KeyShape {
 /// Metadata for a `SiblingCollapse` table (sibling tables collapsed into one).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SiblingSchema {
-    /// Name of the column that holds the original sibling key (e.g. "`key_id`", "`lang_code`", "key")
+    /// Name of the column that holds the original sibling key: `key`, or `j2s_key` when a sibling already has a `key`
+    /// field
     pub key_col_name: String,
     /// Detected shape of the sibling keys
     pub key_shape: KeyShape,
@@ -195,9 +196,9 @@ pub enum InferredStrategy {
 
     /// EAV pivot: rotates dynamic keys into rows — `(key TEXT, value <type>)` instead of one column per key.
     ///
-    /// Trigger: more than `wide_column_threshold` distinct keys (default **100**, CLI flag
-    /// `--wide-column-threshold`), all values share a compatible `PostgreSQL` type (detected by
-    /// `suggest_wide_strategy`: if values mix TEXT + FLOAT + BOOL → `Jsonb` instead).
+    /// Trigger: a child table with more than `wide_column_threshold` scalar columns (default **15**, CLI flag
+    /// `--wide-column-threshold`), sparse, whose values all share one `PostgreSQL` type category (detected by
+    /// `suggest_wide_strategy`; mixed types → `AutoSplit` by key frequency instead, #200).
     ///
     /// JSON input (3 products, each with the same nutrient keys):
     /// `[{"name":"Nutella","nutrients":{"energy":250,"fat":12,"salt":0.3}}, ...]`
@@ -218,9 +219,8 @@ pub enum InferredStrategy {
 
     /// Store the entire object as a single `JSONB` column.
     ///
-    /// Trigger (two independent paths):
-    /// - Wide table (> `wide_column_threshold`, default **100**) with heterogeneous value types
-    ///   (e.g. INTEGER + TEXT + BOOL in the same object) → `Pivot` is not possible.
+    /// Never chosen by the split of the wide tables (#200). Two paths:
+    /// - `strategy = "jsonb"` in the TOML, or the user's choice in the UI.
     /// - Any table exceeding the `PostgreSQL` hard limit of **1600** total columns after `finalize()`
     ///   → forced by `apply_column_limit_guard` regardless of the wide threshold.
     ///
@@ -283,7 +283,7 @@ pub enum InferredStrategy {
     /// ```text
     /// CREATE TABLE images (
     ///     j2s_parent_id  BIGINT,
-    ///     key_id         TEXT NOT NULL, -- "front" | "back" | "top"
+    ///     key            TEXT NOT NULL, -- "front" | "back" | "top"
     ///     url            TEXT,
     ///     w              INTEGER,
     ///     h              INTEGER        -- NULL for "top" (field absent in that sibling)
@@ -316,7 +316,7 @@ pub enum InferredStrategy {
     /// -- Numeric group
     /// CREATE TABLE media_key_num (
     ///     j2s_parent_id  BIGINT,
-    ///     key_id         INTEGER NOT NULL, -- 1, 2
+    ///     key            INTEGER NOT NULL, -- 1, 2
     ///     url            TEXT,
     ///     size           INTEGER
     /// );
@@ -325,7 +325,7 @@ pub enum InferredStrategy {
     /// -- Text group
     /// CREATE TABLE media_key_txt (
     ///     j2s_parent_id  BIGINT,
-    ///     key_id         TEXT NOT NULL,   -- "front"
+    ///     key            TEXT NOT NULL,   -- "front"
     ///     url            TEXT,
     ///     size           INTEGER
     /// );
@@ -336,8 +336,8 @@ pub enum InferredStrategy {
     /// Root table split: bi-modal key frequency → main table (stable columns) + `{name}_wide`
     /// EAV companion (every other scalar key, however rare: none is dropped, #200).
     ///
-    /// Trigger: root table (no parent) with > `wide_column_threshold` distinct keys (default
-    /// **100**) AND object children, where key frequencies form two clusters: many always-present
+    /// Trigger: root table (no parent) with > `wide_column_threshold` scalar columns (default
+    /// **15**), where key frequencies form two clusters: many always-present
     /// keys + many rarely-present keys.
     /// - freq ≥ `stable_threshold` → regular column on main table
     /// - freq < `stable_threshold` → EAV row in `{name}_wide`

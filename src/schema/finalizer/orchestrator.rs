@@ -33,6 +33,8 @@ pub struct SchemaFinalizer {
     /// When `true`, `run()` applies the PG column-limit guard and returns `OverflowWarning`s.
     /// Set to `false` for inspect mode (no guard, raw schema).
     pub(crate) apply_pg_guard: bool,
+    /// `true` hides the `Wide table detected` lines of `split` (#208).
+    pub(crate) quiet: bool,
 }
 
 impl SchemaFinalizer {
@@ -52,6 +54,7 @@ impl SchemaFinalizer {
             stable_threshold,
             disabled_strategies,
             apply_pg_guard,
+            quiet: false,
         }
     }
 
@@ -59,18 +62,10 @@ impl SchemaFinalizer {
     /// children), before the split of the wide tables: `split` does it, from the Pass 1 statistics.
     /// Returns `(schemas, column_collisions)`.
     ///
-    /// Ordering is constrained by two structural phases that cannot be interleaved:
-    ///
-    /// **Phase A — per-table (parallelisable):** Phases 1 and 3 process each table
-    /// independently. Phase 1 builds base schemas; Phase 3 applies wide-table strategies
-    /// (Pivot, Jsonb, `AutoSplit`…). These are safe to parallelise because each table is
-    /// self-contained at this point.
-    ///
-    /// **Phase B — cross-table (sequential):** Phase 2 runs sibling detection and
-    /// cascade fusion (`SiblingCollapse`, `KeyedPivot`). It *must* execute between Phase 1
-    /// and Phase 3: fusible tables must be merged into their final form before any
-    /// wide-table strategy is applied, otherwise the strategy targets a pre-fusion table
-    /// that no longer exists, producing either a missing table or a double-split.
+    /// Phase 1 builds the base schema of each table, in parallel. Phase 2 runs sibling detection and cascade
+    /// fusion (`SiblingCollapse`, `SiblingCollapseMulti`) across tables. The wide-table strategies (phase 3) run
+    /// later, in `split`: fusible tables must be merged into their final form first, otherwise the strategy
+    /// targets a pre-fusion table that no longer exists, producing either a missing table or a double-split.
     pub(crate) fn run(
         &self,
         tables: &IndexMap<String, TableEntry>,
@@ -89,7 +84,7 @@ impl SchemaFinalizer {
         let (mut schemas, all_collisions) =
             build_base_schemas(tables, naming, &tables_with_object_children);
 
-        // Phase 2 — cross-table: sibling detection and fusion strategies (SiblingCollapse, KeyedPivot).
+        // Phase 2 — cross-table: sibling detection and fusion strategies (SiblingCollapse, SiblingCollapseMulti).
         // Must run before per-table wide strategies so that fusible tables are merged
         // before being split/pivoted individually.
         if !self.disabled_strategies.contains(&StrategyName::Sibling) {
@@ -108,7 +103,7 @@ impl SchemaFinalizer {
         schemas: &mut Vec<TableSchema>,
         stats: &[ColumnStats],
     ) -> Vec<OverflowWarning> {
-        // Phase 3 — per-table: apply wide-table strategies (Pivot, Jsonb, StructuredPivot, AutoSplit)
+        // Phase 3 — per-table: apply wide-table strategies (Pivot, AutoSplit)
         // to remaining tables after fusion is complete.
         apply_wide_table_strategies(schemas, stats, &build_finalizer_config(self));
 

@@ -306,6 +306,9 @@ mod tests {
     use tokio::io::AsyncWriteExt as _;
     use tokio::net::UnixListener;
 
+    /// Only guards against a test that hangs: a few seconds, so a loaded machine does not fail it (#72).
+    const EVENT_TIMEOUT: Duration = Duration::from_secs(5);
+
     /// Outside `find_active_socket`'s `json2sql-*` pattern: parallel probes from the
     /// `find_active_socket_*` tests would otherwise steal the accept or delete the file.
     fn temp_sock(tag: &str) -> std::path::PathBuf {
@@ -386,11 +389,10 @@ mod tests {
         let line = format!("{}\n", serde_json::to_string(&event).unwrap());
         write.write_all(line.as_bytes()).await.expect("write");
 
-        let result =
-            tokio::time::timeout(std::time::Duration::from_millis(200), reader.next_event())
-                .await
-                .expect("timeout")
-                .expect("io");
+        let result = tokio::time::timeout(EVENT_TIMEOUT, reader.next_event())
+            .await
+            .expect("timeout")
+            .expect("io");
         assert!(
             matches!(result, Some(ProgressEvent::Pass1Log(m)) if m == "hello from socket"),
             "must deserialise the event"
@@ -415,11 +417,10 @@ mod tests {
         }
 
         for expected_bytes in [0u64, 100, 200] {
-            let result =
-                tokio::time::timeout(std::time::Duration::from_millis(200), reader.next_event())
-                    .await
-                    .expect("timeout")
-                    .expect("io");
+            let result = tokio::time::timeout(EVENT_TIMEOUT, reader.next_event())
+                .await
+                .expect("timeout")
+                .expect("io");
             assert!(
                 matches!(result, Some(ProgressEvent::Pass2Progress { bytes_read, .. }) if bytes_read == expected_bytes)
             );
@@ -436,11 +437,10 @@ mod tests {
         // Drop the write half — causes EOF on the read side
         drop(write);
 
-        let result =
-            tokio::time::timeout(std::time::Duration::from_millis(200), reader.next_event())
-                .await
-                .expect("timeout")
-                .expect("io");
+        let result = tokio::time::timeout(EVENT_TIMEOUT, reader.next_event())
+            .await
+            .expect("timeout")
+            .expect("io");
         assert!(result.is_none(), "EOF must return Ok(None)");
         let _ = std::fs::remove_file(&path);
     }
@@ -453,10 +453,9 @@ mod tests {
 
         write.write_all(b"not-valid-json\n").await.expect("write");
 
-        let result =
-            tokio::time::timeout(std::time::Duration::from_millis(200), reader.next_event())
-                .await
-                .expect("timeout");
+        let result = tokio::time::timeout(EVENT_TIMEOUT, reader.next_event())
+            .await
+            .expect("timeout");
         assert!(result.is_err(), "malformed JSON must return Err");
         let _ = std::fs::remove_file(&path);
     }
@@ -482,7 +481,7 @@ mod tests {
             .write_all(format!("{tail}\n").as_bytes())
             .await
             .expect("write tail");
-        let result = tokio::time::timeout(Duration::from_millis(200), reader.next_event())
+        let result = tokio::time::timeout(EVENT_TIMEOUT, reader.next_event())
             .await
             .expect("timeout");
         assert!(
@@ -505,14 +504,14 @@ mod tests {
             .await
             .expect("write");
 
-        let first = tokio::time::timeout(Duration::from_millis(200), reader.next_event())
+        let first = tokio::time::timeout(EVENT_TIMEOUT, reader.next_event())
             .await
             .expect("timeout");
         assert!(
             matches!(first, Err(ref e) if e.kind() == std::io::ErrorKind::InvalidData),
             "garbage line must be InvalidData"
         );
-        let second = tokio::time::timeout(Duration::from_millis(200), reader.next_event())
+        let second = tokio::time::timeout(EVENT_TIMEOUT, reader.next_event())
             .await
             .expect("timeout");
         assert!(matches!(second, Ok(Some(ProgressEvent::Pass1Log(ref m))) if m == "after"));
