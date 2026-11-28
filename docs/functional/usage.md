@@ -213,7 +213,7 @@ SELECT name, cardinality(tags) AS n, tags[1] AS premier FROM products;
 | Paramètre | Défaut | Description |
 |---|---|---|
 | `--text-threshold` | 256 | Longueur max avant TEXT (sinon VARCHAR) |
-| `--wide-column-threshold` | 15 | Seuil de détection des tables larges, compté en colonnes **scalaires** : les colonnes tableau ne comptent pas. Une table plus large et creuse passe par le split ([strategies.md](strategies.md#le-split--les-tables-larges-et-creuses)) |
+| `--wide-column-threshold` | 15 | Seuil de détection des tables larges, compté en colonnes **scalaires** : les colonnes tableau ne comptent pas. Une table plus large et creuse passe par le split ([strategies.md](strategies.md#le-split--les-tables-larges-et-creuses)). `0` coupe la détection |
 | `--stable-threshold` | 0.10 | Part des lignes où une clé doit apparaître pour compter comme stable, et rester une colonne quand le split coupe la table. Vaut pour toutes les tables larges, racine et enfants (avant #200 : la racine seule) |
 | `--sibling-threshold` | 2 | Nb min de tables sœurs pour fusion |
 | `--sibling-jaccard` | 0.8 | Similarité min des colonnes sœurs |

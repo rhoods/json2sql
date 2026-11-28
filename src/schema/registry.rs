@@ -140,7 +140,10 @@ impl SchemaRegistry {
         stats: &[ColumnStats],
     ) -> Vec<crate::schema::table_schema::TableSchema> {
         let mut split = schemas.to_vec();
-        self.finalizer(false).split(&mut split, stats);
+        // The real split logs its strategies after the TOML: this copy stays quiet (#208).
+        let mut finalizer = self.finalizer(false);
+        finalizer.quiet = true;
+        finalizer.split(&mut split, stats);
         split
     }
 
@@ -1609,6 +1612,30 @@ mod tests {
         );
         assert!(schemas.iter().any(|s| s.name == "products_nutrients_pivot"
             && s.inferred_strategy == InferredStrategy::Pivot));
+    }
+
+    /// `--wide-column-threshold 0` turns the detection off, like `--sibling-threshold 0` (#207).
+    #[test]
+    fn wide_column_threshold_zero_splits_nothing() {
+        let obj =
+            json!({"brand": {"name": "a", "country": "fr"}, "nutrients": {"fat": 5, "salt": 1}});
+        let mut reg = SchemaRegistry::new(RegistryConfig {
+            wide_column_threshold: 0,
+            sibling_threshold: usize::MAX,
+            ..Default::default()
+        });
+        reg.observe_root("products", make_root(&obj));
+        let schemas = reg.finalize();
+        assert!(
+            schemas
+                .iter()
+                .all(|s| s.inferred_strategy == InferredStrategy::Columns),
+            "{:?}",
+            schemas
+                .iter()
+                .map(|s| (&s.name, &s.inferred_strategy))
+                .collect::<Vec<_>>()
+        );
     }
 
     // ── issue #48 : tableaux de scalaires + occurrences mixtes scalaire/array ──

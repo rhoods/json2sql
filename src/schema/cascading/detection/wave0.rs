@@ -313,7 +313,7 @@ fn jaccard_ok(schemas: &[TableSchema], indices: &[usize], ctx: &SiblingDetectCtx
 ///   "tag_de": {"size":  "m"}, "tag_it": {"size":  "n"} }
 /// ```
 /// ```sql
-/// CREATE TABLE p_num       (j2s_id uuid, j2s_p_id uuid, key_id text, val   text);
+/// CREATE TABLE p_num       (j2s_id uuid, j2s_p_id uuid, key    text, val   text);
 /// CREATE TABLE p_tag_key   (j2s_id uuid, j2s_p_id uuid, key   text, label text);
 /// CREATE TABLE p_tag_key_2 (j2s_id uuid, j2s_p_id uuid, key   text, size  text);
 /// ```
@@ -324,7 +324,7 @@ fn jaccard_ok(schemas: &[TableSchema], indices: &[usize], ctx: &SiblingDetectCtx
 /// ```
 /// ```sql
 /// -- p_num already exists, new pivot gets a distinct name:
-/// CREATE TABLE p_num_2 (j2s_id uuid, j2s_p_id uuid, key_id text, val text);
+/// CREATE TABLE p_num_2 (j2s_id uuid, j2s_p_id uuid, key    text, val text);
 /// ```
 fn assemble_mixed_collapse(
     schemas: &[TableSchema],
@@ -411,7 +411,7 @@ const HIGH_JACCARD: f64 = 0.9;
 /// Output — the parent keeps its own columns; a separate pivot table is created for the children:
 /// ```sql
 /// CREATE TABLE p     (j2s_id uuid, own_col text);
-/// CREATE TABLE p_num (j2s_id uuid, j2s_p_id uuid, key_id text, v text);
+/// CREATE TABLE p_num (j2s_id uuid, j2s_p_id uuid, key    text, v text);
 /// ```
 /// If `p_num` already exists in schemas, the pivot is named `p_num_2` (and so on).
 fn build_synthetic_pivot_collapse(
@@ -1150,12 +1150,12 @@ mod tests {
         //     "tag_de": {"size":"…"},  "tag_it":  {"size":"…"} }
         //
         // Avec le bug — les deux clusters non-numériques reçoivent pivot_table_name = "p_tag_key" :
-        //   CREATE TABLE p_num     (j2s_id uuid, j2s_p_id uuid, key_id text, val text);
+        //   CREATE TABLE p_num     (j2s_id uuid, j2s_p_id uuid, key    text, val text);
         //   CREATE TABLE p_tag_key (j2s_id uuid, j2s_p_id uuid, key   text, size text);
         //   -- label / tag_fr / tag_en jamais importés (cluster 0 écrasé par cluster 1)
         //
         // Après fix :
-        //   CREATE TABLE p_num       (j2s_id uuid, j2s_p_id uuid, key_id text, val   text);
+        //   CREATE TABLE p_num       (j2s_id uuid, j2s_p_id uuid, key    text, val   text);
         //   CREATE TABLE p_tag_key   (j2s_id uuid, j2s_p_id uuid, key   text, label text);
         //   CREATE TABLE p_tag_key_2 (j2s_id uuid, j2s_p_id uuid, key   text, size  text);
         let parent = make_parent("p");
@@ -1193,13 +1193,13 @@ mod tests {
         // Précondition : la table p_num existe déjà dans schemas (autre chemin JSON).
         //
         // Avec le bug — "num" est hardcodé sans vérifier schemas :
-        //   CREATE TABLE p_num (j2s_id uuid, j2s_p_id uuid, key_id text, val text);
+        //   CREATE TABLE p_num (j2s_id uuid, j2s_p_id uuid, key    text, val text);
         //   -- deux TableSchema "p_num" dans le vecteur ; path_map n'en garde qu'un
         //   -- → les données de l'un des deux sont silencieusement perdues
         //
         // Après fix :
         //   CREATE TABLE p_num   (...);  -- ancienne table inchangée
-        //   CREATE TABLE p_num_2 (j2s_id uuid, j2s_p_id uuid, key_id text, val text);
+        //   CREATE TABLE p_num_2 (j2s_id uuid, j2s_p_id uuid, key    text, val text);
         let parent = make_parent("p");
         let mut existing_num = make_parent("p_num");
         existing_num.parent_table = Some("p".to_string());
@@ -1228,12 +1228,12 @@ mod tests {
         // Précondition : la table p_num existe déjà dans schemas.
         //
         // Avec le bug — "num" hardcodé dans build_synthetic_pivot_collapse :
-        //   CREATE TABLE p_num (j2s_id uuid, j2s_p_id uuid, key_id text, v text);
+        //   CREATE TABLE p_num (j2s_id uuid, j2s_p_id uuid, key    text, v text);
         //   -- deux TableSchema "p_num" → path_map écrase l'un ; données perdues
         //
         // Après fix :
         //   CREATE TABLE p_num   (...);  -- ancienne table inchangée
-        //   CREATE TABLE p_num_2 (j2s_id uuid, j2s_p_id uuid, key_id text, v text);
+        //   CREATE TABLE p_num_2 (j2s_id uuid, j2s_p_id uuid, key    text, v text);
         let parent = make_parent("p");
         let mut existing_num = make_parent("p_num");
         existing_num.parent_table = Some("p".to_string());

@@ -141,7 +141,8 @@ pub struct Cli {
 
     /// Tables with more scalar columns than this threshold, and sparse, are split: frequent keys stay columns,
     /// the others go to a key/value companion table (all of them when the values are of one type). Override per
-    /// table via --schema-config (`strategy = "columns"|"pivot"|"jsonb"`).
+    /// table via --schema-config (`strategy = "columns"|"pivot"|"jsonb"`). Set to 0 to disable automatic
+    /// wide-table detection.
     #[arg(long, default_value_t = 15, value_name = "N")]
     pub wide_column_threshold: usize,
 

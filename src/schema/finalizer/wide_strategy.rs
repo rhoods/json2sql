@@ -35,7 +35,7 @@ use super::super::type_tracker::{widen_pg_types, PgType};
 use super::super::wide_strategies::{structured_pivot_companion, suggest_wide_strategy};
 use super::SchemaFinalizer;
 
-/// Phase 3: apply per-table wide strategies (Pivot, Jsonb, `StructuredPivot`, `AutoSplit`)
+/// Phase 3: apply per-table wide strategies (Pivot, `AutoSplit`)
 /// to all remaining tables after fusion is complete. The keys of a table are read in the Pass 1
 /// `stats`, which a snapshot keeps (#200): a table with no statistics under its name (a table the
 /// cascade made) is never split.
@@ -80,14 +80,22 @@ pub(super) fn apply_wide_table_strategies(
 
 pub(super) const fn build_finalizer_config(finalizer: &SchemaFinalizer) -> FinalizerConfig {
     FinalizerConfig {
-        wide_column_threshold: finalizer.wide_column_threshold,
+        // 0 turns the detection off, like `--sibling-threshold 0` (#207).
+        wide_column_threshold: if finalizer.wide_column_threshold == 0 {
+            usize::MAX
+        } else {
+            finalizer.wide_column_threshold
+        },
         stable_threshold: finalizer.stable_threshold,
+        log: !finalizer.quiet,
     }
 }
 
 pub(super) struct FinalizerConfig {
     wide_column_threshold: usize,
     stable_threshold: f64,
+    /// `false` for the copy the Pass 1 samples, so each strategy is logged once (#208).
+    log: bool,
 }
 
 /// [issue #45, finding 6] A table the cascade already fused (`SiblingCollapse`…) is never split again: its statistics
@@ -105,11 +113,15 @@ struct WideStats {
     row_count: f64,
     scalar_col_count: usize,
     ratio_stable: f64,
+    log: bool,
 }
 
 impl WideStats {
     /// Log the strategy chosen for the table.
     fn log(&self, table: &str, strategy: &str) {
+        if !self.log {
+            return;
+        }
         let (n, pct) = (self.scalar_col_count, self.ratio_stable * 100.0);
         eprintln!(
             "  Wide table detected: {table} ({n} columns, {pct:.0}% stable) → strategy: {strategy}"
@@ -164,6 +176,7 @@ fn apply_wide_strategy(
         row_count,
         scalar_col_count,
         ratio_stable,
+        log: config.log,
     };
 
     if ratio_stable > WIDE_TABLE_HIGH_STABLE_RATIO && schema.row_count >= 10 {
@@ -405,6 +418,7 @@ mod tests {
         FinalizerConfig {
             wide_column_threshold: 2,
             stable_threshold: 0.1,
+            log: true,
         }
     }
 
