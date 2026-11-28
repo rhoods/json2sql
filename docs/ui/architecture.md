@@ -265,7 +265,7 @@ Layout trois panneaux `.split-3` (25/45/30), read-only :
 ### Écran 5 — Import (`import.rs`)
 Split `.split-60-40`. Lance la pipeline complète Pass 2 au montage (connexion PG → DDL → COPY).  
 Panneau gauche : log `.log` colorisé. Panneau droit : compteur de lignes par table (`table.t`), triées par volume décroissant.  
-Utilise `use_elapsed_timer` pour le chrono. Bannière de succès avec total lignes + anomalies. Bouton "New Import" → `AppState::cancel()`.
+Utilise `use_elapsed_timer` pour le chrono. Bannière de succès avec total lignes + anomalies. Bouton "New Import" → `AppState::cancel()`. Bouton "Cancel" pendant l'import → `AppState::cancel_import()` : le worker s'arrête, le schéma et les choix restent, retour à Preview (#70).
 
 **Double barre de progression (bottom bar)** :
 Deux composants `ProgressBar` côte à côte (`grid-template-columns: 1fr 1fr`) :
@@ -282,7 +282,7 @@ Setup ──► Analysis ──► Strategy ──► Preview ──► Import
   └──────────────── cancel() ◄───────────────────┘
 ```
 
-`cancel()` peut être appelé depuis n'importe quel écran : avorte la tâche en cours et remet à zéro tout l'état transitoire (schemas, progress, overrides). Préserve `source_file` et la config `pg`.
+Sauf « Cancel » pendant l'import (`cancel_import()`, retour à Preview, #70), `cancel()` peut être appelé depuis n'importe quel écran : avorte la tâche en cours et remet à zéro tout l'état transitoire (schemas, progress, overrides). Préserve `source_file` et la config `pg`.
 
 ---
 

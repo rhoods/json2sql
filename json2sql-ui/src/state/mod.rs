@@ -49,6 +49,8 @@
 //! - fn `AppState::clear_snapshot` — retire un snapshot chargé, revient au flux Pass 1 par défaut
 //! - fn `AppState::ready_to_start` — vrai si le projet est prêt à lancer un import
 //! - fn `AppState::cancel` — annule la tâche en cours, tue le worker, réinitialise l'état transitoire
+//! - fn `AppState::cancel_import` — annule l'import en cours : le worker s'arrête, le schéma et les choix restent, retour à Preview (#70)
+//! - fn `AppState::stop_import` — arrête le worker de l'import et remet sa progression à zéro
 //! - fn `AppState::start_analysis` — nouvelle analyse depuis Setup : la Pass 1 repart de zéro (#140)
 //! - fn `AppState::worker_exited` — oublie le worker terminé et son socket : le prochain import en lance un neuf (#140)
 //! - fn `AppState::apply_worker_result` — applique le résultat lu depuis le fichier JSON du worker
@@ -513,6 +515,9 @@ impl SchemaState {
         self.pass1_file = None;
         self.source_warning = None;
         self.snapshot_warning = None;
+        // Another Pass 1 may be of another file: a table selected before must not stay selected (#140).
+        self.selected_tables = HashSet::new();
+        self.last_selected = String::new();
     }
 
     /// A new recompute is asked: its number, to give back to `set_derived_for` (#217 U3).
@@ -633,8 +638,6 @@ impl AppState {
         self.schema.pass1_progress.rows_scanned = snapshot.total_rows;
         self.schema.pass1_progress.done = true;
         self.schema.schema_snapshot_loaded = true;
-        self.schema.selected_tables = HashSet::new();
-        self.schema.last_selected = String::new();
         self.schema.detected_format = snapshot.detected_format;
     }
 
@@ -772,21 +775,31 @@ impl AppState {
         if let Some(handle) = self.abort_handle.take() {
             handle.abort();
         }
+        self.stop_import();
+        self.schema.clear();
+        self.project.pg_testing = false;
+        self.project.pg_ok = None;
+        self.project.pg_error = None;
+        self.screen = AppScreen::Setup;
+    }
+
+    /// « Cancel » during an import: the worker stops, the schema and the choices stay, and the screen goes back to
+    /// Preview, so that a new import needs no new Pass 1 (#70).
+    pub fn cancel_import(&mut self) {
+        self.stop_import();
+        self.screen = AppScreen::Preview;
+    }
+
+    fn stop_import(&mut self) {
         // Stop the subprocess worker if one is active: SIGTERM lets it put back the PostgreSQL
         // settings it changed (max_wal_size, autovacuum) before SIGKILL after the grace delay.
         // 2 min: a cancel during the load COMMITs waits for them first (~50 s on OFF 70 GB, #80).
         self.worker_kill
             .terminate(std::time::Duration::from_mins(2));
-        self.worker_kill = WorkerKillHandle::default();
-        self.resume_socket = None;
-        self.schema.clear();
+        self.worker_exited();
         self.import.pass2_progress = Pass2Progress::default();
-        self.project.pg_testing = false;
-        self.project.pg_ok = None;
-        self.project.pg_error = None;
         // drop_existing is reset intentionally — it is destructive and must be re-enabled explicitly.
         self.project.drop_existing = false;
-        self.screen = AppScreen::Setup;
     }
 
     /// A new analysis from Setup: the Pass 1 runs again. Coming back to Analysis from Strategy keeps the finished one
@@ -1626,6 +1639,44 @@ mod tests {
         // source_file and pg preserved
         assert!(s.project.source_file.is_some());
         assert_eq!(s.project.pg.host, "myhost");
+    }
+
+    /// « Cancel » during an import keeps the schema and goes back to Preview: no new Pass 1 needed (#70).
+    #[test]
+    fn cancel_import_keeps_the_schema_and_goes_back_to_preview() {
+        let mut s = AppState {
+            screen: AppScreen::Import,
+            resume_socket: Some(PathBuf::from("/tmp/j2s.sock")),
+            ..Default::default()
+        };
+        s.schema.set_pass1(
+            vec![TableSchema::new("root".to_string(), vec![], 0)],
+            vec![],
+        );
+        s.schema.pass1_progress.done = true;
+        s.import.pass2_progress.rows_processed = 42;
+        s.project.drop_existing = true;
+        s.cancel_import();
+
+        assert_eq!(s.screen, AppScreen::Preview);
+        assert_eq!(s.schema.schemas.len(), 1);
+        assert!(s.schema.pass1_progress.done);
+        assert_eq!(s.import.pass2_progress.rows_processed, 0);
+        assert!(s.resume_socket.is_none());
+        assert!(!s.project.drop_existing, "drop_existing reset on cancel");
+    }
+
+    /// A new Pass 1 (maybe of another file) starts with no table selected (#140).
+    #[test]
+    fn a_new_pass1_empties_the_selection() {
+        let mut s = SchemaState {
+            selected_tables: HashSet::from(["root".to_string()]),
+            last_selected: "root".to_string(),
+            ..Default::default()
+        };
+        s.set_pass1(vec![], vec![]);
+        assert!(s.selected_tables.is_empty());
+        assert_eq!(s.last_selected, "");
     }
 
     /// « Start Analysis » runs the Pass 1 again; coming back to Analysis from Strategy keeps the finished one (#140).

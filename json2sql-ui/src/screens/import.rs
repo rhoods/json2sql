@@ -634,7 +634,7 @@ pub fn ImportScreen(mut state: Signal<AppState>) -> Element {
                                     // Graceful stop: send cancel command to the worker subprocess,
                                     // then hard-kill it and reset state.
                                     import_task.send(ImportMsg::Cancel);
-                                    state.write().cancel();
+                                    state.write().cancel_import();
                                 },
                                 "Cancel"
                             }
