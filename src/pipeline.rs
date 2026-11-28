@@ -228,7 +228,7 @@ async fn ctrl_c_interrupt() {
 }
 
 fn finalize_pass2(pass2: &crate::pass2::runner::Pass2Result, cfg: &PipelineConfig) -> Result<()> {
-    report_pass2_results(pass2, cfg.anomaly_dir.as_deref());
+    report_pass2_results(pass2, pass2.anomaly_collector.anomaly_dir());
 
     let total_anomalies = pass2.anomaly_collector.total_anomalies();
     if total_anomalies > 0 || cfg.anomaly_output.is_some() {

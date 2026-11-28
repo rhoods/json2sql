@@ -248,7 +248,7 @@ ALTER SYSTEM SET max_wal_senders = 0;
 
 | Paramètre | Défaut | Description |
 |---|---|---|
-| `--anomaly-dir` | aucun | Dossier pour les fichiers NDJSON d'anomalies par table |
+| `--anomaly-dir` | aucun | Dossier des fichiers NDJSON d'anomalies par table. Chaque import écrit dans son propre sous-dossier `<dir>/<AAAA-MM-JJ_HHMMSS>/` (heure UTC), créé seulement s'il y a des anomalies ; le résumé de fin donne ce sous-dossier |
 | `--anomaly-output` | stdout | Fichier du rapport de synthèse des anomalies |
 | `--anomaly-format` | json | Format du rapport (`json` ou `csv`) |
 | `--max-anomaly-rate` | aucun | Taux max acceptable (0.0–1.0) ; abort si dépassé. Le taux se calcule sur toutes les lignes écrites, toutes tables confondues : les éléments d'un tableau de scalaires ne sont plus des lignes (ils l'étaient dans les anciennes tables de jonction), donc à données égales le taux est plus élevé qu'avant |

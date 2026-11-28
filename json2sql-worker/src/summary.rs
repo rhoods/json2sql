@@ -117,6 +117,7 @@ mod tests {
             total_rows: 100,
             anomaly_count: 0,
             constraint_warning_count: 0,
+            anomaly_dir: None,
         });
         assert!(s.is_done());
         assert_eq!(s.len(), 2);
@@ -132,6 +133,7 @@ mod tests {
             total_rows: 5,
             anomaly_count: 0,
             constraint_warning_count: 0,
+            anomaly_dir: None,
         });
         assert_eq!(s.snapshot().len(), 6);
         assert!(s.is_done());

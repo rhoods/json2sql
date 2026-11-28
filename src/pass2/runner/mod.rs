@@ -333,11 +333,13 @@ async fn load_and_constrain(
     };
     let root_schema = find_root_schema(schemas, &effective_root_table, &sep)?;
 
+    // The base folder is created now, so a bad path fails before the load; each run writes in its own
+    // timestamped subfolder (#71).
     if let Some(ref dir) = config.anomaly_dir {
         std::fs::create_dir_all(dir).map_err(J2sError::Io)?;
     }
     let (anomaly_tx, anomaly_writer_handle) =
-        dispatch::spawn_anomaly_writer(config.anomaly_dir.clone());
+        dispatch::spawn_anomaly_writer(config.anomaly_dir.as_deref().map(crate::anomaly::run_dir));
     dispatch::preflight_warn_nonempty(schemas, client, &config.pg_schema, progress_tx.as_ref())
         .await;
     if !config.skip_constraints {

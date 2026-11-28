@@ -71,6 +71,9 @@ pub enum ProgressEvent {
         /// Number of FK constraints that could not be applied after import.
         /// PK failures are fatal (surfaced as errors); only FK failures appear here.
         constraint_warning_count: u64,
+        /// Folder of this run's anomaly files, `None` without `anomaly_dir` (#71).
+        #[serde(default)]
+        anomaly_dir: Option<std::path::PathBuf>,
     },
 }
 
@@ -128,6 +131,7 @@ mod tests {
                 total_rows: 42,
                 anomaly_count: 1,
                 constraint_warning_count: 0,
+                anomaly_dir: None,
             },
             ProgressEvent::Pass2Flush {
                 table_name: "orders".to_string(),

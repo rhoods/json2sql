@@ -29,6 +29,8 @@
 //! - fn `AnomalyCollector::overall_anomaly_rate` — taux d'anomalie global (pour `--max-anomaly-rate`).
 //! - fn `AnomalyCollector::finish` — flush tous les writers NDJSON (idempotent).
 //! - fn `AnomalyCollector::written_paths` — chemins des fichiers NDJSON réellement écrits.
+//! - fn `AnomalyCollector::anomaly_dir` — le dossier des fichiers NDJSON de ce run (#71).
+//! - fn `AnomalyCollector::anomaly_dir` — le dossier des fichiers NDJSON de ce run (#71).
 //! - fn `AnomalyCollector::record` — implémente `AnomalyCollect` en délégant à la méthode inhérente `record`.
 //! - fn `AnomalyCollector::inc_total` — implémente `AnomalyCollect` en délégant à la méthode inhérente `inc_total`.
 //! - fn `sanitize_table_name` — nom de table sûr comme composant de chemin de fichier.
@@ -317,6 +319,8 @@ impl AnomalyCollector {
             .as_ref()
             .expect("called only when anomaly_dir is Some");
         if !self.writers.contains_key(entry.table) {
+            // Created with the first file: a run without anomalies leaves no empty folder (#71).
+            std::fs::create_dir_all(dir).map_err(J2sError::Io)?;
             let safe_name = sanitize_table_name(entry.table);
             let path = dir.join(format!("{safe_name}_anomalies.ndjson"));
             let file = File::create(&path).map_err(J2sError::Io)?;
@@ -415,6 +419,12 @@ impl AnomalyCollector {
         }
         self.finished = true;
         Ok(())
+    }
+
+    /// The folder of the NDJSON files of this run, created with the first file (#71).
+    #[must_use]
+    pub fn anomaly_dir(&self) -> Option<&std::path::Path> {
+        self.anomaly_dir.as_deref()
     }
 
     /// Paths of NDJSON files produced so far (one per table with anomalies).
@@ -589,6 +599,32 @@ mod tests {
             c.written_paths().is_empty(),
             "no file should be created for a clean table"
         );
+    }
+
+    /// The run folder is created with its first file, and only then (#71).
+    #[test]
+    fn run_folder_is_created_with_the_first_file_only() {
+        let base = TempDir::new().unwrap();
+        let clean_run = base.path().join("clean");
+        let mut c = AnomalyCollector::new(Some(clean_run.clone()));
+        c.inc_total("products");
+        c.finish().unwrap();
+        assert!(!clean_run.exists(), "no folder for a run without anomalies");
+
+        let run = base.path().join("run");
+        let mut c = AnomalyCollector::new(Some(run.clone()));
+        c.record(
+            "products",
+            "price",
+            "row1",
+            "double precision",
+            "N/A",
+            "string",
+        )
+        .unwrap();
+        c.finish().unwrap();
+        assert!(run.join("products_anomalies.ndjson").exists());
+        assert_eq!(c.anomaly_dir(), Some(run.as_path()));
     }
 
     #[test]

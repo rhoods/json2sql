@@ -151,6 +151,7 @@ pub(super) fn emit_completion_events(
         total_rows: rows_per_table.values().sum(),
         anomaly_count: anomalies.total_anomalies(),
         constraint_warning_count: constraint_warnings.len() as u64,
+        anomaly_dir: anomalies.anomaly_dir().map(std::path::Path::to_path_buf),
     });
 }
 

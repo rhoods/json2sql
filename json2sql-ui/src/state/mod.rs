@@ -344,6 +344,8 @@ pub struct Pass2Progress {
     pub anomaly_counts_per_table: std::collections::HashMap<String, u64>,
     /// FK constraints that failed after import (non-fatal; PK failures are errors).
     pub constraint_warning_count: u64,
+    /// Folder of this run's anomaly files, from `Pass2Done` (#71).
+    pub anomaly_dir: Option<std::path::PathBuf>,
     // DDL phase (CREATE TABLE before data load)
     pub ddl_table_count: usize,
     pub ddl_done: usize,
@@ -826,6 +828,7 @@ impl AppState {
                 total_rows: result.total_rows,
                 anomaly_count: result.anomaly_count,
                 constraint_warning_count: result.constraint_warning_count,
+                anomaly_dir: None,
             });
         } else {
             let msg = result
@@ -913,7 +916,9 @@ impl AppState {
                 total_rows,
                 anomaly_count,
                 constraint_warning_count,
+                anomaly_dir,
             } => {
+                self.import.pass2_progress.anomaly_dir = anomaly_dir;
                 self.import.pass2_progress.rows_processed = total_rows;
                 self.import.pass2_progress.total_anomalies = anomaly_count;
                 self.import.pass2_progress.constraint_warning_count = constraint_warning_count;
@@ -1934,6 +1939,7 @@ mod tests {
                 total_rows: 5_000,
                 anomaly_count: 0,
                 constraint_warning_count: 0,
+                anomaly_dir: None,
             },
         ];
         for e in batch {
@@ -1992,6 +1998,7 @@ mod tests {
             total_rows: 100,
             anomaly_count: 0,
             constraint_warning_count: 0,
+            anomaly_dir: None,
         });
         assert!(
             s.import.pass2_progress.constraints_complete,
@@ -2007,6 +2014,7 @@ mod tests {
             total_rows: 100,
             anomaly_count: 0,
             constraint_warning_count: 0,
+            anomaly_dir: None,
         });
         assert!(
             !s.import.pass2_progress.constraints_complete,
