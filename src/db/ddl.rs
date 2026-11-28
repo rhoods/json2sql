@@ -29,7 +29,6 @@
 //! - fn `build_batch_create_sql` — construit le SQL de CREATE batché.
 //! - fn `create_tables_no_constraints` — DROP (si demandé) + CREATE par lots, émet la progression.
 //! - struct `ConstraintWarning` — contrainte n'ayant pas pu être appliquée après le chargement.
-//! - enum `ConstraintKind` — type de contrainte concernée par un `ConstraintWarning` (PK ou FK).
 //!
 //! Contraintes post-chargement :
 //! - fn `calc_maintenance_work_mem_mb` — calcule `maintenance_work_mem` depuis la RAM disponible.
@@ -254,20 +253,11 @@ pub async fn create_tables_no_constraints(
     Ok(())
 }
 
-/// A constraint that could not be applied after loading data.
+/// A foreign key that could not be applied after loading data: a failed primary key is an error, not a warning.
 #[derive(Debug, Clone)]
 pub struct ConstraintWarning {
     pub table: String,
-    #[allow(dead_code)]
-    pub constraint_type: ConstraintKind,
     pub message: String,
-}
-
-#[derive(Debug, Clone)]
-pub enum ConstraintKind {
-    #[allow(dead_code)]
-    PrimaryKey,
-    ForeignKey,
 }
 
 /// Compute per-connection `maintenance_work_mem` in MB: half the available RAM, shared by `conns`
@@ -669,7 +659,6 @@ fn to_fk_warning(e: &tokio_postgres::Error, table: &str) -> ConstraintWarning {
     );
     ConstraintWarning {
         table: table.to_string(),
-        constraint_type: ConstraintKind::ForeignKey,
         message: detail,
     }
 }

@@ -125,7 +125,7 @@ La DDL est séparée en deux temps : **création de tables sans contraintes** (a
 - **`generate_add_pk_sql()`** : génère l'`ALTER TABLE … ADD CONSTRAINT … PRIMARY KEY` pour un schéma.
 - **`generate_add_fk_sql()`** : génère l'`ALTER TABLE … ADD CONSTRAINT … FOREIGN KEY` pour un schéma enfant. Retourne `None` pour les tables racines.
 - **`add_constraints()`** : ajoute d'abord les PK (fatal en cas d'erreur — collision UUID = bug), puis les FK (échecs → `ConstraintWarning`). Appelé en fin de Pass 2, après le chargement complet (sauté avec `--no-constraints`).
-- **`ConstraintWarning`** / **`ConstraintKind`** : contrainte non appliquée après le chargement. `ConstraintKind::PrimaryKey` est toujours fatal ; `ForeignKey` produit un warning.
+- **`ConstraintWarning`** : clé étrangère non appliquée après le chargement (table, message). Une clé primaire qui échoue est une erreur, pas un warning (#150).
 - **`generate_ddl_preview()`** : DDL lisible avec FK inline, pour affichage uniquement (dry-run, IHM).
 - **`quote_ident()`** : échappe les identifiants PostgreSQL avec guillemets doubles.
 
@@ -182,13 +182,9 @@ Protocole de communication entre les runners et l'IHM Dioxus.
 | `Pass2Error` | table_name, message | Flusher, COPY en échec (erreur PG réelle) |
 | `Pass2AnomalyUpdate` | table_name, count | Une fois par table après la fin des workers |
 | `Pass2Log` | String | Pass 2, messages de log |
-| `Pass2Done` | total_rows, anomaly_count, constraint_warning_count | Pass 2, fin |
+| `Pass2Done` | total_rows, anomaly_count, constraint_warning_count, anomaly_dir | Pass 2, fin |
 
 - **`ProgressTx`** : alias `tokio::sync::mpsc::UnboundedSender<ProgressEvent>`
-
-### `mem.rs`
-
-Mesure de la RAM système (RSS, pression mémoire) via `sysinfo`. Utilitaires non câblés dans le pipeline de prod (le flusher interroge `sysinfo` directement, à titre informatif).
 
 ---
 
