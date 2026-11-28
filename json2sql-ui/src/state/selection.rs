@@ -221,7 +221,7 @@ mod tests {
         ];
         assert_eq!(s.last_position(&after), 2);
         assert_eq!(s.selected_positions(&after), HashSet::from([2]));
-        s.pass1_schemas = vec![make_schema("product", None), make_schema("order", None)];
+        s.pass1_schemas = vec![make_schema("product", None), make_schema("order", None)].into();
         assert_eq!(s.selected_originals(), ["order"]);
     }
 

@@ -169,7 +169,8 @@ SetupScreen : chaque champ modifié → try_save ; TOML (Schema config) lu au ch
           column_groups = "auto" du TOML)
 
 Trois couches de SchemaState (#217 U2) :
-  pass1_schemas, pass1_stats   la Pass 1 ou le snapshot, avant le TOML et le split : jamais modifiés
+  pass1_schemas, pass1_stats   la Pass 1 ou le snapshot, avant le TOML et le split : jamais modifiés ; partagés
+                               (Arc), rederive les passe au calcul sans les copier
   ProjectState.toml_doc        le TOML du projet en mémoire (vide sans TOML)
   schemas, stats               dérivés : derive (copie de la Pass 1 → TOML → split_wide_tables), lancé hors du
                                rendu par rederive (spawn_blocking) et posé par SchemaState::set_derived

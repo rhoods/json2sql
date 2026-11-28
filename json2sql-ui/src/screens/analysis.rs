@@ -133,7 +133,7 @@ pub fn AnalysisScreen(mut state: Signal<AppState>) -> Element {
                 s.schema.truncated_names = result.truncated_names;
                 s.schema.column_collisions = result.column_collisions;
                 s.schema.detected_format = result.detected_format;
-                s.schema.pass1_samples = result.samples;
+                s.schema.pass1_samples = result.samples.into();
                 s.schema.schema_snapshot_loaded = false;
                 let split = crate::screens::grouped_tables(&s.schema.schemas);
                 if !split.is_empty() {

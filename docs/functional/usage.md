@@ -305,8 +305,8 @@ Dans l'IHM, un projet est un dossier : le TOML (les règles et les choix) et `pa
 clé `snapshot` (#217).
 
 - **Choix** : les boutons de l'écran Strategy (Pivot, Jsonb, Skip, Reset) et les cases des groupes de colonnes
-  écrivent dans le TOML, en gardant ses commentaires ; le schéma affiché est recalculé à chaque clic (environ 1 s sur
-  OpenFoodFacts complet) ; un badge « Recomputing… » le signale, et « Start Import » attend la fin. Une table que le TOML retire (Skip, absorbée par son parent) reste dans la liste, avec son
+  écrivent dans le TOML, en gardant ses commentaires ; le schéma affiché est recalculé à chaque clic, hors de l'affichage (environ
+  0,7 s sur OpenFoodFacts complet) ; un badge « Recomputing… » le signale, et « Start Import » attend la fin. Une table que le TOML retire (Skip, absorbée par son parent) reste dans la liste, avec son
   badge, pour revenir sur le choix. Une table de groupe ou une table que le découpage crée (`…_wide`) se règle depuis
   sa table d'origine : son panneau le rappelle, sans boutons.
 - **Enregistrer** : « Save project as… » (écran Strategy) écrit le TOML et `pass1.json` dans le dossier choisi. Le

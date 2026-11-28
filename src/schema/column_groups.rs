@@ -760,7 +760,7 @@ mod tests {
         let mut schemas = vec![items()];
         schemas[0].inferred_strategy = InferredStrategy::AutoSplit {
             stable_threshold: 0.1,
-            medium_keys: std::collections::HashSet::new(),
+            medium_keys: std::sync::Arc::default(),
             wide_table_name: "items_wide".to_string(),
         };
         assert_eq!(apply(&mut schemas, ALPHA), []);

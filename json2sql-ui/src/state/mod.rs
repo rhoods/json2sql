@@ -55,6 +55,7 @@
 
 use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use json2sql::io::progress_event::ProgressEvent;
 use json2sql::schema::config::ConfigWarning;
@@ -460,7 +461,7 @@ impl ProjectState {
 pub struct SchemaState {
     pub pass1_progress: Pass1Progress,
     /// Schemas of the Pass 1 or of the snapshot, before the TOML and the split: never changed once set (#217 U2).
-    pub pass1_schemas: Vec<TableSchema>,
+    pub pass1_schemas: Arc<[TableSchema]>,
     /// The schema shown and imported: `pass1_schemas`, then the TOML, then the split (`derive`).
     pub schemas: Vec<TableSchema>,
     /// Statistics of `schemas`: those of the Pass 1, moved to the group tables of the TOML.
@@ -479,7 +480,7 @@ pub struct SchemaState {
     pub snapshot_warning: Option<String>,
     /// Presence and values of the wide tables in the Pass 1 sample (#91, phase 2): kept for the snapshot and the
     /// data signals of the column groups.
-    pub pass1_samples: Vec<json2sql::schema::grouping::sample::StoredSample>,
+    pub pass1_samples: Arc<[json2sql::schema::grouping::sample::StoredSample]>,
     /// Names of the tables selected in the Strategy panel: by name, so that a schema derived again keeps them (#217).
     pub selected_tables: HashSet<String>,
     /// Name of the last table clicked — drives center/right panels; empty: the first table.
@@ -487,7 +488,7 @@ pub struct SchemaState {
     pub truncated_names: Vec<TruncatedName>,
     pub column_collisions: Vec<ColumnCollision>,
     /// Statistics of the Pass 1 or of the snapshot, before the TOML: never changed once set (#217 U2).
-    pub pass1_stats: Vec<ColumnStats>,
+    pub pass1_stats: Arc<[ColumnStats]>,
     /// True when schemas were loaded from a saved snapshot rather than a live Pass 1 run.
     pub schema_snapshot_loaded: bool,
     /// Warnings from TOML config overrides (unknown table, column, type, strategy).
@@ -502,8 +503,8 @@ impl SchemaState {
     pub fn set_pass1(&mut self, schemas: Vec<TableSchema>, stats: Vec<ColumnStats>) {
         self.schemas.clone_from(&schemas);
         self.stats.clone_from(&stats);
-        self.pass1_schemas = schemas;
-        self.pass1_stats = stats;
+        self.pass1_schemas = schemas.into();
+        self.pass1_stats = stats.into();
         self.source_warning = None;
         self.snapshot_warning = None;
     }
@@ -622,7 +623,7 @@ impl AppState {
         self.schema.truncated_names = snapshot.truncated_names;
         self.schema.column_collisions = snapshot.column_collisions;
         self.check_source(source.as_ref());
-        self.schema.pass1_samples = snapshot.samples;
+        self.schema.pass1_samples = snapshot.samples.into();
         self.schema.pass1_progress.rows_scanned = snapshot.total_rows;
         self.schema.pass1_progress.done = true;
         self.schema.schema_snapshot_loaded = true;
@@ -716,15 +717,15 @@ impl AppState {
         json2sql::schema::persistence::SchemaSnapshot {
             version: json2sql::schema::persistence::format_version(&schema.pass1_schemas),
             total_rows: schema.pass1_progress.rows_scanned,
-            schemas: schema.pass1_schemas.clone(),
+            schemas: schema.pass1_schemas.to_vec(),
             truncated_names: schema.truncated_names.clone(),
             column_collisions: schema.column_collisions.clone(),
-            stats: schema.pass1_stats.clone(),
+            stats: schema.pass1_stats.to_vec(),
             strategy_overrides: std::collections::HashMap::new(),
             overflow_warnings: Vec::new(),
             detected_format: schema.detected_format.clone(),
             group_columns: Vec::new(),
-            samples: schema.pass1_samples.clone(),
+            samples: schema.pass1_samples.to_vec(),
             source: self
                 .project
                 .source_file
@@ -1284,7 +1285,7 @@ mod tests {
         split.schemas[0].inferred_strategy =
             json2sql::schema::table_schema::InferredStrategy::AutoSplit {
                 stable_threshold: 0.1,
-                medium_keys: HashSet::new(),
+                medium_keys: std::sync::Arc::default(),
                 wide_table_name: "t_wide".to_string(),
             };
         let mut s = AppState::default();
@@ -1333,10 +1334,10 @@ mod tests {
         use json2sql::schema::config::ConfigWarning;
         let mut s = SchemaState {
             config_warnings: vec![ConfigWarning::UnknownTable("t".to_string())],
-            pass1_schemas: vec![TableSchema::new("t".to_string(), vec!["t".to_string()], 0)],
+            pass1_schemas: vec![TableSchema::new("t".to_string(), vec!["t".to_string()], 0)].into(),
             ..Default::default()
         };
-        s.stats = s.pass1_stats.clone();
+        s.stats = s.pass1_stats.to_vec();
         s.clear();
         assert_eq!(
             s.config_warnings,

@@ -223,7 +223,7 @@ pub fn apply_structured_pivot_split(
         structured_pivot_companion(schema, companion_name.clone(), suffix_schema, has_bare_keys);
     schema.inferred_strategy = InferredStrategy::AutoSplit {
         stable_threshold,
-        medium_keys: grid_keys,
+        medium_keys: grid_keys.into(),
         wide_table_name: companion_name,
     };
     companion
@@ -380,7 +380,7 @@ fn build_wide_pivot_schema(
     wide_schema.inferred_strategy = InferredStrategy::Pivot;
     schema.inferred_strategy = InferredStrategy::AutoSplit {
         stable_threshold: config.stable_threshold,
-        medium_keys,
+        medium_keys: medium_keys.into(),
         wide_table_name: wide_name,
     };
     wide_schema

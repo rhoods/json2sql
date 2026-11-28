@@ -10,6 +10,7 @@
 //! - fn `compute_jaccard_display` — calcule les infos d'affichage Jaccard pour une sélection de tables
 //! - fn `choose` — écrit le choix de tables dans le TOML du projet (ou le retire), puis relance le recalcul (#217 U3)
 //! - fn `choose_groups` — coche ou décoche les groupes de colonnes de tables dans le TOML, puis relance le recalcul
+//! - enum `Locked` — table listée que le TOML ne règle pas : table de groupe ou compagnon du découpage
 //! - fn `locked` — pourquoi le TOML ne peut pas régler une table listée (table de groupe, compagnon du découpage)
 //! - fn `edit_toml` — applique une modification au TOML pour des tables de la Pass 1, puis relance le recalcul
 //! - fn `StrategyScreen` — composant unique : liste triable/filtrable, détail colonnes ou résumé de sélection multiple, configurateur de stratégie (single) ou application en masse (multi), export du schéma via `pick_save_file`
@@ -89,6 +90,10 @@ pub fn compute_jaccard_display(schemas: &[TableSchema], indices: &[usize]) -> Ja
         union_count: union_cols.len(),
     }
 }
+
+/// Columns the detail pane shows at most: a table a Skip removes is listed as the Pass 1 has it, before the split,
+/// with up to 81 622 columns on `OpenFoodFacts` (#217).
+const SHOWN_COLUMNS: usize = 500;
 
 /// A table listed that the TOML cannot set, since the Pass 1 does not have it (#217).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -226,6 +231,7 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
     let sel_name = selected_table.name.clone();
 
     let is_multi = selected_indices.len() > 1;
+    let hidden_columns = selected_table.columns.len().saturating_sub(SHOWN_COLUMNS);
     let selection_count = selected_indices.len();
 
     // Column groups of the selected table (#91): what the switch would split, or why it cannot.
@@ -681,7 +687,7 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
                                                 }
                                             }
                                             tbody {
-                                                for col in selected_table.columns.iter() {
+                                                for col in selected_table.columns.iter().take(SHOWN_COLUMNS) {
                                                     {
                                                         let type_str = col.pg_type.as_sql();
                                                         let name_style = if col.is_generated {
@@ -695,6 +701,11 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
                                                                 td { class: "mono fg-2", "{type_str}" }
                                                             }
                                                         }
+                                                    }
+                                                }
+                                                if hidden_columns > 0 {
+                                                    tr {
+                                                        td { class: "fg-3", colspan: "2", "… and {hidden_columns} more columns" }
                                                     }
                                                 }
                                             }
