@@ -30,7 +30,6 @@ symbols:
   - print_dry_run_ddl
   - create_tables_no_constraints
   - build_col_defs
-  - generate_create_table
   - generate_create_table_no_constraints
   - generate_add_pk_sql
   - pk_name
@@ -160,11 +159,11 @@ Les deux points d'entrée (CLI et worker de l'IHM) créent les tables chacun de 
 
 ## 3. Invariants et pièges
 
-- **Le DDL affiché n'est pas le DDL exécuté.** Trois rendus du `CREATE TABLE` existent :
-  `generate_create_table_no_constraints` (exécuté), `generate_create_table` (le `--dry-run`, via
-  `print_dry_run_ddl`, avec la PK dans le `CREATE` et sans `fillfactor = 100`, et une FK sans `NOT VALID` recopiée
-  dans `pipeline.rs`), et `generate_ddl_preview` (l'aperçu de l'IHM, PK et FK dans le `CREATE`). Une modification
-  du DDL exécuté ne se voit ni dans le dry-run ni dans l'aperçu tant qu'on ne les modifie pas aussi.
+- **Le DDL affiché est le DDL exécuté.** Le `--dry-run` (`print_dry_run_ddl`) et l'aperçu de l'IHM
+  (`generate_ddl_preview`, une table) affichent les requêtes que la Pass 2 lance, produites par les mêmes fonctions
+  `generate_*` et dans le même ordre : `DROP` (avec `--drop-existing`), `CREATE`, puis après le chargement PK, FK
+  `NOT VALID`, `VALIDATE` (#148). Sans base, le dry-run ne peut pas montrer ce qui dépend de son état : les FK d'un
+  import précédent retirées par `drop_parent_fks`, les PK déjà posées que `add_constraints` saute.
 - **Relancer un import sans `--drop-existing` ajoute les lignes et garde les PK.** Les tables existantes sont
   gardées (`IF NOT EXISTS`). Avant le chargement, `drop_parent_fks` retire les FK enfant → parent : laissées en
   place, elles refuseraient un enfant écrit avant son parent (23503), et le chargement repasse en une transaction
@@ -207,7 +206,8 @@ Les deux points d'entrée (CLI et worker de l'IHM) créent les tables chacun de 
   chargement, `VACUUM`, l'autovacuum, `open_constraints_conn` (qui règle ensuite sa session), le worker et le bouton de
   test de l'IHM y passent (#149) : TLS ou un autre délai s'ajoutent là. Un nouvel appel direct à
   `tokio_postgres::connect` perdrait le délai et la tâche de fond qui pilote la connexion.
-- **`generate_ddl_preview` porte `#[allow(dead_code)]`** mais l'IHM l'appelle : ne pas le supprimer.
+- **`generate_ddl_preview` porte `#[allow(dead_code)]`** : le binaire `json2sql` compile ce module sans l'IHM qui
+  l'appelle. Ne pas le supprimer.
 - **Les tests PostgreSQL passent au vert sans base.** Sans `TEST_DATABASE_URL`, ils affichent `[SKIP]`. Les tests
   `tc_*` démarrent un PostgreSQL dans Docker.
 
@@ -221,7 +221,8 @@ et `fk_name`, la colonne parente de `parent_fk_column` (repli sur `j2s_parent_id
 
 - [ ] `generate_add_pk_sql`, `generate_add_fk_sql`, `generate_validate_fk_sql` ;
 - [ ] la suppression de la FK non validée dans `drop_unvalidated_fk` ;
-- [ ] l'aperçu `generate_ddl_preview`, le dry-run `generate_create_table` et `print_dry_run_ddl` ;
+- [ ] pour une nouvelle requête : l'ajouter aussi à l'aperçu `generate_ddl_preview` et au dry-run `print_dry_run_ddl`,
+  qui ne recopient pas le SQL mais listent les requêtes ;
 - [ ] pour une nouvelle contrainte : sa phase dans `add_constraints`, son compte dans le total de progression,
   fatale ou en `ConstraintWarning` ;
 - [ ] passer le nom par `truncate_to_pg_limit`, comme `pk_name` ;
@@ -256,9 +257,6 @@ Les tests `tc_*` démarrent un PostgreSQL dans Docker (testcontainers) : il faut
 
 Vues en écrivant la fiche, pas tranchées ; chacune a son issue.
 
-1. **Trois rendus du `CREATE TABLE`**, déjà différents de ce qui est exécuté (§ 3). Le dry-run et l'aperçu
-   pourraient afficher la suite exacte des requêtes exécutées. (#148)
-2. **Docs décalées.** architecture.md dit que l'aperçu sert au dry-run (c'est `generate_create_table`), que
-   l'autovacuum revient « avec un `ANALYZE` avant les contraintes » (il revient après, le `VACUUM (ANALYZE)` est
-   lancé à part) ; modules.md parle
-   d'« ordre topologique » et n'a pas de ligne pour `pg_tuning.rs`. (#151)
+1. **Docs décalées.** architecture.md dit que l'autovacuum revient « avec un `ANALYZE` avant les contraintes » (il
+   revient après, le `VACUUM (ANALYZE)` est lancé à part) ; modules.md parle d'« ordre topologique » et n'a pas de
+   ligne pour `pg_tuning.rs`. (#151)

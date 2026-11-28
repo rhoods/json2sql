@@ -4,8 +4,7 @@
 //! [`add_constraints`] is the async entry point that executes `ALTER TABLE` statements
 //! against `PostgreSQL` after the COPY phase of Pass 2 completes.
 //!
-//! [`generate_ddl_preview`] is used by the IHM to show the user what SQL will be executed
-//! before they confirm Pass 2.
+//! [`generate_ddl_preview`] and the `--dry-run` show the statements that run, built by the same functions (#148).
 //!
 //! Fonctions :
 //! - fn `emit` — envoie un `ProgressEvent` si un canal est fourni.
@@ -15,18 +14,17 @@
 //! - fn `fk_name` — nom de la contrainte FK parent, ramené de même.
 //! - fn `parent_fk_column` — la colonne qui pointe vers le parent, `j2s_parent_id` à défaut (#147).
 //! - fn `build_col_defs` — définitions de colonnes communes.
-//! - fn `generate_create_table` — CREATE TABLE avec PK inline.
 //! - fn `generate_create_table_no_constraints` — CREATE TABLE colonnes seules (IF NOT EXISTS).
 //! - fn `generate_add_pk_sql` — ALTER TABLE ADD CONSTRAINT PRIMARY KEY.
 //! - fn `generate_add_fk_sql` — ALTER TABLE ADD CONSTRAINT FOREIGN KEY … NOT VALID (None pour une table racine).
 //! - fn `generate_validate_fk_sql` — ALTER TABLE VALIDATE CONSTRAINT de la FK parent (None pour une table racine).
-//! - fn `generate_ddl_preview` — aperçu lisible pour l'IHM (CREATE TABLE + FK inline, non exécuté tel quel).
+//! - fn `generate_ddl_preview` — aperçu de l'IHM : les requêtes exécutées pour une table, dans l'ordre (#148).
 //! - fn `quote_ident` — échappe un identifiant PG entre guillemets doubles.
 //! - fn `generate_autovacuum_sql` — ALTER TABLE SET/RESET (`autovacuum_enabled`).
 //! - fn `generate_vacuum_analyze_sql` — `VACUUM (ANALYZE)` d'une table.
 //!
 //! Création des tables :
-//! - fn `build_batch_drop_sql` — construit le SQL de DROP batché.
+//! - fn `build_batch_drop_sql` — construit le SQL de DROP batché (aussi affiché par le `--dry-run`).
 //! - fn `build_batch_create_sql` — construit le SQL de CREATE batché.
 //! - fn `create_tables_no_constraints` — DROP (si demandé) + CREATE par lots, émet la progression.
 //! - struct `ConstraintWarning` — contrainte n'ayant pas pu être appliquée après le chargement.
@@ -119,25 +117,6 @@ pub fn fk_name(table: &str) -> String {
     crate::schema::naming::truncate_to_pg_limit(&name, &name)
 }
 
-#[must_use]
-pub fn generate_create_table(schema: &TableSchema, pg_schema: &str, drop_existing: bool) -> String {
-    let if_not_exists = if drop_existing { "" } else { "IF NOT EXISTS " };
-    let mut col_defs = build_col_defs(schema);
-
-    col_defs.push(format!(
-        "    CONSTRAINT {} PRIMARY KEY (j2s_id)",
-        quote_ident(&pk_name(&schema.name))
-    ));
-
-    format!(
-        "CREATE TABLE {}{}.{} (\n{}\n)",
-        if_not_exists,
-        quote_ident(pg_schema),
-        quote_ident(&schema.name),
-        col_defs.join(",\n")
-    )
-}
-
 /// Generate CREATE TABLE SQL with columns only — no PRIMARY KEY or FOREIGN KEY constraints.
 /// Always uses IF NOT EXISTS so it is safe to rerun.
 /// Constraints are added separately via `add_constraints()` after data is loaded.
@@ -201,7 +180,7 @@ pub fn generate_validate_fk_sql(schema: &TableSchema, pg_schema: &str) -> Option
 const DDL_BATCH_SIZE: usize = 50;
 
 /// Build a single SQL string that DROPs all schemas in one `batch_execute` call.
-fn build_batch_drop_sql(schemas: &[TableSchema], pg_schema: &str) -> String {
+pub fn build_batch_drop_sql(schemas: &[TableSchema], pg_schema: &str) -> String {
     schemas
         .iter()
         .map(|s| {
@@ -663,35 +642,18 @@ fn to_fk_warning(e: &tokio_postgres::Error, table: &str) -> ConstraintWarning {
     }
 }
 
-/// Generate a human-readable DDL preview for a single schema, including the FK constraint inline.
-/// This is for display only — execution uses `generate_create_table` + a separate ALTER TABLE.
-#[allow(dead_code)]
+/// The statements a table goes through, in the order they run: `CREATE`, then after the load its PK,
+/// its FK `NOT VALID` and the `VALIDATE` (#148). Shown by the IHM before Pass 2.
+#[allow(dead_code)] // the json2sql binary compiles this module without the IHM that calls it
 #[must_use]
 pub fn generate_ddl_preview(schema: &TableSchema, pg_schema: &str) -> String {
-    let mut col_defs = build_col_defs(schema);
-
-    col_defs.push(format!(
-        "    CONSTRAINT {} PRIMARY KEY (j2s_id)",
-        quote_ident(&pk_name(&schema.name))
-    ));
-
-    if let Some(ref parent_name) = schema.parent_table {
-        let fk_col = parent_fk_column(schema);
-        col_defs.push(format!(
-            "    CONSTRAINT {} FOREIGN KEY ({}) REFERENCES {}.{} (j2s_id)",
-            quote_ident(&fk_name(&schema.name)),
-            quote_ident(fk_col),
-            quote_ident(pg_schema),
-            quote_ident(parent_name),
-        ));
-    }
-
-    format!(
-        "CREATE TABLE IF NOT EXISTS {}.{} (\n{}\n)",
-        quote_ident(pg_schema),
-        quote_ident(&schema.name),
-        col_defs.join(",\n")
-    )
+    let mut sql = vec![
+        generate_create_table_no_constraints(schema, pg_schema),
+        generate_add_pk_sql(schema, pg_schema),
+    ];
+    sql.extend(generate_add_fk_sql(schema, pg_schema));
+    sql.extend(generate_validate_fk_sql(schema, pg_schema));
+    sql.join(";\n\n") + ";"
 }
 
 /// Quote a `PostgreSQL` identifier with double quotes, escaping internal quotes.
@@ -867,7 +829,7 @@ mod tests {
     }
 
     #[test]
-    fn test_generate_create_table() {
+    fn create_table_renders_every_column() {
         let mut schema = TableSchema::new("users".to_string(), vec!["users".to_string()], 0);
         schema
             .columns
@@ -891,12 +853,26 @@ mod tests {
             numeric_scale: None,
         });
 
-        let sql = generate_create_table(&schema, "public", true);
-        assert!(sql.contains("CREATE TABLE \"public\".\"users\""));
+        let sql = generate_create_table_no_constraints(&schema, "public");
+        assert!(sql.contains("CREATE TABLE IF NOT EXISTS \"public\".\"users\""));
         assert!(sql.contains("\"j2s_id\" UUID NOT NULL"));
         assert!(sql.contains("\"name\" VARCHAR(60)"));
         assert!(sql.contains("\"age\" INTEGER"));
-        assert!(sql.contains("PRIMARY KEY (j2s_id)"));
+    }
+
+    #[test]
+    fn preview_is_the_executed_statements_in_order() {
+        let child = make_child_schema();
+        let expected = [
+            generate_create_table_no_constraints(&child, "public"),
+            generate_add_pk_sql(&child, "public"),
+            generate_add_fk_sql(&child, "public").unwrap(),
+            generate_validate_fk_sql(&child, "public").unwrap(),
+        ]
+        .join(";\n\n")
+            + ";";
+        assert_eq!(generate_ddl_preview(&child, "public"), expected);
+        assert!(!generate_ddl_preview(&make_root_schema(), "public").contains("FOREIGN KEY"));
     }
 
     #[test]
