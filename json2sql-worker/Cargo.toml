@@ -17,6 +17,7 @@ serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "io-util", "fs", "time", "signal"] }
 
 tokio-postgres = { version = "0.7", default-features = false }
+tokio-util = "0.7"
 
 urlencoding = "2"
 

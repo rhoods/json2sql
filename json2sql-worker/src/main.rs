@@ -12,7 +12,6 @@
 
 use std::sync::Arc;
 
-mod cancel;
 mod pipeline;
 mod serve;
 mod summary;
@@ -59,7 +58,7 @@ impl LockfileGuard {
 /// SIGTERM / SIGINT / SIGHUP → `cancel`: the UI's Cancel button and `kill <pid>` stop the import
 /// gracefully (PG settings put back) instead of leaving the server modified.
 #[cfg(unix)]
-fn spawn_signal_cancel(cancel: cancel::CancelToken) {
+fn spawn_signal_cancel(cancel: tokio_util::sync::CancellationToken) {
     use tokio::signal::unix::{signal, SignalKind};
     tokio::spawn(async move {
         let (Ok(mut term), Ok(mut int), Ok(mut hup)) = (
@@ -167,7 +166,7 @@ async fn main() {
         eprintln!("json2sql-worker: socket ready, accepting connections");
 
         let summary = Arc::new(tokio::sync::Mutex::new(summary::ImportSummary::new()));
-        let cancel = cancel::CancelToken::new();
+        let cancel = tokio_util::sync::CancellationToken::new();
         spawn_signal_cancel(cancel.clone());
 
         let serve_handle = tokio::spawn(serve::serve_connections(

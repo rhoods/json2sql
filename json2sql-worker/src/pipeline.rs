@@ -11,8 +11,8 @@ use tokio::sync::Mutex;
 use json2sql::io::progress_event::ProgressEvent;
 use json2sql::ipc::{WorkerConfig, WorkerResult};
 
-use crate::cancel::CancelToken;
 use crate::summary::ImportSummary;
+use tokio_util::sync::CancellationToken;
 
 /// Build a `postgres://` URL from `WorkerConfig` fields and a clear-text password.
 /// All components are percent-encoded so special characters do not corrupt the URL.
@@ -42,7 +42,7 @@ pub fn build_pg_url(cfg: &WorkerConfig, password: &str) -> String {
 pub async fn run_pipeline(
     cfg: &WorkerConfig,
     summary: Arc<Mutex<ImportSummary>>,
-    cancel: CancelToken,
+    cancel: CancellationToken,
 ) -> WorkerResult {
     let password = std::env::var("J2S_PG_PASSWORD").unwrap_or_default();
     let pg_url = build_pg_url(cfg, &password);
@@ -192,5 +192,33 @@ mod tests {
             url.contains("[%3A%3A1]"),
             "IPv6 host must be bracketed and encoded"
         );
+    }
+
+    /// An import cancelled before it starts stops before connecting, with an error result (#121).
+    #[tokio::test]
+    async fn run_pipeline_cancelled_before_start_returns_an_error_result() {
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let summary = Arc::new(Mutex::new(ImportSummary::new()));
+        let r = run_pipeline(&base_cfg(), Arc::clone(&summary), cancel).await;
+        assert_eq!(r.status, "error");
+        assert_eq!(r.message.as_deref(), Some("cancelled"));
+        assert_eq!(r.total_rows, 0);
+        assert!(!summary.lock().await.is_done());
+    }
+
+    /// A server that refuses the connection gives an error result, never a panic.
+    #[tokio::test]
+    async fn run_pipeline_with_no_server_returns_an_error_result() {
+        // Port 1 on loopback: nothing listens there, the connection is refused at once.
+        let cfg = WorkerConfig {
+            pg_host: "127.0.0.1".to_string(),
+            pg_port: 1,
+            ..base_cfg()
+        };
+        let summary = Arc::new(Mutex::new(ImportSummary::new()));
+        let r = run_pipeline(&cfg, summary, CancellationToken::new()).await;
+        assert_eq!(r.status, "error");
+        assert!(r.message.is_some_and(|m| m != "cancelled"));
     }
 }

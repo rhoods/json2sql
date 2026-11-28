@@ -6,7 +6,7 @@
 //! Fonctions :
 //! - struct `ImportSummary` — état en mémoire d'un import (historique + notification des connexions).
 //! - fn `ImportSummary::new` — crée un résumé vide.
-//! - fn `ImportSummary::push` — ajoute un événement, marque `done` sur `Pass2Done`, réveille les connexions.
+//! - fn `ImportSummary::push` — ajoute un événement, marque `done` sur `Pass2Done`, réveille toutes les connexions (#121).
 //! - fn `ImportSummary::snapshot` — tous les événements accumulés.
 //! - fn `ImportSummary::len` — nombre d'événements accumulés.
 //! - fn `ImportSummary::is_done` — statut de complétion.
@@ -42,7 +42,8 @@ impl ImportSummary {
             self.done = true;
         }
         self.events.push(event);
-        self.notify.notify_one();
+        // Every connection: each one created its `Notified` before reading again (#121).
+        self.notify.notify_waiters();
     }
 
     /// All events accumulated since the worker started.
@@ -136,23 +137,19 @@ mod tests {
         assert!(s.is_done());
     }
 
+    /// Each connection waiting on the notifier is woken by one push, not only one of them (#121).
     #[tokio::test]
-    async fn notifier_is_woken_after_push() {
+    async fn every_waiting_connection_is_woken_by_a_push() {
         let mut s = ImportSummary::new();
-        let notify = s.notifier();
-
-        // Spawn a task that waits for notification
-        let handle = tokio::spawn(async move {
-            notify.notified().await;
-        });
-
+        let (n1, n2) = (s.notifier(), s.notifier());
+        // As in `handle_connection`: each `Notified` is created before the push it waits for.
+        let (w1, w2) = (n1.notified(), n2.notified());
         s.push(make_log("trigger"));
-
-        // The spawned task should complete quickly
-        tokio::time::timeout(std::time::Duration::from_millis(100), handle)
-            .await
-            .expect("timeout — notifier was not woken")
-            .expect("task panicked");
+        tokio::time::timeout(std::time::Duration::from_millis(100), async {
+            tokio::join!(w1, w2);
+        })
+        .await
+        .expect("timeout — a waiting connection was not woken");
     }
 
     #[test]
