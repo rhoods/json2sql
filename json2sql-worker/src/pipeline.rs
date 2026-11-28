@@ -193,4 +193,32 @@ mod tests {
             "IPv6 host must be bracketed and encoded"
         );
     }
+
+    /// An import cancelled before it starts stops before connecting, with an error result (#121).
+    #[tokio::test]
+    async fn run_pipeline_cancelled_before_start_returns_an_error_result() {
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let summary = Arc::new(Mutex::new(ImportSummary::new()));
+        let r = run_pipeline(&base_cfg(), Arc::clone(&summary), cancel).await;
+        assert_eq!(r.status, "error");
+        assert_eq!(r.message.as_deref(), Some("cancelled"));
+        assert_eq!(r.total_rows, 0);
+        assert!(!summary.lock().await.is_done());
+    }
+
+    /// A server that refuses the connection gives an error result, never a panic.
+    #[tokio::test]
+    async fn run_pipeline_with_no_server_returns_an_error_result() {
+        // Port 1 on loopback: nothing listens there, the connection is refused at once.
+        let cfg = WorkerConfig {
+            pg_host: "127.0.0.1".to_string(),
+            pg_port: 1,
+            ..base_cfg()
+        };
+        let summary = Arc::new(Mutex::new(ImportSummary::new()));
+        let r = run_pipeline(&cfg, summary, CancellationToken::new()).await;
+        assert_eq!(r.status, "error");
+        assert!(r.message.is_some_and(|m| m != "cancelled"));
+    }
 }
