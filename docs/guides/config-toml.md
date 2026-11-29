@@ -162,6 +162,7 @@ Ce que chaque avertissement laisse de côté. Tous sont des avertissements : rie
 | `ColumnGroupNameTaken` | un nom de table déjà pris | ce groupe |
 | `ColumnGroupParentStrategy` | une table ni `Columns`, ni `AutoSplit`, ni `SiblingCollapse` (#238) | les groupes de la table |
 | `ColumnGroupEmptiesParent` | des groupes qui videraient la table | les groupes de la table |
+| `ColumnGroupTooManyKeys` | groupes automatiques d'une table qui a plus de 2 000 clés au-dessus de `--group-floor` (#238) | les groupes de la table (le split seul la coupe) |
 | `ColumnGroupFusionUnconfirmed` | groupes automatiques (`--group-columns`, case de l'IHM, `"auto"`) d'une table sans signaux de données (pas d'échantillon de la Pass 1, colonnes changées depuis) dont une fusion restait à confirmer (#155) | la fusion (la table est groupée par ses noms seuls) |
 | `FlattenRefused` | `strategy = "flatten"` sur la racine, un tableau d'objets, une table qui n'est pas en `Columns` (Pivot, Jsonb, `AutoSplit`…), ou qui a des tables, des routes ou des colonnes aplaties à elle (#170) | le flatten (la table reste telle quelle) |
 
@@ -197,9 +198,10 @@ CLI : run_pipeline
     │     ├─ apply_group_overrides ([group.*]) : apply_keyed_pivot_merge, puis routes du parent vers le groupe
     │     ├─ apply_column_groups (column_groups)
     │     └─ exclude_absorbed_children
-    ├─ split (pass1::runner) : les tables larges et creuses que le TOML n'a pas réglées (voir finalisation.md)
-    └─ split_with_group_columns → split_with_groups (grouping/auto.rs, partagé avec l'IHM) : --group-columns, tables
-                            cochées du snapshot, column_groups = "auto" ; jamais une table aux groupes propres
+    └─ split_with_group_columns → split_with_groups (grouping/auto.rs, partagé avec l'IHM) : les groupes
+                            automatiques (par défaut sauf --no-group-columns, tables cochées du snapshot,
+                            column_groups = "auto" ; jamais une table aux groupes propres), puis le split des tables
+                            larges et creuses que le TOML n'a pas réglées (voir finalisation.md, #238)
 
 IHM : Pass 1 (AnalysisScreen : run_before_split) ou Load (setup.rs : persistence::load → AppState::load_snapshot)
   la Pass 1 est gardée telle quelle (#217 U2) ; derive en part sur une copie, avec le TOML gardé en mémoire :

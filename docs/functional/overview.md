@@ -42,9 +42,10 @@ centaines de colonnes presque vides. json2sql les met en forme selon un principe
   ligne à ligne) passe par le **split** : ses clés fréquentes restent des colonnes, les autres vont dans une table
   clé/valeur ; si ses valeurs sont toutes du même type, toutes ses clés y vont. Des objets frères de même forme sont
   fusionnés en une table, avec une colonne `key`, elle-même coupée par le split si elle est large et creuse (#137) ;
-- **les noms proposent** : la grille de suffixes (`sugars`, `sugars_100g`, `sugars_unit`…) et les groupes de colonnes
-  (`packaging_*`, `origin_*`…) ne s'appliquent pas d'eux-mêmes. `--suggest` les écrit dans un TOML, que l'utilisateur
-  valide et passe avec `--schema-config` ;
+- **les noms proposent, et groupent par défaut** : la grille de suffixes (`sugars`, `sugars_100g`, `sugars_unit`…)
+  ne s'applique pas d'elle-même ; `--suggest` l'écrit dans un TOML, que l'utilisateur valide et passe avec
+  `--schema-config`. Les groupes de colonnes (`packaging_*`, `origin_*`…) confirmés par les noms et les données sont
+  appliqués par défaut, avant le split (#238 ; `--no-group-columns` les coupe) ;
 - **aucune clé n'est jetée** : une erreur de détection donne au pire un schéma moins lisible, qu'on corrige dans le TOML
   ou dans l'IHM.
 

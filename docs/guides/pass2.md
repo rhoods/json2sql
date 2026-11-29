@@ -124,7 +124,8 @@ run_pipeline (worker, IHM) ─┴─► run_interruptible
       │     └─ process_worker_item_diskless : parse, puis
       │        insert_object(racine, j2s_id = UUIDv7, parent = None)
       │          ├─ write_row_of : une ligne, dans l'ordre de schema.columns
-      │          ├─ write_group_rows, write_autosplit_rows
+      │          ├─ write_group_rows (et le _wide de chaque groupe : ses clés rares seulement, #238),
+      │          │  write_autosplit_rows (le _wide de la table : ni ses colonnes ni celles de ses groupes)
       │          └─ recurse_children : pour chaque champ objet / tableau
       │               ├─ route vers la clé d'une ligne (membre d'un groupe TOML) → write_keyed_route_row
       │               ├─ objet  → insert_child_object (répartit selon effective_strategy ; une table

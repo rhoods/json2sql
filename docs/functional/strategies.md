@@ -23,7 +23,8 @@ Ce que json2sql décide seul, d'après la **structure** du JSON (#200) :
 Ce que json2sql **propose** d'après les **noms** des clés, sans l'appliquer : la grille de suffixes et les groupes de
 colonnes. `--suggest` les écrit dans un TOML ; l'utilisateur garde ce qui lui convient et relance avec
 `--schema-config`. Le reste se demande table par table : dans le TOML (`strategy = …`), dans l'écran Strategy de
-l'IHM, ou avec `--group-columns` pour les groupes de colonnes. JSONB n'est jamais choisi seul.
+l'IHM. Les groupes de colonnes automatiques, eux, sont actifs par défaut (#238 ; `--no-group-columns` les coupe).
+JSONB n'est jamais choisi seul.
 
 > **TOML ou snapshot : deux fichiers différents.**
 >
@@ -483,10 +484,12 @@ schéma de la fusion automatique ; pour régler celle-ci, `--sibling-threshold` 
 
 ---
 
-## Groupes de colonnes (`--group-columns`) : une table large découpée par thème
+## Groupes de colonnes : une table large découpée par thème
 
-Pour une table dense et large (au moins 20 colonnes de données) dont les colonnes forment des familles par leur nom.
-Désactivé par défaut (#91).
+Pour une table large (au moins 20 colonnes de données) dont les colonnes forment des familles par leur nom. Actif par
+défaut depuis #238 (#91) ; `--no-group-columns` le coupe. Les groupes passent **avant** le split : ils prennent les
+clés présentes dans au moins `--group-floor` des lignes (1 %), puis le split coupe par fréquence ce qui reste et chaque
+table de groupe encore large et creuse, chacune avec son `_wide`.
 
 ```json
 {"code": "code0", "name": "name0", "brand": "brand0", …,
@@ -495,8 +498,8 @@ Désactivé par défaut (#91).
 ```
 
 ```bash
-json2sql --input examples/strategies/foods.jsonl --dry-run                  # sans
-json2sql --input examples/strategies/foods.jsonl --group-columns --dry-run  # avec
+json2sql --input examples/strategies/foods.jsonl --no-group-columns --dry-run  # sans
+json2sql --input examples/strategies/foods.jsonl --dry-run                     # avec (par défaut)
 ```
 
 Sans : 20 colonnes dans une table.
@@ -572,8 +575,9 @@ Les données de la Pass 1 (un échantillon des lignes, gardé dans le snapshot) 
 
 Les mêmes groupes s'écrivent à la main dans le TOML (`[foods.column_groups]`, voir
 [usage.md](usage.md#découper-une-table-en-groupes-de-colonnes-column_groups)), et `--suggest` les propose
-avec un rapport. Les groupes du TOML passent avant le split ; ceux de `--group-columns` après lui, sur les colonnes qui
-restent.
+avec un rapport. Les groupes du TOML et les groupes automatiques passent avant le split. Un groupe large dont aucune
+clé n'atteint `--stable-threshold` (une famille de clés dynamiques) n'est pas créé : ses clés vont dans le `_wide` de
+la table, comme sans groupes.
 
 ---
 

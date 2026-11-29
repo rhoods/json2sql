@@ -103,8 +103,9 @@ main (src/main.rs)
         │   ├─ load_or_infer_schema : restore_from_snapshot (--schema-input, ou la clé snapshot du TOML :
         │   │                         toml_snapshot, 217b) ou run_pass1_workers
         │   ├─ report_pass1_warnings
-        │   └─ post_process_schema : save_schema_snapshot → apply_schema_config → split (pass1::runner)
-        │                            → split_with_group_columns → emit_schema_report
+        │   └─ post_process_schema : save_schema_snapshot → apply_schema_config
+        │                            → split_with_group_columns (groupes automatiques, puis split, #238)
+        │                            → emit_schema_report
         ├─ --dry-run → print_dry_run_ddl, fin
         ├─ connect_and_create_tables : DDL sans contraintes
         ├─ run_pass2 → run_interruptible (Ctrl-C via ctrl_c_interrupt)
@@ -112,7 +113,7 @@ main (src/main.rs)
 ```
 
 L'IHM n'emprunte pas ce chemin : elle lance la Pass 1 elle-même (`json2sql-ui/src/screens/analysis.rs`), applique le
-TOML du projet, le split et les groupes automatiques (`derive`, `json2sql-ui/src/state/mod.rs`, avec la même règle de
+TOML du projet, les groupes automatiques et le split (`derive`, `json2sql-ui/src/state/mod.rs`, avec la même règle de
 groupes que la CLI : `split_with_groups`, #217), puis envoie les schémas finis au worker dans un `WorkerConfig` ; le `run_pipeline` du
 worker (`json2sql-worker/src/pipeline.rs`, un autre que celui de `src/pipeline.rs`) crée les tables et appelle
 `run_interruptible`.
