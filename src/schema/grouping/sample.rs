@@ -1,10 +1,11 @@
-//! Bounded sample of the rows of the tables of a file, reread from the input after finalization (#78, T1c).
+//! Bounded sample of the rows of the tables of a file (#78, T1c): the Pass 1 keeps one with `observe_row` (#91), which
+//! the import and `--suggest` both read (#152). `sample_tables`, which reads the file again, is left to the bench of
+//! the data signals (`tests/bench_column_groups.rs`). shortcut: drop it once the bench samples through Pass 1.
 //!
-//! The presence signal (see [`super::presence`]) needs the values, which Pass 1 does not keep. The input is
-//! therefore read a second time: rows of the root table are taken at a regular stride computed from the root
-//! row count, up to a budget, so that the sample spans a sorted file instead of reading its first rows. Same
-//! file and same arguments give the same sample. Only the sampled rows are parsed; the others are skipped
-//! as raw bytes. A value counts as present unless it is null, `""`, `[]` or `{}` (the rule the spike measured).
+//! The presence signal (see [`super::presence`]) needs the values of sampled rows. `sample_tables` reads the input a
+//! second time: rows of the root table are taken at a regular stride computed from the root row count, up to a
+//! budget, so that the sample spans a sorted file instead of reading its first rows. Same file and same arguments
+//! give the same sample. Only the sampled rows are parsed; the others are skipped as raw bytes. A value counts as present unless it is null, `""`, `[]` or `{}` (the rule the spike measured).
 //! Every table to analyse is read from the SAME sampled rows in one pass, so the cost of the input does not grow
 //! with the number of tables.
 //!
@@ -45,9 +46,11 @@ use super::presence::Presence;
 use super::values::{ValueProfile, RANK_SAMPLE};
 
 /// Most rows sampled by default.
+#[allow(dead_code)] // only tests/bench_column_groups.rs rereads a file since #152; the binary compiles this module
 pub const DEFAULT_BUDGET: usize = 20_000;
 
 /// What to read: the input and which rows of the root table to take. The same rows serve every table.
+#[allow(dead_code)] // only tests/bench_column_groups.rs rereads a file since #152; the binary compiles this module
 pub struct SampleSource<'a> {
     /// Input file, read again from its start.
     pub input: &'a Path,
@@ -93,6 +96,7 @@ pub struct TableSample {
 /// # Errors
 /// An unknown (zero) root row count, a null budget, an unreadable or malformed input, a root that is not a key
 /// of a wrapper file, or an array on the path from the root to one of the tables.
+#[allow(dead_code)] // only tests/bench_column_groups.rs rereads a file since #152; the binary compiles this module
 pub fn sample_tables(
     source: &SampleSource<'_>,
     targets: &[SampleTarget<'_>],
@@ -150,6 +154,7 @@ pub fn empty_sample(target: &SampleTarget<'_>, rank_step: usize) -> TableSample 
 }
 
 /// Rows of the root table that take part: all of them, or the first `limit`.
+#[allow(dead_code)] // only tests/bench_column_groups.rs rereads a file since #152; the binary compiles this module
 fn effective_rows(source: &SampleSource<'_>) -> u64 {
     source
         .limit
@@ -158,6 +163,7 @@ fn effective_rows(source: &SampleSource<'_>) -> u64 {
 
 /// Calls `visit` on every sampled root row, at most `budget` of them (see [`stride`]): rows at a regular stride, only
 /// those parsed, the ones of other wrapper keys not counted.
+#[allow(dead_code)] // only tests/bench_column_groups.rs rereads a file since #152; the binary compiles this module
 fn visit_sampled_rows(
     source: &SampleSource<'_>,
     mut visit: impl FnMut(&Value) -> Result<()>,
@@ -192,6 +198,7 @@ fn cells<'v>(
 }
 
 /// A stride cannot be computed without the root row count, and a sample needs room for one row.
+#[allow(dead_code)] // only tests/bench_column_groups.rs rereads a file since #152; the binary compiles this module
 fn check(source: &SampleSource<'_>) -> Result<()> {
     if source.root_rows == 0 {
         return Err(J2sError::InvalidInput(
@@ -207,6 +214,7 @@ fn check(source: &SampleSource<'_>) -> Result<()> {
 }
 
 /// In a wrapper file the root table is one of its keys; any other name would sample nothing without a word.
+#[allow(dead_code)] // only tests/bench_column_groups.rs rereads a file since #152; the binary compiles this module
 fn check_root(format: &JsonFormat, root: &str) -> Result<()> {
     match format {
         JsonFormat::RootWrapper(keys) if !keys.iter().any(|key| key == root) => {
@@ -219,6 +227,7 @@ fn check_root(format: &JsonFormat, root: &str) -> Result<()> {
 }
 
 /// One row out of `ceil(rows / budget)`, so that at most `budget` rows are taken.
+#[allow(dead_code)] // only tests/bench_column_groups.rs rereads a file since #152; the binary compiles this module
 fn stride(rows: u64, budget: usize) -> u64 {
     rows.div_ceil(u64::try_from(budget.max(1)).unwrap_or(u64::MAX))
         .max(1)

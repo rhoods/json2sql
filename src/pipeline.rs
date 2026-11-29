@@ -158,19 +158,32 @@ pub async fn run_pipeline(mut cfg: PipelineConfig) -> Result<()> {
 }
 
 /// Propose a split of every wide table instead of importing (`--suggest`, #78): the same Pass 1 (or
-/// snapshot) and overrides as an import, then ONE sample of the input's rows and a proposal for each eligible
-/// table. `cfg.limit` bounds the sampled root rows. With the folder of a static embedding `model`, the columns left
+/// snapshot) and overrides as an import, then a proposal for each eligible table by the rule of the automatic groups,
+/// from the sample Pass 1 keeps (#152): the input is not read again. `--limit 0` turns the data signals off. With the folder of a static embedding `model`, the columns left
 /// in a table also get the two groups nearest to their name; the model is read first, so a bad folder fails before
 /// the long Pass 1. No database is touched.
 pub fn suggest_groups(mut cfg: PipelineConfig, model: Option<&Path>) -> Result<Suggestion> {
     let embedder = model.map(StaticEmbedder::load).transpose()?;
-    // Before the split: the proposals see every key of the wide tables (#200).
-    let (_stdin_temp, input_path, pass1) = finalized_schema(&mut cfg, false)?;
+    // Before the split, as the import (#200); the proposals see the keys of the group view (#152).
+    let (_stdin_temp, _input_path, pass1) = finalized_schema(&mut cfg, false)?;
+    let config = cfg
+        .schema_config
+        .as_deref()
+        .map(crate::schema::config::SchemaConfig::from_file)
+        .transpose()?;
+    // The Pass 1 sample, as the import reads it (#152); `--limit 0` turns the data signals off.
+    let samples: &[_] = if cfg.limit == Some(0) {
+        &[]
+    } else {
+        &pass1.samples
+    };
     suggest(
         &pass1.schemas,
         &pass1.stats,
-        &input_path,
-        cfg.limit,
+        samples,
+        config.as_ref(),
+        &pass1_config(&cfg).registry,
+        cfg.suffix_grids,
         embedder.as_ref(),
     )
 }
@@ -907,17 +920,29 @@ mod tests {
     }
 
     #[test]
-    fn suggest_groups_limit_bounds_the_sampled_root_rows() {
+    fn suggest_groups_reads_the_sample_of_pass_1_and_a_zero_limit_turns_it_off() {
+        // #152: no second read of the file; --limit only bounds Pass 2, but 0 still turns the data signals off
         let file = wide_jsonl(60);
-        let cfg = PipelineConfig {
-            limit: Some(25),
-            ..cfg_for(&file)
+        let with = |limit| {
+            suggest_groups(
+                PipelineConfig {
+                    limit,
+                    ..cfg_for(&file)
+                },
+                None,
+            )
+            .unwrap()
+            .report
         };
-        let s = suggest_groups(cfg, None).unwrap();
+        let report = with(Some(25));
         assert!(
-            s.report.contains("Data signals: on, 25 rows sampled"),
-            "{}",
-            s.report
+            report.contains("Data signals: on, 60 rows sampled"),
+            "{report}"
+        );
+        let report = with(Some(0));
+        assert!(
+            report.contains("Data signals: off") && report.contains("--limit 0"),
+            "{report}"
         );
     }
 
