@@ -73,8 +73,8 @@ symbols:
   - SCHEMA_FORMAT_VERSION
   - COLUMN_GROUPS_FORMAT_VERSION
   - write_snapshot
-  - save
-  - save_with_overrides
+  - SUPPORTED_VERSIONS
+  - AppState::pass1_snapshot
   - parse_snapshot
   - load
   - ColumnStats
@@ -132,7 +132,7 @@ qu'il règle n'est pas coupée. Le snapshot de la CLI est écrit avant le TOML ;
 | Nouvel avertissement | une variante de `ConfigWarning`, son message dans `ConfigWarning::to_message`, une ligne au tableau ci-dessous | oui pour le message |
 | Nouvel override de l'IHM | `UserOverride`, `apply_single_user_override`, les boutons de `StrategyScreen` | oui pour les `match` sans cas par défaut |
 | Nouveau champ du snapshot | `SchemaSnapshot`, ses écrivains et ses lecteurs (§ 4) | oui pour les écrivains, **non** pour les lecteurs |
-| Nouvelle version du snapshot | `format_version`, `load` (versions acceptées écrites en dur) | **non** |
+| Nouvelle version du snapshot | `format_version`, `SUPPORTED_VERSIONS` (les versions que `load` accepte, #133) | **non** |
 | Stratégies désactivables (`--disable-strategy`) | `StrategyName`, `parse_disabled_strategies` ; voir la fiche des stratégies | en partie |
 
 Ce que chaque avertissement laisse de côté. Tous sont des avertissements : rien n'arrête l'import.
@@ -292,9 +292,10 @@ IHM : Pass 1 (AnalysisScreen : run_before_split) ou Load (setup.rs : persistence
   `UserOverride`, `ChildKind`, `JsonFormat` et `PgType` sont écrits dans le fichier : renommer une variante rend les
   anciens snapshots illisibles (précédents : l'alias `Ignore` de `Skip`, `wide_strategy`, le message dédié de
   `parse_snapshot` pour `ScalarArray`). `ColumnStats` n'a pas de `#[serde(default)]` (voir [pass1.md](pass1.md)).
-- **Le snapshot est relu champ par champ.** `restore_from_snapshot` le recopie dans un `Pass1Result`,
-  `AppState::load_snapshot` dans l'état de l'IHM : un champ oublié compile. C'est déjà le cas dans l'IHM :
-  `overflow_warnings` n'est pas relu, la bannière manque après un Load, et un nouveau Save écrit une liste vide.
+- **Les deux lecteurs nomment chaque champ du snapshot** (#133). `restore_from_snapshot` (vers un `Pass1Result`) et
+  `AppState::load_snapshot` (vers l'état de l'IHM) le déstructurent sans `..` : un champ ajouté ne compile pas tant
+  qu'il n'y est pas lu ou écarté (`champ: _`) avec sa raison. L'IHM écarte `overflow_warnings` : le split de `derive`
+  les recalcule à chaque recalcul, la bannière de Strategy ne dépend donc pas du snapshot.
 - **Les overrides de l'IHM sont écrits une seule fois, relus deux fois.** Le Save de l'IHM les met dans
   `strategy_overrides` (racine) ; `load` les recopie dans `ui_override` de chaque table, sans écraser un `ui_override`
   déjà là, puis `apply_user_overrides` les applique.
@@ -322,10 +323,10 @@ Les endroits prévus sont listés au § 1. Trois changements demandent des étap
 - [ ] le champ dans `SchemaSnapshot` avec `#[serde(default, skip_serializing_if = …)]` : un ancien snapshot se lit
   encore, et un ancien programme ignore le champ. Sans changement de format, pas de nouvelle version (exemple :
   `samples`) ;
-- [ ] les quatre écrivains (le compilateur les signale) : `save`, `save_with_overrides`, `save_schema_snapshot` et le
-  bouton Save de `StrategyScreen` ;
-- [ ] les deux lecteurs (il ne les signale pas) : `restore_from_snapshot` (et `Pass1Result` si besoin),
-  `AppState::load_snapshot` ;
+- [ ] les écrivains (le compilateur les signale, ce sont des littéraux de `SchemaSnapshot` passés à `write_snapshot`) :
+  `save_schema_snapshot` (CLI) et `AppState::pass1_snapshot` (Save de l'IHM), plus les littéraux des tests ;
+- [ ] les deux lecteurs (le compilateur les signale aussi, #133) : `restore_from_snapshot` (et `Pass1Result` si
+  besoin), `AppState::load_snapshot` ;
 - [ ] un test d'aller-retour et un test d'ancien snapshot sans le champ, comme dans `persistence.rs`.
 
 **Nouvelle version du snapshot**, quand un ancien programme lirait le fichier de travers (exemple : les groupes de
@@ -359,9 +360,9 @@ Vues en écrivant la fiche, pas tranchées.
 2. **`inferred_strategy` écrit puis remis à la main** (odeur 8 de #96 ; laissé à #132 par #129) :
    `apply_wide_strategy_columns` le modifie, ses appelants le restaurent. Les gardes qui le lisent après un override se
    tromperaient ; `already_overridden` passe avant elles (§ 3).
-3. **Le snapshot est relu champ par champ** dans deux lecteurs, dont l'un perd déjà `overflow_warnings` (#133 ; le bug lui-même relève de la carte IHM, #100).
-4. **Code sans effet** : `save` et `save_with_overrides` ne servent qu'aux tests (#133) ; `config_warnings` de l'état de
-   l'IHM n'est jamais rempli, sa bannière ne s'affiche jamais ; `Flatten` n'est jamais posé
-   comme `UserOverride` (odeur 6 de #96 ; `JsonbFlatten` supprimé, #200).
+3. ~~**Le snapshot est relu champ par champ**~~ Réglé par #133 : les deux lecteurs déstructurent sans `..`.
+4. **Code sans effet** : `Flatten` n'est jamais posé comme `UserOverride` (odeur 6 de #96 ; `JsonbFlatten` supprimé,
+   #200). (Réglés : `save` et `save_with_overrides`, qui ne servaient qu'aux tests, n'y restent que comme aides de test,
+   #133 ; `config_warnings` est rempli depuis #217.)
 5. ~~**Docs décalées**~~ Réglé par #131 : la forme plate dans usage.md et schema-inference.md, les clés de `flatten`
    et les noms réservés dans usage.md, l'en-tête de `config.rs` ; une valeur non chaîne est signalée.
