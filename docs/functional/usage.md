@@ -406,7 +406,7 @@ Exemples de schémas SQL avec et sans chaque stratégie : [strategies.md](strate
 | `columns` | Une colonne par champ JSON (défaut) |
 | `jsonb` | L'objet entier en une colonne JSONB |
 | `pivot` | EAV générique `(parent_id, key, value)` |
-| `suffix_columns = [...]` | La grille de suffixes : les clés à suffixes dans une table `{table}_pivot` : `(parent_id, name, value, suffixe1, ...)` ; les autres colonnes restent. Ancienne forme, toujours lue : `strategy = "structured_pivot"` avec `suffix_columns` |
+| `suffix_columns = [...]` | La grille de suffixes : les clés à suffixes dans une table `{table}_pivot` : `(parent_id, name, value, suffixe1, ...)` ; les autres colonnes restent. Un `_` est ajouté devant un suffixe qui commence par une minuscule ou un chiffre ; `-kcal` ou `Min` (camelCase) sont lus tels quels (#213). Ancienne forme, toujours lue : `strategy = "structured_pivot"` avec `suffix_columns` |
 | `flatten` | L'objet enfant remonté en colonnes préfixées dans sa table parente (`prefix`, `max_depth`) |
 | `skip` | La table n'est pas importée, ni ses tables enfants (et son compagnon `_wide`) ; sa clé ne donne pas d'anomalie sur la table parente. Refusé sur la table racine. Comme Skip dans l'IHM |
 

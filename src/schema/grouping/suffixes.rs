@@ -114,14 +114,21 @@ impl CheckedGrid {
     }
 
     /// Turns the grid into prefixes when it has more suffixes than bases among `keys` (`min_temperature`,
-    /// `max_wind`…): the bases are then the columns, one row per suffix.
+    /// `max_wind`…): the bases are then the columns, one row per suffix. A prefix keeps the separator of the suffixes
+    /// (`min_`, `min-`, #213); a camelCase grid upside down (`minTemp`) is no grid: its prefix `min` would read back
+    /// from the TOML as `min_`.
     pub fn turn_if_upside_down(&mut self, keys: &[&str]) {
         let bases: BTreeSet<&str> = assign_keys(keys, &self.aspects, GridSide::Suffix)
             .into_iter()
             .flat_map(|(s, ks)| ks.into_iter().map(move |k| &k[..k.len() - s.len()]))
             .collect();
         if self.aspects.len() > bases.len() {
-            self.prefixes = bases.into_iter().map(|b| format!("{b}_")).collect();
+            // shortcut: no camelCase prefix grid; write a separator-free prefix in the TOML first if one is wanted.
+            let sep = ['_', '-']
+                .into_iter()
+                .find(|&sep| self.aspects.iter().all(|a| a.starts_with(sep)));
+            self.prefixes =
+                sep.map_or_default(|sep| bases.into_iter().map(|b| format!("{b}{sep}")).collect());
             self.aspects.clear();
         }
     }
@@ -220,6 +227,36 @@ mod tests {
         grid.turn_if_upside_down(&keys);
         assert_eq!(grid.aspects, Vec::<String>::new());
         assert_eq!(grid.prefixes, strings(&["avg_", "max_", "min_"]));
+    }
+
+    #[test]
+    fn a_dashed_grid_upside_down_keeps_its_dash() {
+        let keys = [
+            "min-temp", "min-wind", "min-rain", "max-temp", "max-wind", "max-rain",
+        ];
+        let mut grid = CheckedGrid::new(strings(&["-rain", "-temp", "-wind"]), Vec::new());
+        grid.turn_if_upside_down(&keys);
+        assert_eq!(grid.prefixes, strings(&["max-", "min-"]));
+    }
+
+    #[test]
+    fn a_camel_case_grid_upside_down_is_no_grid() {
+        // #213: the prefix `min` would read back from the TOML as `min_`.
+        let keys = [
+            "minTemp", "minWind", "minRain", "maxTemp", "maxWind", "maxRain",
+        ];
+        let mut grid = CheckedGrid::new(strings(&["Rain", "Temp", "Wind"]), Vec::new());
+        grid.turn_if_upside_down(&keys);
+        assert_eq!(grid.aspects, Vec::<String>::new());
+        assert_eq!(grid.prefixes, Vec::<String>::new());
+    }
+
+    #[test]
+    fn camel_case_dates_are_one_aspect_and_never_apply() {
+        // #213: `createdAt`, `updatedAt`, `pushedAt` share `At`, one suffix per base.
+        let mut grid = CheckedGrid::new(strings(&["At"]), Vec::new());
+        grid.confirm_repeated(&["createdAt", "updatedAt", "pushedAt"]);
+        assert!(!grid.applies);
     }
 
     #[test]

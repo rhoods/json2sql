@@ -433,7 +433,7 @@ Rapport de statistiques du schéma post-inférence.
 
 ### `suffix_detector.rs`
 
-Détection de patterns `{base}_{suffixe}` dans les tables larges : **proposée** (`--suggest`, en `# suffix_columns = [...]` commenté, #200), et **appliquée seule** avant les groupes quand l'échantillon la confirme sur au moins trois bases (`grouping::auto::apply_confirmed_grids`, #243).
+Détection de patterns `{base}_{suffixe}` dans les tables larges (puis `-` et camelCase quand `_` ne trouve aucune grille, #213) : **proposée** (`--suggest`, en `# suffix_columns = [...]` commenté, #200), et **appliquée seule** avant les groupes quand l'échantillon la confirme sur au moins trois bases (`grouping::auto::apply_confirmed_grids`, #243).
 
 - **`detect_suffix_schema()`** : analyse les colonnes d'une table large et identifie les suffixes fréquents (appelée par `--suggest`)
 - **`build_suffix_schema_from_list()`** : construit un `SuffixSchema` depuis une liste explicite (TOML)

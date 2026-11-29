@@ -93,11 +93,15 @@ pub enum GridSide {
 }
 
 impl GridSide {
-    /// The base of `key` when it has `part` at this end, with something left: `fat` for `fat_100g` and `_100g`.
+    /// The base of `key` when it has `part` at this end, with something left: `fat` for `fat_100g` and `_100g`. A
+    /// camelCase suffix (`Min`, #213) only ends a key at a camelCase boundary: `tempMin`, not `ADMin`.
     #[must_use]
     pub fn base_of<'k>(self, key: &'k str, part: &str) -> Option<&'k str> {
         match self {
-            Self::Suffix => key.strip_suffix(part),
+            Self::Suffix => key.strip_suffix(part).filter(|base| {
+                !part.starts_with(char::is_uppercase)
+                    || base.ends_with(|c: char| c.is_lowercase() || c.is_ascii_digit())
+            }),
             Self::Prefix => key.strip_prefix(part),
         }
         .filter(|base| !base.is_empty())

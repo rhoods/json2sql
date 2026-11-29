@@ -165,10 +165,10 @@ Appliquée, la table n'est pas vidée : seules les clés de la grille (clés suf
 ### Algorithme
 
 1. Seules les clés scalaires comptent (ni objet, ni tableau, ni colonne PG array)
-2. Candidats : tous les découpages `(base, suffixe)` sur `_` ; un suffixe est retenu s'il a au moins 3 bases distinctes (`MIN_BASES`)
+2. Candidats : tous les découpages `(base, suffixe)` sur `_` (`split_points`) ; un suffixe est retenu s'il a au moins 3 bases distinctes (`MIN_BASES`). Si `_` ne donne aucune grille, la détection recommence avec aussi `-` et les frontières camelCase (une majuscule après une minuscule ou un chiffre, #213) : une table qui a une grille sur `_` ne change pas. `GridSide::base_of` ne coupe une clé sur un suffixe camelCase qu'à une frontière (`tempMin`, pas `ADMin`), en Pass 1 comme en Pass 2
 3. Chaque clé va au suffixe le plus long qui la termine ; un suffixe qui retombe sous 3 bases, ou sous 30 % de toutes les bases, est retiré et l'attribution recommence, jusqu'à ce que plus rien ne bouge
 4. La grille doit couvrir au moins 30 % des colonnes scalaires de la table (`SUFFIX_MIN_COVERAGE`)
-5. Construction d'un `SuffixSchema` : chaque colonne de suffixe est l'élargissement (`widen_pg_types`) des types de ses clés (une clé qui ne vaut que `null` ne compte pas), `value` d'après les clés nues seules ; pas de colonne `value` sans clé nue
+5. Construction d'un `SuffixSchema` (noms de colonnes : `suffix_col_name`, sans `_` ni `-`, en minuscules ; deux parties du même nom reçoivent `_2`, `dedupe_col_names`) : chaque colonne de suffixe est l'élargissement (`widen_pg_types`) des types de ses clés (une clé qui ne vaut que `null` ne compte pas), `value` d'après les clés nues seules ; pas de colonne `value` sans clé nue
 
 > **Limite.** L'élargissement se fait colonne par colonne. Une colonne de suffixe très creuse avec une chaîne (par exemple 3 valeurs, dont 1 chaîne : 33 %) reste en `VARCHAR`, et toute la colonne du pivot passe en `TEXT`. Les unions de tables sœurs (`wide_strategies.rs`) suivent la même règle.
 
