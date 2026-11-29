@@ -100,8 +100,7 @@ symbols:
   - run_parallel
   - ProgressEvent
   - PASS1_WIDE_COLUMN_THRESHOLD
-  - PASS1_SIBLING_THRESHOLD
-  - PASS1_SIBLING_JACCARD
+  - RegistryConfig::standard
   - StrategyName
   - StrategyName::OPTIONAL
   - UserOverride
@@ -132,7 +131,7 @@ et des groupes de colonnes, écrits dans le TOML du projet (`strategy`, `column_
 |---|---|---|
 | Nouvel écran | `AppScreen`, son cas dans `App`, un fichier de `screens/`, les boutons qui y mènent (§ 4) | oui pour le cas dans `App`, non pour la navigation |
 | Nouveau réglage du projet, sauvé d'une session à l'autre | `ProjectState`, `ProjectConfig`, `ProjectConfig::apply_to`, un champ dans `SetupScreen` (§ 4) | en partie : `from_project` et `apply_to` oui (#139), pas `try_save` |
-| Nouveau réglage de la Pass 1 | `RegistryConfig`, construit par `pass1_registry_config` (Pass 1 et snapshot chargé) ; les seuils de l'IHM sont des constantes de `state/mod.rs` (§ 3) | oui : `RegistryConfig` est construit en littéral |
+| Nouveau réglage de la Pass 1 | `RegistryConfig`, construit par `pass1_registry_config` (Pass 1 et snapshot chargé) ; les seuils sont ceux de la CLI, `RegistryConfig::standard` (§ 3, #112) | oui : `RegistryConfig` est construit en littéral |
 | Nouveau paramètre d'import | `WorkerConfig` (`src/ipc.rs`), rempli dans `ImportScreen` ; côté worker, `WorkerConfig::into_pass2_config` | oui : `WorkerConfig` est construit en littéral |
 | Nouvelle stratégie ou nouvel override | badges : `strategy_label`, `strategy_badge`, `user_override_badge` ; boutons de `StrategyScreen` ; interrupteurs de `SetupScreen` | oui pour les badges (`match` sans cas par défaut), **non** pour les boutons et interrupteurs |
 | Nouvel événement de progression | `ProgressEvent`, `AppState::apply_progress_event` | oui (`match` sans cas par défaut) |
@@ -252,9 +251,9 @@ vide).
 **Deux processus, deux chemins.**
 
 - Un réglage de la Pass 1 va dans `RegistryConfig`, construit par `pass1_registry_config` pour `AnalysisScreen` et
-  pour le split d'un snapshot chargé (#200). Les seuils de l'IHM sont écrits en dur dans `state/mod.rs` et diffèrent des défauts de la CLI (`PASS1_WIDE_COLUMN_THRESHOLD` 10 contre 15,
-  `PASS1_SIBLING_THRESHOLD` 3 contre 2, `PASS1_SIBLING_JACCARD` 0,5 contre 0,8) : le même fichier ne donne pas le
-  même schéma dans la CLI et dans l'IHM (#112).
+  pour le split d'un snapshot chargé (#200). Ses seuils sont ceux de la CLI
+  (`RegistryConfig::standard`, #112) : le même fichier donne le même schéma dans les deux. `PASS1_WIDE_COLUMN_THRESHOLD`,
+  qui marque une table « large » à l'écran, reprend le seuil du split.
 - Un paramètre d'import va dans `WorkerConfig`, sérialisé vers le worker. `ImportScreen` lit d'abord tous les champs
   dans un grand tuple, puis construit `WorkerConfig` : le littéral est signalé, le tuple non. Côté worker, un
   nouveau champ de `WorkerConfig` a besoin de `#[serde(default)]` si une IHM et un worker de versions différentes

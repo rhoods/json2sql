@@ -47,6 +47,8 @@ symbols:
   - detect_format
   - RegistryConfig
   - RegistryConfig::default
+  - RegistryConfig::standard
+  - SchemaFinalizer::new
   - TableSchema
   - SchemaRegistry
   - SchemaRegistry::merge
@@ -205,10 +207,13 @@ Le worker de l'IHM (`json2sql-worker`) ne fait jamais de Pass 1 : il reçoit les
   `make_stat`, en `{:?}`) : renommer une variante change le contenu des snapshots.
 - **`Pass1Result` est recopié champ par champ** : `save_schema_snapshot`, `restore_from_snapshot` et la reprise dans
   `AnalysisScreen` (IHM). Un champ ajouté compile et n'est ni sauvé, ni restauré, ni montré.
-- **Les réglages par défaut diffèrent selon le point d'entrée.** CLI (`--wide-column-threshold` 15, sibling 2,
-  jaccard 0,8), IHM (constantes `PASS1_*` : 10, 3, 0,5) et `RegistryConfig::default` (tables larges désactivées), que
-  les tests utilisent. Le même fichier ne donne pas le même schéma en CLI et dans l'IHM, et les tests ne couvrent pas
-  les défauts de la CLI.
+- **Deux jeux de défauts, et pas le même rôle.** Les défauts de la CLI et de l'IHM sont les mêmes : les constantes
+  `RegistryConfig::DEFAULT_*` (tables larges 15, tables sœurs 2, Jaccard 0,8, stable 0,10, texte 256), lues par les
+  options de la CLI et par `RegistryConfig::standard`, que l'IHM appelle (#112). `RegistryConfig::default`, lui,
+  coupe le split des tables larges : c'est la base des tests, pas un défaut de l'outil. Changer un défaut = changer
+  la constante, puis la table des options de `usage.md`.
+- **`SchemaFinalizer::new` lit les seuils dans le `RegistryConfig`**, par leur nom : `SchemaRegistry` garde la config
+  telle quelle au lieu de la recopier champ par champ (#112).
 - **`run_inspect` ignore la config reçue**, sauf `text_threshold` : `build_inspect_registry` fixe les autres seuils.
 - **Une erreur de lecture arrête la Pass 1**, pas d'anomalie. Une racine qui n'est pas un objet aussi. En parallèle,
   le thread de lecture va jusqu'au bout du fichier avant de rendre l'erreur d'un worker. Exception : un tableau JSON
@@ -278,11 +283,8 @@ Vues en écrivant la fiche, pas tranchées.
 1. **Trois boucles de lecture.** `scan_json_rows`, `read_and_dispatch` et la boucle de `run_inspect` répètent la
    vérification de l'objet racine, l'échantillon et la progression (dont une constante de pas de progression définie
    deux fois). La progression parallèle compte les lignes envoyées, pas observées.
-2. **Réglages recopiés.** `RegistryConfig` est recopié dans les champs de `SchemaRegistry`, puis passé à
-   `SchemaFinalizer` en sept arguments par position, dont trois `f64` voisins qu'on peut intervertir sans erreur.
-   Les défauts existent en quatre endroits (§ 3).
-3. **`registry.rs` est surtout des tests du finaliseur** : environ 160 lignes de code pour 1 400 de tests, qui visent
+2. **`registry.rs` est surtout des tests du finaliseur** : environ 160 lignes de code pour 1 400 de tests, qui visent
    la finalisation, les tables sœurs et les stratégies plutôt que la façade.
-4. **Docs décalées.** architecture.md cite un `SchemaReporter` qui n'existe pas ; l'en-tête de `runner.rs` parle de
+3. **Docs décalées.** architecture.md cite un `SchemaReporter` qui n'existe pas ; l'en-tête de `runner.rs` parle de
    tourniquet (le canal est partagé) ; le commentaire de l'assertion `const` de `type_tracker.rs` promet plus qu'elle
    ne vérifie ; `stats.rs` se dit réservé à `inspect`, alors que seule la Pass 1 complète calcule les stats.

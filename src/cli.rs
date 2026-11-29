@@ -9,6 +9,8 @@
 //! - struct `Cli` — struct racine `clap`, tous les flags et options de la commande.
 //! - fn `Cli::root_table_name` — dérive le nom de la table racine depuis `--table` ou le nom du fichier d'entrée.
 use clap::{Parser, Subcommand};
+
+use crate::schema::registry::RegistryConfig;
 use std::path::PathBuf;
 
 /// Subcommands (optional — omit for the default import mode).
@@ -31,7 +33,7 @@ pub enum Commands {
         table: Option<String>,
 
         /// Minimum string length to use TEXT instead of VARCHAR (default: 256)
-        #[arg(long, default_value_t = 256, value_name = "N")]
+        #[arg(long, default_value_t = RegistryConfig::DEFAULT_TEXT_THRESHOLD, value_name = "N")]
         text_threshold: u32,
 
         /// Write the scanned objects as NDJSON to this file
@@ -94,7 +96,7 @@ pub struct Cli {
     pub max_anomaly_rate: Option<f64>,
 
     /// Minimum string length to use TEXT instead of VARCHAR (default: 256)
-    #[arg(long, default_value_t = 256)]
+    #[arg(long, default_value_t = RegistryConfig::DEFAULT_TEXT_THRESHOLD)]
     pub text_threshold: u32,
 
     /// Flush a table's buffer to `PostgreSQL` every N rows during Pass 2, keeping
@@ -143,24 +145,24 @@ pub struct Cli {
     /// the others go to a key/value companion table (all of them when the values are of one type). Override per
     /// table via --schema-config (`strategy = "columns"|"pivot"|"jsonb"`). Set to 0 to disable automatic
     /// wide-table detection.
-    #[arg(long, default_value_t = 15, value_name = "N")]
+    #[arg(long, default_value_t = RegistryConfig::DEFAULT_WIDE_COLUMN_THRESHOLD, value_name = "N")]
     pub wide_column_threshold: usize,
 
     /// Minimum number of sibling child tables required to trigger automatic `SiblingCollapse` merging.
     /// Sibling tables share the same parent and have similar column schemas (see --sibling-jaccard).
     /// Set to 0 to disable automatic sibling detection.
-    #[arg(long, default_value_t = 2, value_name = "N")]
+    #[arg(long, default_value_t = RegistryConfig::DEFAULT_SIBLING_THRESHOLD, value_name = "N")]
     pub sibling_threshold: usize,
 
     /// Minimum Jaccard similarity (0.0–1.0) between sibling table column sets required for merging.
     /// Lower values allow merging tables with more schema divergence.
-    #[arg(long, default_value_t = 0.8, value_name = "F")]
+    #[arg(long, default_value_t = RegistryConfig::DEFAULT_SIBLING_JACCARD, value_name = "F")]
     pub sibling_jaccard: f64,
 
     /// Fraction of rows a key must appear in to count as stable: it stays a column when the split cuts a
     /// wide table, root or child. Every other key goes to the key/value companion table (`_wide` or
     /// `_pivot`): none is dropped.
-    #[arg(long, default_value_t = 0.10, value_name = "F")]
+    #[arg(long, default_value_t = RegistryConfig::DEFAULT_STABLE_THRESHOLD, value_name = "F")]
     pub stable_threshold: f64,
 
     /// Number of worker threads for parallel Pass 1 schema inference (default: 1, sequential).

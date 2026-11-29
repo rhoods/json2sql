@@ -1,7 +1,7 @@
 //! `SchemaFinalizer` — orchestrateur des 4 phases (base → cascade, puis wide strategies → guard).
 //!
 //! - struct `SchemaFinalizer` — transforme les observations brutes en `TableSchema` finalisés.
-//! - fn `SchemaFinalizer::new` — construit le finaliseur avec ses seuils.
+//! - fn `SchemaFinalizer::new` — construit le finaliseur avec les seuils d'un `RegistryConfig` (#112).
 //! - fn `SchemaFinalizer::run` — phases 1 et 2 (base → cascade) : le schéma avant le split des tables larges.
 //! - fn `SchemaFinalizer::split` — phases 3 et 4 (wide strategies → guard), d'après les stats de la Pass 1 (#200).
 //! - fn `parents_of_object_children` — tables qui ont au moins un enfant objet.
@@ -13,6 +13,7 @@ use std::collections::HashSet;
 use super::super::cascading::finalize_cascading;
 use super::super::naming::{ColumnCollision, NamingRegistry};
 use super::super::observer::TableEntry;
+use super::super::registry::RegistryConfig;
 use super::super::stats::ColumnStats;
 use super::super::strategies::StrategyName;
 use super::super::table_schema::{ChildKind, TableSchema};
@@ -39,20 +40,14 @@ pub struct SchemaFinalizer {
 
 impl SchemaFinalizer {
     #[must_use]
-    pub const fn new(
-        wide_column_threshold: usize,
-        sibling_threshold: usize,
-        sibling_jaccard: f64,
-        stable_threshold: f64,
-        disabled_strategies: HashSet<StrategyName>,
-        apply_pg_guard: bool,
-    ) -> Self {
+    pub fn new(config: &RegistryConfig, apply_pg_guard: bool) -> Self {
+        // Read by name: three `f64` side by side could no longer be swapped (#112).
         Self {
-            wide_column_threshold,
-            sibling_threshold,
-            sibling_jaccard,
-            stable_threshold,
-            disabled_strategies,
+            wide_column_threshold: config.wide_column_threshold,
+            sibling_threshold: config.sibling_threshold,
+            sibling_jaccard: config.sibling_jaccard,
+            stable_threshold: config.stable_threshold,
+            disabled_strategies: config.disabled_strategies.clone(),
             apply_pg_guard,
             quiet: false,
         }

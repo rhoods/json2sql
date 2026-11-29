@@ -139,13 +139,10 @@ fn run_inspect(
         path,
         &pass1::runner::Pass1Config {
             root_table: root_table.to_string(),
+            // `run_inspect` reads only the text threshold (#112).
             registry: schema::registry::RegistryConfig {
                 text_threshold,
-                wide_column_threshold: usize::MAX,
-                sibling_threshold: usize::MAX,
-                sibling_jaccard: 1.0,
-                stable_threshold: 0.0,
-                disabled_strategies: std::collections::HashSet::new(),
+                ..Default::default()
             },
             num_workers: None,
         },

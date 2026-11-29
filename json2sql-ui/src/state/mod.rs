@@ -275,30 +275,16 @@ pub fn read_toml_doc(path: &std::path::Path) -> Result<toml_edit::Document, Stri
 // Pass 1 runner defaults
 // ---------------------------------------------------------------------------
 
-/// Maximum byte length before a JSON string value is inferred as TEXT (vs VARCHAR).
-pub const PASS1_TEXT_THRESHOLD: u32 = 256;
-/// Column count above which a table is flagged as "wide" and triggers overflow warnings.
-pub const PASS1_WIDE_COLUMN_THRESHOLD: usize = 10;
-/// Minimum number of sibling tables required to attempt a sibling-group collapse.
-pub const PASS1_SIBLING_THRESHOLD: usize = 3;
-/// Minimum pairwise Jaccard similarity for a sibling group to be collapsed.
-pub const PASS1_SIBLING_JACCARD: f64 = 0.5;
-/// Frequency threshold above which a key is considered "stable" (kept as a column).
-pub const PASS1_STABLE_THRESHOLD: f64 = 0.10;
+/// Column count above which a table is flagged as "wide": the threshold of the split, the same as the CLI (#112).
+pub const PASS1_WIDE_COLUMN_THRESHOLD: usize =
+    json2sql::schema::registry::RegistryConfig::DEFAULT_WIDE_COLUMN_THRESHOLD;
 
-/// The Pass 1 thresholds of the UI, with the strategies the project disables: for the Pass 1 itself and for the
-/// split of the wide tables of a loaded snapshot (#200).
+/// The Pass 1 thresholds of the UI, those of the CLI (#112), with the strategies the project disables: for the
+/// Pass 1 itself and for the split of the wide tables of a loaded snapshot (#200).
 pub const fn pass1_registry_config(
     disabled_strategies: std::collections::HashSet<json2sql::schema::strategies::StrategyName>,
 ) -> json2sql::schema::registry::RegistryConfig {
-    json2sql::schema::registry::RegistryConfig {
-        text_threshold: PASS1_TEXT_THRESHOLD,
-        wide_column_threshold: PASS1_WIDE_COLUMN_THRESHOLD,
-        sibling_threshold: PASS1_SIBLING_THRESHOLD,
-        sibling_jaccard: PASS1_SIBLING_JACCARD,
-        stable_threshold: PASS1_STABLE_THRESHOLD,
-        disabled_strategies,
-    }
+    json2sql::schema::registry::RegistryConfig::standard(disabled_strategies)
 }
 
 // ---------------------------------------------------------------------------

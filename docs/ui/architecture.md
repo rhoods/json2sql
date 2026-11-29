@@ -39,15 +39,8 @@ json2sql-ui/assets/
 - L'état de Pass 2 (`pass2_progress`)
 - Le handle d'annulation (`abort_handle: Option<tokio::task::AbortHandle>`)
 
-Constantes Pass 1 (publiées ici pour être partagées entre `analysis.rs` et le reste) :
-```rust
-pub const PASS1_TEXT_THRESHOLD: u32        // nb octets → colonne TEXT
-pub const PASS1_WIDE_COLUMN_THRESHOLD: usize  // nb colonnes → table "wide"
-pub const PASS1_SIBLING_THRESHOLD: usize   // taille min groupe sibling
-pub const PASS1_SIBLING_JACCARD: f64       // seuil Jaccard de similarité
-pub const PASS1_STABLE_THRESHOLD: f64      // taux de remplissage "stable"
-pub const PASS1_RARE_THRESHOLD: f64        // taux de remplissage "rare"
-```
+Seuils de la Pass 1 : ceux de la CLI, `RegistryConfig::standard` dans `pass1_registry_config` (#112).
+`PASS1_WIDE_COLUMN_THRESHOLD` (le seuil du split) marque une table « large » à l'écran.
 
 Méthodes de lifecycle :
 - `cancel()` — avorte la tâche en cours, remet à zéro l'état transitoire, retourne à Setup
