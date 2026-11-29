@@ -1916,3 +1916,110 @@ async fn test_object_array_heterogeneous_keeps_typed_columns_end_to_end() {
     })
     .await;
 }
+
+// ---------------------------------------------------------------------------
+// #137 : une table fusionnée large est coupée par fréquence, sur les statistiques de ses tables
+// sources additionnées.
+// Fixture : 20 lignes ; `translations` a trois objets sœurs (fr, en, de) fusionnés en une table
+// `m_translations` (SiblingCollapse, 60 lignes), et leurs `details` en une table synthétique
+// `m_translations_details` (Columns, 60 lignes). Chaque objet a trois clés stables et une clé rare
+// sur cinq (r0..r4, s0..s4 : 12 lignes sur 60, 20 %, sous le seuil de 50 %).
+// ---------------------------------------------------------------------------
+#[tokio::test]
+async fn test_merged_tables_are_split_by_frequency() {
+    common::with_schema_url(|client, schema, url| async move {
+        let path = common::fixture("merged_wide.jsonl");
+        let p1 = pass1::runner::run(
+            &path,
+            &pass1::runner::Pass1Config {
+                root_table: "m".to_string(),
+                registry: RegistryConfig {
+                    wide_column_threshold: 3,
+                    stable_threshold: 0.5,
+                    ..Default::default()
+                },
+                num_workers: None,
+            },
+            None,
+        )
+        .unwrap();
+        let names: Vec<&str> = p1.schemas.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "m",
+                "m_translations",
+                "m_translations_details",
+                "m_translations_wide",
+                "m_translations_details_wide"
+            ]
+        );
+        let merged = p1
+            .schemas
+            .iter()
+            .find(|s| s.name == "m_translations")
+            .unwrap();
+        assert!(matches!(
+            &merged.inferred_strategy,
+            InferredStrategy::SiblingCollapse(SiblingSchema { wide_table_name: Some(w), .. })
+                if w == "m_translations_wide"
+        ));
+        let kept: Vec<&str> = merged
+            .data_columns()
+            .map(|c| c.original_name.as_str())
+            .collect();
+        assert_eq!(kept, ["key", "c1", "c2", "c3"]);
+
+        let schemas = p1.schemas;
+        db::ddl::create_tables_no_constraints(&client, &schemas, &schema, false, None)
+            .await
+            .unwrap();
+        let p2 = pass2::runner::run(
+            &path,
+            &schemas,
+            &client,
+            &url,
+            &common::pass2_config("m", &schema),
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(p2.anomaly_collector.total_anomalies(), 0);
+        for table in [
+            "m_translations",
+            "m_translations_wide",
+            "m_translations_details",
+            "m_translations_details_wide",
+        ] {
+            assert_eq!(
+                common::row_count(&client, &schema, table).await,
+                60,
+                "{table}"
+            );
+        }
+        // Each rare key sits under the merged row of its sibling.
+        let rows = client
+            .query(
+                &format!(
+                    "SELECT t.key, w.key, w.value::text \
+                     FROM \"{schema}\".\"m_translations_wide\" w \
+                     JOIN \"{schema}\".\"m_translations\" t ON w.j2s_m_translations_id = t.j2s_id \
+                     JOIN \"{schema}\".\"m\" m ON t.j2s_m_id = m.j2s_id \
+                     WHERE m.id = 7 ORDER BY t.key",
+                ),
+                &[],
+            )
+            .await
+            .unwrap();
+        let got: Vec<(String, String, String)> = rows
+            .iter()
+            .map(|r| (r.get(0), r.get(1), r.get(2)))
+            .collect();
+        let want: Vec<(String, String, String)> = ["de", "en", "fr"]
+            .iter()
+            .map(|l| ((*l).to_string(), "r2".to_string(), "7".to_string()))
+            .collect();
+        assert_eq!(got, want);
+    })
+    .await;
+}

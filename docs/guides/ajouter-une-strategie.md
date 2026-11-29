@@ -29,6 +29,7 @@ files:
   - tests/header_consistency.rs
 symbols:
   - InferredStrategy
+  - SiblingSchema
   - UserOverride
   - StrategyName
   - StrategyError
@@ -116,7 +117,7 @@ Les stratégies existantes, par origine :
 | `StructuredPivot` | jamais : la grille est proposée par `--suggest` (#200) | TOML `suffix_columns`, ou `prefix_columns` pour des parties en début de clé (`SuffixSchema.side`, #199) | — (refusé, plus rien d'automatique) |
 | `SiblingCollapse` | phase 2 (`finalize_cascading`) | TOML `[group.*]` | `sibling` |
 | `SiblingCollapseMulti` | phase 2 | — | `sibling` |
-| `AutoSplit` | phase 3 (racine large ; enfant large aux types mélangés) | — | non (le split est obligatoire) |
+| `AutoSplit` | phase 3 (racine large ; enfant large aux types mélangés ; une table `SiblingCollapse` large garde sa stratégie et reçoit le compagnon `_wide` dans `SiblingSchema`, #137) | — | non (le split est obligatoire) |
 | `Ignore` | jamais : projection de `UserOverride::Skip` | IHM (`Skip`), TOML `skip` (217b) | — |
 | `Flatten` | jamais | TOML `flatten` | — |
 
@@ -139,7 +140,7 @@ Pass 1 (observation)
 └─ SchemaFinalizer::run
    ├─ phase 1  schémas de base, table par table
    ├─ phase 2  finalize_cascading           → SiblingCollapse(Multi)               [sibling]
-   ├─ phase 3  apply_wide_table_strategies  → Pivot, AutoSplit (après le TOML, #200)
+   ├─ phase 3  apply_wide_table_strategies  → Pivot, AutoSplit (après le TOML, #200), _wide d'une table fusionnée (#137)
    └─ phase 4  apply_column_limit_guard (→ Jsonb), puis exclude_absorbed_children
 Overrides : TOML (apply_overrides_complete), IHM (apply_user_overrides)
    → TableSchema::effective_strategy : IHM > TOML > inférée

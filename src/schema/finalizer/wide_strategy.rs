@@ -1,7 +1,11 @@
 //! Phase 3 — décision de la stratégie wide-table, par table.
 //!
 //! - fn `apply_wide_table_strategies` — applique la stratégie choisie à chaque table éligible.
-//! - fn `may_split` — vrai pour une table encore `Columns` sans stratégie du TOML ni de l'IHM : celles que le split peut couper.
+//! - fn `observed_keys_of` — les clés d'une table : à son nom, ou sommées sur ses tables `merged_from` (#137).
+//! - fn `may_split` — vrai pour une table encore `Columns`, ou fusionnée (`SiblingCollapse`) pas encore coupée, sans stratégie du TOML ni de l'IHM : celles que le split peut couper.
+//! - fn `frequency_split_only` — vrai pour la racine et une table fusionnée : coupées par fréquence seulement.
+//! - fn `scalar_col_count` — colonnes de données scalaires d'une table, sans ses tableaux PG ni sa clé sœur.
+//! - fn `sibling_key_column` — la colonne de la clé sœur d'une table fusionnée, qui reste sur la table (#137).
 //! - struct `WideStats` — mesures d'une table wide (lignes, colonnes scalaires, ratio stable).
 //! - fn `WideStats::log` — journalise la stratégie choisie pour la table.
 //! - fn `stable_ratio` — part des colonnes scalaires présentes dans assez de lignes.
@@ -37,8 +41,8 @@ use super::SchemaFinalizer;
 
 /// Phase 3: apply per-table wide strategies (Pivot, `AutoSplit`)
 /// to all remaining tables after fusion is complete. The keys of a table are read in the Pass 1
-/// `stats`, which a snapshot keeps (#200): a table with no statistics under its name (a table the
-/// cascade made) is never split.
+/// `stats`, which a snapshot keeps (#200); those of a table the cascade merged are the sums of its
+/// `merged_from` tables (#137).
 pub(super) fn apply_wide_table_strategies(
     schemas: &mut Vec<TableSchema>,
     stats: &[ColumnStats],
@@ -46,10 +50,10 @@ pub(super) fn apply_wide_table_strategies(
 ) {
     // Only the statistics of the tables that may be split are read: the Pass 1 keeps those of thousands of tables
     // the cascade absorbs, and copying them all was most of the time of a split (#217: 0.6 s on OpenFoodFacts).
-    let candidates: std::collections::HashSet<&str> = schemas
+    let candidates: std::collections::HashSet<String> = schemas
         .iter()
         .filter(|s| may_split(s))
-        .map(|s| s.name.as_str())
+        .flat_map(TableSchema::stat_sources)
         .collect();
     let observed = observed_keys_by_table(
         stats
@@ -67,15 +71,43 @@ pub(super) fn apply_wide_table_strategies(
         if !may_split(schema) {
             continue;
         }
-        let Some(keys) = observed.get(schema.name.as_str()) else {
+        let Some(keys) = observed_keys_of(&observed, schema) else {
             continue;
         };
-        if let Some(extra) = apply_wide_strategy(schema, keys, config, &existing_names) {
+        if let Some(extra) = apply_wide_strategy(schema, &keys, config, &existing_names) {
             existing_names.insert(extra.name.clone());
             extra_schemas.push(extra);
         }
     }
     schemas.extend(extra_schemas);
+}
+
+/// The keys of `schema` in `observed`: under its name, or summed over its `merged_from` tables (#137). `None` when
+/// none of them has statistics.
+fn observed_keys_of<'o>(
+    observed: &'o std::collections::HashMap<&str, ObservedKeys>,
+    schema: &TableSchema,
+) -> Option<std::borrow::Cow<'o, ObservedKeys>> {
+    if schema.merged_from.is_empty() {
+        return observed
+            .get(schema.name.as_str())
+            .map(std::borrow::Cow::Borrowed);
+    }
+    let mut sum = ObservedKeys::new();
+    let sources: Vec<&ObservedKeys> = schema
+        .merged_from
+        .iter()
+        .filter_map(|source| observed.get(source.as_str()))
+        .collect();
+    for (key, stat) in sources.iter().flat_map(|keys| keys.iter()) {
+        match sum.get_mut(key) {
+            Some(total) => total.add(stat),
+            None => {
+                sum.insert(key.clone(), stat.clone());
+            }
+        }
+    }
+    (!sources.is_empty()).then_some(std::borrow::Cow::Owned(sum))
 }
 
 pub(super) const fn build_finalizer_config(finalizer: &SchemaFinalizer) -> FinalizerConfig {
@@ -98,13 +130,45 @@ pub(super) struct FinalizerConfig {
     log: bool,
 }
 
-/// [issue #45, finding 6] A table the cascade already fused (`SiblingCollapse`…) is never split again: its statistics
-/// are those of the pre-fusion tables, not of its columns. Nor is a table the TOML or the UI gave a strategy,
+/// A table still `Columns`, or a `SiblingCollapse` table not split yet whose statistics are those of its
+/// `merged_from` tables (#137): before them, its name held the statistics of the table before the fusion (#45,
+/// finding 6), so a snapshot saved before #137 leaves it whole. Never a table the TOML or the UI gave a strategy,
 /// `columns` included (#200).
 const fn may_split(schema: &TableSchema) -> bool {
-    matches!(schema.inferred_strategy, InferredStrategy::Columns)
-        && schema.toml_override().is_none()
-        && schema.ui_override().is_none()
+    let splittable = match &schema.inferred_strategy {
+        InferredStrategy::Columns => true,
+        InferredStrategy::SiblingCollapse(sibling) => {
+            sibling.wide_table_name.is_none() && !schema.merged_from.is_empty()
+        }
+        _ => false,
+    };
+    splittable && schema.toml_override().is_none() && schema.ui_override().is_none()
+}
+
+/// The rows of the root are the records of the file: its keys are fields, kept by frequency (#200). A merged table
+/// is already a pivot of its siblings: only the frequency split applies (#137).
+const fn frequency_split_only(schema: &TableSchema) -> bool {
+    schema.parent_table.is_none()
+        || matches!(
+            schema.inferred_strategy,
+            InferredStrategy::SiblingCollapse(_)
+        )
+}
+
+/// The scalar data columns of `schema`, without its PG arrays and its sibling key `key_col`.
+fn scalar_col_count(schema: &TableSchema, key_col: Option<&str>) -> usize {
+    schema
+        .data_columns()
+        .filter(|c| !is_pg_array(c) && key_col != Some(c.original_name.as_str()))
+        .count()
+}
+
+/// The column of a `SiblingCollapse` table that holds the sibling key: not a JSON key of its rows, it stays (#137).
+fn sibling_key_column(schema: &TableSchema) -> Option<String> {
+    match &schema.inferred_strategy {
+        InferredStrategy::SiblingCollapse(sibling) => Some(sibling.key_col_name.clone()),
+        _ => None,
+    }
 }
 
 /// What `apply_wide_strategy` measured on a wide table, for the strategy branches.
@@ -145,7 +209,7 @@ fn stable_ratio(
 
 /// Apply a wide-table strategy to `schema` if its scalar column count exceeds the threshold.
 ///
-/// Eligible for the root and for Object and `ObjectArray` children. Returns the companion table
+/// Eligible for every table: the root and its Object and `ObjectArray` children. Returns the companion table
 /// of the split (`_wide` or `_pivot`), if any.
 fn apply_wide_strategy(
     schema: &mut TableSchema,
@@ -153,15 +217,11 @@ fn apply_wide_strategy(
     config: &FinalizerConfig,
     existing_names: &std::collections::HashSet<String>,
 ) -> Option<TableSchema> {
-    let is_wide_eligible = matches!(
-        schema.child_kind,
-        Some(ChildKind::Object | ChildKind::ObjectArray) | None
-    );
     // Only scalar columns make a table wide. PG array columns stay on the table whatever the
     // strategy, so they neither raise the width nor dilute the stable ratio (#84).
-    let scalar_col_count = schema.data_columns().filter(|c| !is_pg_array(c)).count();
+    let scalar_col_count = scalar_col_count(schema, sibling_key_column(schema).as_deref());
 
-    if !is_wide_eligible || scalar_col_count <= config.wide_column_threshold {
+    if scalar_col_count <= config.wide_column_threshold {
         return None;
     }
 
@@ -184,8 +244,7 @@ fn apply_wide_strategy(
         stats.log(&schema.name, strategy);
         return None;
     }
-    // The rows of the root are the records of the file: its keys are fields, kept by frequency (#200).
-    if schema.parent_table.is_none() {
+    if frequency_split_only(schema) {
         return apply_autosplit_strategy(schema, observed, config, &stats, existing_names);
     }
     apply_non_autosplit_strategy(schema, observed, config, &stats, existing_names)
@@ -341,16 +400,18 @@ fn apply_autosplit_strategy(
         return None;
     }
     // pg-array columns are kept unconditionally: their tracker counts elements, not occurrences,
-    // and the scalar EAV companion cannot hold them (issue #48).
+    // and the scalar EAV companion cannot hold them (issue #48). So is the sibling key of a merged table.
+    let key_col = sibling_key_column(schema);
     schema.columns.retain(|c| {
         c.is_generated
             || is_pg_array(c)
+            || key_col.as_deref() == Some(c.original_name.as_str())
             || observed
                 .get(&c.original_name)
                 .is_some_and(|t| t.total_count as f64 / row_count >= stable)
     });
     // Scalars only, like `scalar_col_count`: the kept pg-array columns are not stable keys.
-    let stable_col_count = schema.data_columns().filter(|c| !is_pg_array(c)).count();
+    let stable_col_count = scalar_col_count(schema, key_col.as_deref());
     let wide_name = unique_companion_name(&schema.name, "wide", existing_names);
     let medium = medium_keys.len();
     stats.log(
@@ -391,6 +452,11 @@ fn build_wide_pivot_schema(
         .columns
         .push(ColumnSchema::data("value", value_type, false));
     wide_schema.inferred_strategy = InferredStrategy::Pivot;
+    // A merged table keeps its strategy, which writes its rows, and names its companion (#137).
+    if let InferredStrategy::SiblingCollapse(sibling) = &mut schema.inferred_strategy {
+        sibling.wide_table_name = Some(wide_name);
+        return wide_schema;
+    }
     schema.inferred_strategy = InferredStrategy::AutoSplit {
         stable_threshold: config.stable_threshold,
         medium_keys: medium_keys.into(),
@@ -490,6 +556,7 @@ mod tests {
             key_col_name: "key".to_string(),
             key_shape: KeyShape::Slug,
             array_children: false,
+            wide_table_name: None,
         });
         fused
             .columns
@@ -531,5 +598,94 @@ mod tests {
             3,
             "colonnes inchangées (key, x1, imgid)"
         );
+    }
+
+    /// A merged table of `rows` rows over the Pass 1 tables `a` and `b`, with the sibling key `key` and `keys`.
+    fn merged(keys: &[&str], rows: u64) -> TableSchema {
+        let mut t = TableSchema::new("p".to_string(), vec!["p".to_string()], 1);
+        t.parent_table = Some("root".to_string());
+        t.child_kind = Some(ChildKind::Object);
+        t.inferred_strategy = InferredStrategy::SiblingCollapse(SiblingSchema {
+            key_col_name: "key".to_string(),
+            key_shape: KeyShape::Slug,
+            array_children: false,
+            wide_table_name: None,
+        });
+        t.columns
+            .push(ColumnSchema::generated("j2s_id", PgType::Uuid));
+        t.columns.push(ColumnSchema::parent_fk("root"));
+        t.columns
+            .push(ColumnSchema::data("key", PgType::Text, true));
+        for k in keys {
+            t.columns.push(ColumnSchema::data(k, PgType::Text, false));
+        }
+        t.row_count = rows;
+        t.merged_from = vec!["a".to_string(), "b".to_string()];
+        t
+    }
+
+    fn counted(table: &str, key: &str, total_count: u64) -> ColumnStats {
+        ColumnStats {
+            total_count,
+            ..stat(table, key, PgType::Text)
+        }
+    }
+
+    /// A wide merged table is split by frequency over the statistics of its sources summed (#137): `both` is in 6 of
+    /// the 50 rows of `a` and 6 of those of `b`, 12 % of the 100 rows, so stable, where either table alone (6 %) is not.
+    #[test]
+    #[allow(clippy::too_many_lines)] // single test case with verbose setup
+    fn a_wide_merged_table_is_split_over_the_summed_statistics_of_its_sources() {
+        let keys = ["common", "both", "r1", "r2", "r3"];
+        let mut schemas = vec![merged(&keys, 100)];
+        let stats = [
+            counted("a", "common", 50),
+            counted("b", "common", 50),
+            counted("a", "both", 6),
+            counted("b", "both", 6),
+            counted("a", "r1", 2),
+            counted("b", "r2", 3),
+            counted("a", "r3", 1),
+            // The name of the merged table holds the statistics of the table before the fusion: never read.
+            counted("p", "r1", 100),
+        ];
+        apply_wide_table_strategies(&mut schemas, &stats, &make_config());
+
+        let InferredStrategy::SiblingCollapse(sibling) = &schemas[0].inferred_strategy else {
+            panic!(
+                "the merged table keeps its strategy: {:?}",
+                schemas[0].inferred_strategy
+            );
+        };
+        assert_eq!(sibling.wide_table_name.as_deref(), Some("p_wide"));
+        let kept: Vec<&str> = schemas[0]
+            .data_columns()
+            .map(|c| c.original_name.as_str())
+            .collect();
+        assert_eq!(kept, ["key", "common", "both"]);
+        assert_eq!(schemas.len(), 2);
+        assert_eq!(schemas[1].name, "p_wide");
+        assert_eq!(schemas[1].parent_table.as_deref(), Some("p"));
+
+        // Splitting twice changes nothing.
+        let before: Vec<String> = schemas.iter().map(|s| format!("{s:?}")).collect();
+        apply_wide_table_strategies(&mut schemas, &stats, &make_config());
+        let after: Vec<String> = schemas.iter().map(|s| format!("{s:?}")).collect();
+        assert_eq!(before, after);
+    }
+
+    /// The same table without `merged_from` (a snapshot saved before #137) stays whole: its name holds the statistics
+    /// of the table before the fusion (#45).
+    #[test]
+    fn a_merged_table_without_its_sources_is_not_split() {
+        let mut schemas = vec![merged(&["common", "r1", "r2"], 100)];
+        schemas[0].merged_from.clear();
+        let stats = [counted("p", "r1", 1), counted("p", "r2", 1)];
+        apply_wide_table_strategies(&mut schemas, &stats, &make_config());
+        assert_eq!(schemas.len(), 1);
+        assert!(matches!(
+            &schemas[0].inferred_strategy,
+            InferredStrategy::SiblingCollapse(s) if s.wide_table_name.is_none()
+        ));
     }
 }

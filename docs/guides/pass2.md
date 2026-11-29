@@ -46,6 +46,8 @@ symbols:
   - push_jsonb_col
   - write_group_rows
   - write_autosplit_rows
+  - write_companion_rows
+  - write_sibling_row
   - recurse_children
   - insert_child_object
   - insert_array
@@ -124,7 +126,9 @@ run_pipeline (worker, IHM) ─┴─► run_interruptible
       │          ├─ write_group_rows, write_autosplit_rows
       │          └─ recurse_children : pour chaque champ objet / tableau
       │               ├─ route vers la clé d'une ligne (membre d'un groupe TOML) → write_keyed_route_row
-      │               ├─ objet  → insert_child_object (répartit selon effective_strategy)
+      │               ├─ objet  → insert_child_object (répartit selon effective_strategy ; une table
+               │           SiblingCollapse : write_sibling_row, puis write_companion_rows si elle a un
+               │           compagnon _wide, #137)
       │               └─ tableau → insert_array (un insert_child_object par élément objet, scalaires → anomalie)
       ├─ run_flusher : COPY FROM STDIN par lots, parents avant enfants au drain final
       └─ COMMIT, VACUUM (ANALYZE), contraintes (PK puis FK)
@@ -177,7 +181,8 @@ se partager, et les PK/FK ne sont posées qu'à la fin.
   doit donc soit laisser sa trace sur le parent, soit accepter l'anomalie.
 - **Un sink absent est une erreur.** Les sinks et `path_map` viennent de la même liste `schemas` : `write_row` refuse
   d'écrire dans une table sans sink au lieu de compter la ligne et de la perdre. Le seul cas connu, un compagnon
-  `AutoSplit` retiré seul par `Skip`, est écarté avant (`write_autosplit_rows` ne l'écrit pas).
+  `AutoSplit` retiré seul par `Skip`, est écarté avant (`write_autosplit_rows` ne l'écrit pas). Le compagnon `_wide`
+  d'une table fusionnée coupée (#137) suit la même règle dans `write_sibling_row`.
 - **Une colonne générée inconnue vaut `NULL`.** `push_generated_col_insert` reconnaît `j2s_id`, `j2s_order` et la
   clé parente (`is_parent_fk`) ; tout autre nom tombe dans `_ => push_null()`. Une colonne `NOT NULL` le signale au
   `COPY` ; sinon, rien. Les colonnes générées se construisent avec `ColumnSchema::generated` et

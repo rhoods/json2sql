@@ -35,7 +35,7 @@
 //! `SiblingCollapse` (simple + multi) :
 //! - struct `SiblingCollapseRowInput` — paramètres empaquetés d'une ligne keyed-pivot à écrire.
 //! - fn `write_keyed_pivot_columns` — écrit les colonnes communes d'une ligne keyed-pivot.
-//! - fn `write_sibling_row` — écrit une ligne keyed-pivot puis route ses sous-objets.
+//! - fn `write_sibling_row` — écrit une ligne keyed-pivot, ses clés rares dans le compagnon `_wide` si la table a été coupée (#137), puis route ses sous-objets.
 //! - fn `insert_sibling_collapse_object` — une ligne par clé sibling.
 //! - fn `insert_sibling_collapse_array_of_objects` — variante tableau d'objets (avec `j2s_order`) ;
 //!   scalaires → anomalie.
@@ -72,7 +72,8 @@ use crate::schema::type_tracker::PgType;
 use crate::schema::PATH_SEP;
 
 use super::insert::{
-    insert_child_object, push_generated_col_insert, push_jsonb_col, recurse_children, InsertCtx,
+    insert_child_object, push_generated_col_insert, push_jsonb_col, recurse_children,
+    write_companion_rows, InsertCtx,
 };
 
 pub(super) fn push_coerced<A: AnomalyCollect>(
@@ -473,6 +474,26 @@ fn write_sibling_row<S: RowSink>(
     let mut builder = RowBuilder::new();
     write_keyed_pivot_columns(&mut builder, anomalies, schema, row)?;
     write_row(sinks, anomalies, &schema.name, builder)?;
+    // The split moved the rare keys of a wide merged table to its companion (#137). The strategy is read on the
+    // table: the copy a `SiblingCollapseMulti` parent keeps of it has no companion. A companion the user Skip-ed
+    // alone drops its keys on purpose (#167).
+    if let InferredStrategy::SiblingCollapse(SiblingSchema {
+        wide_table_name: Some(wide),
+        ..
+    }) = &*schema.effective_strategy()
+    {
+        if let Some(companion) = path_map.get(wide.as_str()) {
+            let mut ctx = InsertCtx { sinks, anomalies };
+            write_companion_rows(
+                path_map,
+                &mut ctx,
+                schema,
+                companion,
+                row.child_obj,
+                row.row_id,
+            )?;
+        }
+    }
     dispatch_child_routes(
         path_map,
         sinks,
@@ -1491,6 +1512,7 @@ mod tests {
             key_col_name: key_col.to_string(),
             key_shape: KeyShape::Mixed,
             array_children: false,
+            wide_table_name: None,
         };
         let mut s = crate::schema::table_schema::TableSchema::new(
             name.to_string(),
@@ -1627,6 +1649,7 @@ mod tests {
                 key_col_name: key_col.to_string(),
                 key_shape: KeyShape::Mixed,
                 array_children: false,
+                wide_table_name: None,
             },
             absorbed_names: vec![],
             path_segment: path_segment.to_string(),

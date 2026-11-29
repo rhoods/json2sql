@@ -46,6 +46,7 @@
 //! - enum `ChildKind` — nature de la relation enfant (Object/`ObjectArray`).
 //! - struct `TableSchema` — schéma de table pleinement résolu, prêt pour le DDL et le chargement.
 //! - fn `TableSchema::new` — crée un schéma vide, stratégie `Columns` par défaut.
+//! - fn `TableSchema::stat_sources` — les tables dont les statistiques décrivent ses lignes : `merged_from`, ou elle-même (#137).
 //! - fn `TableSchema::effective_strategy` — résout la priorité `ui_override` > `toml_override` > `inferred_strategy`.
 //! - fn `TableSchema::is_root` — vrai si la table n'a pas de parent.
 //! - fn `TableSchema::ui_override` — accesseur de l'override IHM courant.
@@ -138,6 +139,10 @@ pub struct SiblingSchema {
     /// objects). Pass 2 iterates the array and emits one row per element with `j2s_order`.
     #[serde(default)]
     pub array_children: bool,
+    /// The `_wide` companion the split gave this table when it was too wide (#137): Pass 2 writes there, as EAV
+    /// rows, every scalar of a sibling object that is not a column. `None` when not split.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wide_table_name: Option<String>,
 }
 
 /// One key-shape subgroup within a `SiblingCollapseMulti` parent.
@@ -610,6 +615,10 @@ pub struct TableSchema {
     /// other object or array key without a table leaves an anomaly. Kept in snapshots: they are saved after the Skip.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skipped_children: Vec<String>,
+    /// The Pass 1 tables whose rows the cascade merged into this one (#137): the split reads their statistics
+    /// summed, as this table has none under its own name. Empty for a table Pass 1 observed, or saved before #137.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub merged_from: Vec<String>,
 }
 
 impl TableSchema {
@@ -631,6 +640,18 @@ impl TableSchema {
             row_count: 0,
             column_groups: Vec::new(),
             skipped_children: Vec::new(),
+            merged_from: Vec::new(),
+        }
+    }
+
+    /// The tables whose statistics describe the rows of these: `merged_from` for a table the cascade merged, else
+    /// the table itself (#137).
+    #[must_use]
+    pub fn stat_sources(&self) -> Vec<String> {
+        if self.merged_from.is_empty() {
+            vec![self.name.clone()]
+        } else {
+            self.merged_from.clone()
         }
     }
 

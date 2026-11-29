@@ -4,7 +4,8 @@
 //! - fn `apply_column_limit_guard` — convertit en Jsonb les tables dépassant 1600 colonnes.
 //! - fn `collect_surviving_route_targets` — calcule les cibles de routing protégées, et celles de ces cibles (point fixe).
 //! - fn `exclude_absorbed_children` — retire les tables absorbées par une stratégie parente
-//!   (sauf cibles de routing survivantes).
+//!   (sauf cibles de routing survivantes et compagnons `_wide` des tables fusionnées coupées).
+//! - fn `sibling_companions` — les compagnons `_wide` des tables fusionnées coupées, gardés avec elles (#137).
 
 use super::super::table_schema::{InferredStrategy, TableSchema};
 use super::super::wide_strategies::apply_wide_strategy_columns;
@@ -82,6 +83,19 @@ fn collect_surviving_route_targets<'a>(
     }
 }
 
+/// The `_wide` companions of the split merged tables (#137): children of a table that absorbs its children, but
+/// written by it, so kept with it.
+fn sibling_companions(schemas: &[TableSchema]) -> std::collections::HashSet<String> {
+    schemas
+        .iter()
+        .filter_map(|s| match &*s.effective_strategy() {
+            InferredStrategy::SiblingCollapse(sibling) => sibling.wide_table_name.clone(),
+            _ => None,
+        })
+        .collect()
+}
+
+#[allow(clippy::too_many_lines)] // one exclusion loop; the companions of the merged tables joined it (#137)
 pub fn exclude_absorbed_children(schemas: &mut Vec<TableSchema>) {
     let absorbers: std::collections::HashSet<&str> = schemas
         .iter()
@@ -96,22 +110,65 @@ pub fn exclude_absorbed_children(schemas: &mut Vec<TableSchema>) {
         return;
     }
     let route_targets = collect_surviving_route_targets(schemas, &absorbers, &partial_absorbed);
+    let companions = sibling_companions(schemas);
     // Pass 2: final exclusion, protecting only valid route targets.
     let mut excluded: std::collections::HashSet<String> = partial_absorbed
         .into_iter()
         .map(std::string::ToString::to_string)
         .collect();
-    for schema in schemas.iter() {
-        if route_targets.contains(schema.name.as_str()) {
+    for schema in schemas
+        .iter()
+        .filter(|s| !route_targets.contains(s.name.as_str()))
+    {
+        let Some(parent) = &schema.parent_table else {
             continue;
-        }
-        if let Some(ref parent) = schema.parent_table {
-            if absorbers.contains(parent.as_str()) || excluded.contains(parent) {
-                excluded.insert(schema.name.clone());
-            }
+        };
+        let absorbed = absorbers.contains(parent.as_str()) && !companions.contains(&schema.name);
+        if absorbed || excluded.contains(parent) {
+            excluded.insert(schema.name.clone());
         }
     }
     if !excluded.is_empty() {
         schemas.retain(|s| !excluded.contains(&s.name));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::schema::table_schema::{ChildKind, KeyShape, SiblingSchema};
+
+    fn child(name: &str, parent: &str) -> TableSchema {
+        let mut t = TableSchema::new(
+            name.to_string(),
+            vec![parent.to_string(), name.to_string()],
+            1,
+        );
+        t.parent_table = Some(parent.to_string());
+        t.child_kind = Some(ChildKind::Object);
+        t
+    }
+
+    /// The `_wide` companion of a split merged table stays with it, where the other children of the merged table go
+    /// (#137); it goes when the merged table itself goes.
+    #[test]
+    fn the_companion_of_a_split_merged_table_is_kept() {
+        let mut merged = child("p", "root");
+        merged.inferred_strategy = InferredStrategy::SiblingCollapse(SiblingSchema {
+            key_col_name: "key".to_string(),
+            key_shape: KeyShape::Slug,
+            array_children: false,
+            wide_table_name: Some("p_wide".to_string()),
+        });
+        let root = TableSchema::new("root".to_string(), vec!["root".to_string()], 0);
+        let mut schemas = vec![root, merged, child("p_wide", "p"), child("p_fr", "p")];
+        exclude_absorbed_children(&mut schemas);
+        let names: Vec<&str> = schemas.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["root", "p", "p_wide"]);
+
+        schemas[0].inferred_strategy = InferredStrategy::Jsonb;
+        exclude_absorbed_children(&mut schemas);
+        let names: Vec<&str> = schemas.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["root"]);
     }
 }

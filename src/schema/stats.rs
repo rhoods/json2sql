@@ -11,12 +11,13 @@
 //! - struct `ColumnStats` — distribution de types pour une colonne observée pendant Pass 1.
 //! - fn `ColumnStats::is_mixed` — vrai si plusieurs types JSON ont été observés pour la colonne.
 //! - fn `ColumnStats::non_null_count` — nombre de valeurs non nulles.
+//! - fn `ColumnStats::add` — ajoute les comptes de la même clé d'une autre table fusionnée avec celle-ci (#137).
 //! - fn `write_column_line` — écrit une ligne de rapport pour une colonne (avec histogramme si mixte).
 //! - fn `write_text_report` — écrit le rapport texte complet (groupé par table).
 
 use indexmap::IndexMap;
 
-use crate::schema::type_tracker::PgType;
+use crate::schema::type_tracker::{widen_pg_types, PgType};
 
 /// The scalar keys of one table as the wide-table split reads them, by JSON key: type and counts (#200).
 pub type ObservedKeys = IndexMap<String, ColumnStats>;
@@ -70,6 +71,20 @@ impl ColumnStats {
     pub const fn non_null_count(&self) -> u64 {
         self.total_count.saturating_sub(self.null_count)
     }
+
+    /// Adds the counts of the same key in another table whose rows the cascade merged with these (#137): the rows
+    /// are distinct, so the sums are what one observation of the merged table would have counted.
+    pub fn add(&mut self, other: &Self) {
+        self.total_count += other.total_count;
+        self.null_count += other.null_count;
+        for (label, count) in &other.type_histogram {
+            match self.type_histogram.iter_mut().find(|(l, _)| l == label) {
+                Some((_, n)) => *n += count,
+                None => self.type_histogram.push((label.clone(), *count)),
+            }
+        }
+        self.pg_type = widen_pg_types(self.pg_type.clone(), &other.pg_type);
+    }
 }
 
 fn write_column_line(col: &ColumnStats, writer: &mut dyn std::io::Write) -> std::io::Result<()> {
@@ -115,4 +130,47 @@ pub fn write_text_report(
         write_column_line(col, writer)?;
     }
     writeln!(writer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stat(
+        pg_type: PgType,
+        total_count: u64,
+        null_count: u64,
+        histogram: &[(&str, u64)],
+    ) -> ColumnStats {
+        ColumnStats {
+            table_name: "a".to_string(),
+            column_name: "x".to_string(),
+            original_name: "x".to_string(),
+            pg_type,
+            total_count,
+            null_count,
+            type_histogram: histogram
+                .iter()
+                .map(|(t, n)| ((*t).to_string(), *n))
+                .collect(),
+        }
+    }
+
+    /// The counts of one key in two merged tables add up, its types widen (#137).
+    #[test]
+    fn the_stats_of_one_key_in_two_merged_tables_add_up() {
+        let mut a = stat(PgType::Integer, 10, 2, &[("integer", 8)]);
+        a.add(&stat(
+            PgType::DoublePrecision,
+            5,
+            1,
+            &[("integer", 1), ("float", 3)],
+        ));
+        assert_eq!((a.total_count, a.null_count), (15, 3));
+        assert_eq!(
+            a.type_histogram,
+            [("integer".to_string(), 9), ("float".to_string(), 3)]
+        );
+        assert_eq!(a.pg_type, PgType::DoublePrecision);
+    }
 }

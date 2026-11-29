@@ -102,6 +102,7 @@ pub fn build_sibling_collapse_from_siblings(
             key_col_name: key_col_name.to_string(),
             key_shape: classify_key_shape(&key_refs),
             array_children: false,
+            wide_table_name: None,
         })
     };
 
@@ -143,6 +144,7 @@ fn build_mixed_keyed_pivot_strategy(
                 key_col_name: key_col_name.to_string(),
                 key_shape: classify_key_shape(&numeric_keys),
                 array_children: false,
+                wide_table_name: None,
             },
             absorbed_names: numeric_names,
             path_segment: format!("{key_col_name}_num"),
@@ -157,6 +159,7 @@ fn build_mixed_keyed_pivot_strategy(
                 key_col_name: key_col_name.to_string(),
                 key_shape: classify_key_shape(&non_numeric_keys),
                 array_children: false,
+                wide_table_name: None,
             },
             absorbed_names: non_numeric_names,
             path_segment: format!("{key_col_name}_txt"),

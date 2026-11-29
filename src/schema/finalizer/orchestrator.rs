@@ -4,7 +4,6 @@
 //! - fn `SchemaFinalizer::new` — construit le finaliseur avec les seuils d'un `RegistryConfig` (#112).
 //! - fn `SchemaFinalizer::run` — phases 1 et 2 (base → cascade) : le schéma avant le split des tables larges.
 //! - fn `SchemaFinalizer::split` — phases 3 et 4 (wide strategies → guard), d'après les stats de la Pass 1 (#200).
-//! - fn `parents_of_object_children` — tables qui ont au moins un enfant objet.
 //! - fn `dedup_and_sort` — après la cascade : retire les noms en double (`WARNING` si deux chemins, #180), rétablit l'ordre profondeur puis chemin.
 
 use indexmap::IndexMap;
@@ -16,7 +15,7 @@ use super::super::observer::TableEntry;
 use super::super::registry::RegistryConfig;
 use super::super::stats::ColumnStats;
 use super::super::strategies::StrategyName;
-use super::super::table_schema::{ChildKind, TableSchema};
+use super::super::table_schema::TableSchema;
 use super::base::build_base_schemas;
 use super::wide_strategy::{apply_wide_table_strategies, build_finalizer_config};
 use super::{apply_column_limit_guard, exclude_absorbed_children, OverflowWarning};
@@ -71,13 +70,10 @@ impl SchemaFinalizer {
             naming.table_name_from_dot_key(key);
         }
 
-        let tables_with_object_children = parents_of_object_children(tables);
-
         // Phase 1 — per-table: schema construction WITHOUT wide-table strategies yet.
         // Each table is processed independently and in parallel. Defers InferredStrategy
         // application until after cross-table fusion detection.
-        let (mut schemas, all_collisions) =
-            build_base_schemas(tables, naming, &tables_with_object_children);
+        let (mut schemas, all_collisions) = build_base_schemas(tables, naming);
 
         // Phase 2 — cross-table: sibling detection and fusion strategies (SiblingCollapse, SiblingCollapseMulti).
         // Must run before per-table wide strategies so that fusible tables are merged
@@ -111,22 +107,6 @@ impl SchemaFinalizer {
         exclude_absorbed_children(schemas);
         overflow_warnings
     }
-}
-
-/// Path keys of the tables that have at least one Object/ObjectArray child.
-fn parents_of_object_children(
-    tables: &IndexMap<String, TableEntry>,
-) -> std::collections::HashSet<String> {
-    tables
-        .values()
-        .filter(|e| {
-            matches!(
-                e.child_kind,
-                Some(ChildKind::Object | ChildKind::ObjectArray)
-            )
-        })
-        .map(|e| e.parent_key.clone())
-        .collect()
 }
 
 /// After the cascade: drop the synthetic tables whose name collides with an already-registered

@@ -19,7 +19,6 @@ use super::super::type_tracker::{PgType, TypeTracker};
 pub(super) fn build_base_schemas(
     tables: &indexmap::IndexMap<String, TableEntry>,
     naming: &NamingRegistry,
-    _tables_with_object_children: &std::collections::HashSet<String>,
 ) -> (Vec<TableSchema>, Vec<ColumnCollision>) {
     let entries: Vec<&TableEntry> = tables.values().collect();
     let results: Vec<(TableSchema, Vec<ColumnCollision>)> = entries

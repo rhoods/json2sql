@@ -8,6 +8,8 @@
 //! - fn `apply_single_collapse` — transforme le parent en table pivot unique.
 //! - fn `apply_multi_collapse` — crée les tables pivot synthétiques (une par sous-groupe).
 //! - fn `build_multi_group_entry` — construit l'entrée de schéma d'un sous-groupe pivot.
+//! - fn `take_rows_of_absorbed` — le parent d'un collapse simple prend les lignes et les statistiques des tables absorbées (#137).
+//! - fn `merged_sources` — tables du Pass 1 derrière des tables fusionnées : leurs statistiques sont celles de la fusion (#137).
 //! - fn `key_column` — colonne d'une table pivot qui reçoit la clé JSON.
 //! - fn `co_sibling_groups` — groupes de tables sœurs (même clé JSON) pour la vague suivante.
 //! - fn `subgroup_sibling_schema` — `SiblingSchema` de la table pivot d'un sous-groupe.
@@ -37,7 +39,9 @@ fn apply_single_collapse(
         key_col_name: key_col_name.clone(),
         key_shape: key_shape.clone(),
         array_children: collapse.array_children,
+        wide_table_name: None,
     };
+    take_rows_of_absorbed(schemas, collapse);
     let parent = &mut schemas[collapse.parent_idx];
     parent.columns.retain(|c| c.is_generated);
     if collapse.array_children {
@@ -51,6 +55,27 @@ fn apply_single_collapse(
     let parent_name = schemas[collapse.parent_idx].name.clone();
     let absorbed = &collapse.absorbed_indices;
     co_sibling_groups(schemas, absorbed, obj_map, arr_map, &parent_name)
+}
+
+/// The rows of a single-collapse parent are now those of the tables it absorbs, and so are its statistics (#137).
+fn take_rows_of_absorbed(schemas: &mut [TableSchema], collapse: &Collapse) {
+    let merged_from = merged_sources(schemas, &collapse.absorbed_indices);
+    let absorbed = collapse.absorbed_indices.iter();
+    let row_count = absorbed.map(|&i| schemas[i].row_count).sum();
+    let parent = &mut schemas[collapse.parent_idx];
+    parent.merged_from = merged_from;
+    // The rows of the root stay the records of the file: the sample of the column groups reads them so.
+    if parent.parent_table.is_some() {
+        parent.row_count = row_count;
+    }
+}
+
+/// The Pass 1 tables behind the tables at `indices`, for the statistics of the table they merge into (#137).
+pub(super) fn merged_sources(schemas: &[TableSchema], indices: &[usize]) -> Vec<String> {
+    indices
+        .iter()
+        .flat_map(|&i| schemas[i].stat_sources())
+        .collect()
 }
 
 /// The column of a keyed-pivot table that receives the JSON key.
@@ -87,6 +112,7 @@ fn subgroup_sibling_schema(g: &SubgroupData, array_children: bool) -> SiblingSch
         key_col_name: g.key_col_name.clone(),
         key_shape: g.key_shape.clone(),
         array_children,
+        wide_table_name: None,
     }
 }
 
@@ -146,6 +172,7 @@ fn build_multi_group_entry(
     schema.inferred_strategy =
         InferredStrategy::SiblingCollapse(subgroup_sibling_schema(g, parent.array_children));
     schema.row_count = source_row_count;
+    schema.merged_from = merged_sources(schemas, &absorbed_idx);
     (schema, co_siblings)
 }
 
@@ -285,6 +312,11 @@ mod tests {
         assert_eq!(
             schema.row_count, 50_000,
             "multi_group row_count must be sum of absorbed row_counts"
+        );
+        assert_eq!(
+            schema.merged_from,
+            ["p_a", "p_b"],
+            "its statistics are theirs (#137)"
         );
     }
 }

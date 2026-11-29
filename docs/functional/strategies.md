@@ -316,6 +316,11 @@ CREATE TABLE images_images (
 );
 ```
 
+La table fusionnée peut à son tour être large et creuse : l'union des clés de ses objets. Le split (section suivante)
+la coupe alors comme une autre, en comptant chaque clé sur toutes les lignes fusionnées (#137) : les clés fréquentes
+restent des colonnes, à côté de `key`, les autres partent dans un compagnon `images_images_wide` (clé/valeur), rattaché
+à la ligne fusionnée de leur objet. Il en va de même pour les tables qui fusionnent les sous-objets des objets frères.
+
 ---
 
 ## Le split : les tables larges et creuses
@@ -332,8 +337,8 @@ règle pour la table racine et pour une table enfant, qu'elle ait des sous-objet
 3. Sinon, le split :
    - table enfant aux valeurs d'un seul type (toutes des nombres, toutes du texte…) : les clés sont des
      données (devises, langues…), toutes partent en lignes clé/valeur dans un compagnon {table}_pivot ;
-   - table racine, ou types mélangés : les clés présentes dans au moins --stable-threshold des lignes
-     restent des colonnes, les autres partent dans un compagnon {table}_wide.
+   - table racine, table fusionnée (sibling, #137), ou types mélangés : les clés présentes dans au moins
+     --stable-threshold des lignes restent des colonnes, les autres partent dans un compagnon {table}_wide.
 ```
 
 Aucune clé n'est jetée : même une clé vue une seule fois va dans le compagnon (`--rare-threshold` n'existe plus, #200).

@@ -300,12 +300,14 @@ Un essai `UNLOGGED` puis `SET LOGGED` a été retiré : la réécriture dans le 
 
 **`insert_object()`** (dans `insert.rs`) : écrit la ligne d'un objet dans sa table (`write_row_of`), avec ses colonnes générées (UUID, FK parent, `j2s_order`) — sauf pour une racine en `Jsonb`, dont `write_root_jsonb()` écrit le blob — puis :
   - `SiblingCollapseMulti` : la ligne écrite sert de ligne de routage, et `route_multi_collapse_children()` répartit les clés (rien d'autre n'est fait) ;
-  - `AutoSplit` : les clés qui ne sont pas des colonnes vont dans la table compagnon `_wide` (EAV, `write_autosplit_rows`), même les plus rares — voir [schema-inference.md](schema-inference.md) ;
+  - `AutoSplit` : les clés qui ne sont pas des colonnes vont dans la table compagnon `_wide` (EAV, `write_autosplit_rows` puis `write_companion_rows`), même les plus rares — voir [schema-inference.md](schema-inference.md) ;
   - enfin `recurse_children()` parcourt les champs objet et tableau.
 
 **Un seul aiguillage par stratégie** (#172) : `insert_child_object()` choisit l'écriture de `traversal.rs` selon `effective_strategy()` (sinon `insert_object()`). Un objet enfant (`recurse_children()`), un élément de tableau d'objets (`insert_array()`, avec l'index de l'élément pour `j2s_order` ; un objet seul dans une table `ObjectArray` prend 0, #169) et une cible de routage (`dispatch_child_routes()`, `route_independent_child()`) y passent tous. La racine n'y passe pas : elle ne prend jamais une stratégie qui écrit une ligne par clé (`Pivot`, `SiblingCollapse`), faute de ligne parente à laquelle relier ces lignes ; la détection et les overrides (IHM et TOML) la refusent. Exception : une route que la post-passe keyed-pivot a réécrite (clé `fr` → table dont le chemin finit par `key`, #173), ou la route d'un membre de groupe TOML vers la table du groupe (clé `home`, #171), écrit directement une ligne dont la clé est la clé routée (`write_keyed_route_row()`), depuis `dispatch_child_routes()` comme depuis `recurse_children()`.
 
 **Groupes de colonnes** (#78, dans `insert.rs`) : pour une table `Columns` ou `AutoSplit` qui a des tables de groupe, `insert_object()` écrit après la ligne de la table (`write_row_of`) une ligne par groupe (`write_group_rows`) : même `j2s_id` et même clé étrangère que la ligne d'origine, seulement si une colonne du groupe a une valeur (ni `null`, ni `""`, ni `[]`, ni `{}`). Les tables enfants ordinaires restent rattachées à la ligne d'origine.
+
+**Table fusionnée coupée** (#137, dans `traversal.rs`) : `write_sibling_row()` écrit la ligne d'un objet sœur d'une table `SiblingCollapse`, puis, si le split lui a donné un compagnon (`SiblingSchema::wide_table_name`, lu sur la table elle-même : la copie que garde un parent `SiblingCollapseMulti` n'en a pas), ses scalaires qui ne sont pas des colonnes dans ce compagnon `_wide` (`write_companion_rows`, comme `AutoSplit`), rattachés à la ligne fusionnée.
 
 **Traversal des tableaux** (dans `traversal.rs`) : `insert_array()` — chaque élément objet passe par `insert_child_object()`. Un tableau de scalaires n'a pas de table : c'est une colonne tableau.
 
@@ -324,14 +326,14 @@ Définit les types de données fondamentaux du schéma :
   - `Pivot` : EAV générique ; le split la pose sur l'identité d'une table enfant aux valeurs d'un seul type (compagnon `_pivot`), le TOML et l'IHM sur la table elle-même
   - `Jsonb` : objet JSONB, sur demande seulement (TOML, IHM) ou par la garde des 1600 colonnes ; jamais choisi par le split (#200)
   - `StructuredPivot(SuffixSchema)` : grille de suffixes, posée seulement par `suffix_columns` du TOML (#200)
-  - `SiblingCollapse(SiblingSchema)` : fusion de tables sœurs en une table, une ligne par clé
+  - `SiblingCollapse(SiblingSchema)` : fusion de tables sœurs en une table, une ligne par clé ; `wide_table_name` nomme le compagnon `_wide` que le split lui donne quand elle est large (#137)
   - `SiblingCollapseMulti(Vec<SiblingGroup>)` : fusion de tables sœurs en une table pivot par forme de clé
   - `AutoSplit { stable_threshold, medium_keys, wide_table_name }` (`medium_keys` partagé en `Arc` : copier un schéma ne recopie pas les 190 000 clés de la racine d'OpenFoodFacts) : tri par fréquence (split de la racine, ou d'une table enfant aux types mélangés) ; aussi l'identité d'une grille `suffix_columns`
   - `Flatten { prefix, max_depth }` : surcharge (TOML)
   - `Ignore` : table retirée de l'import (tables absorbées par une fusion de tables sœurs, `Skip`)
 - **`UserOverride`** : choix de l'IHM (`Columns`, `Pivot`, `Jsonb`, `Skip`, `Flatten`), prioritaire sur `InferredStrategy` ; `TableSchema::effective_strategy` donne la stratégie retenue
 - **`ColumnSchema`** : définition d'une colonne (nom PG, nom original, type, nullable, is_generated)
-- **`TableSchema`** : définition complète d'une table (nom, chemin JSON, colonnes, parent, profondeur, stratégie)
+- **`TableSchema`** : définition complète d'une table (nom, chemin JSON, colonnes, parent, profondeur, stratégie) ; `merged_from` liste les tables du Pass 1 dont une table fusionnée reprend les lignes, et dont le split lit les statistiques additionnées (#137)
 - **`ChildKind`** : `Object`, `ObjectArray`
 - **`KeyShape`** : forme des clés détectées (Numeric, IsoLang, Slug, Mixed) ; ne choisit plus le nom de la colonne clé ni le choix « ces clés sont-elles des données ? » (#200)
 - **`SuffixSchema`** / **`SiblingSchema`** : métadonnées pour StructuredPivot et SiblingCollapse. `SiblingSchema` contient le nom de la colonne clé (`key_col_name` : toujours `key`, `j2s_key` si un champ s'appelle déjà `key` ; `key_id` pour un groupe TOML `[group.*]`), la forme des clés (`KeyShape`) et le flag `array_children` (ObjectArray vs Object) ; il n'y a pas de colonne JSONB brute

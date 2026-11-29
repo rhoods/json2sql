@@ -31,6 +31,8 @@
 //! - fn `write_autosplit_rows` — écrit les paires clé/valeur de fréquence moyenne en lignes EAV
 //!   dans la table wide compagnon (stratégie `AutoSplit`), ou la grille de suffixes en lignes par
 //!   base quand le compagnon est un `StructuredPivot` (#163).
+//! - fn `write_companion_rows` — les scalaires d'un objet qui ne sont pas des colonnes, en lignes EAV du compagnon `_wide`
+//!   (table `AutoSplit`, ou table fusionnée coupée, #137).
 //! - fn `write_eav_rows` — une ligne EAV (clé, valeur) par clé moyenne du compagnon `AutoSplit`.
 //! - fn `push_data_col` — résout et coerce la valeur d'une colonne de données (flatten, JSONB, coercition).
 //! - fn `push_generated_col_insert` — écrit une colonne générée (`j2s_id`, `j2s_parent_id`, `j2s_order`).
@@ -427,10 +429,23 @@ fn write_autosplit_rows<S: RowSink, A: AnomalyCollect>(
             ss,
         );
     }
+    write_companion_rows(path_map, ctx, schema, companion, obj, row_id)
+}
+
+/// Every scalar of `obj` that is not a column of `schema` (or of its groups), as EAV rows of its `_wide`
+/// `companion` under `row_id`: an `AutoSplit` table, or a merged table the split cut (#137).
+pub(super) fn write_companion_rows<S: RowSink, A: AnomalyCollect>(
+    path_map: &HashMap<String, TableSchema>,
+    ctx: &mut InsertCtx<'_, S, A>,
+    schema: &TableSchema,
+    companion: &TableSchema,
+    obj: &serde_json::Map<String, Value>,
+    row_id: Uuid,
+) -> Result<()> {
     let not_columns = obj
         .iter()
         .filter(|(k, v)| is_scalar(v) && !written_as_column(path_map, schema, k));
-    write_eav_rows(ctx, companion, wide_table_name, not_columns, row_id)
+    write_eav_rows(ctx, companion, &companion.name, not_columns, row_id)
 }
 
 /// Objects and arrays have their own tables: they are never companion values (#69).
