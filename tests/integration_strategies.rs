@@ -2025,33 +2025,32 @@ async fn test_merged_tables_are_split_by_frequency() {
 }
 
 // ---------------------------------------------------------------------------
-// #238 : une table fusionnée prend des groupes de colonnes. La Pass 2 écrit la ligne de groupe de
-// chaque ligne fusionnée, sous le même j2s_id ; son compagnon _wide (#137) est toujours rempli.
+// #238 : une table fusionnée prend des groupes de colonnes, ici du TOML appliqué avant le split comme
+// en CLI : le groupe survit à l'exclusion des enfants absorbés, la Pass 2 écrit la ligne de groupe de
+// chaque ligne fusionnée sous le même j2s_id, et son compagnon _wide (#137) ne prend que les clés rares.
 // ---------------------------------------------------------------------------
 #[tokio::test]
 async fn test_merged_table_takes_column_groups() {
     common::with_schema_url(|client, schema, url| async move {
         let path = common::fixture("merged_wide.jsonl");
-        let mut p1 = pass1::runner::run(
-            &path,
-            &pass1::runner::Pass1Config {
-                root_table: "m".to_string(),
-                registry: RegistryConfig {
-                    wide_column_threshold: 3,
-                    stable_threshold: 0.5,
-                    ..Default::default()
-                },
-                num_workers: None,
+        let p1_config = pass1::runner::Pass1Config {
+            root_table: "m".to_string(),
+            registry: RegistryConfig {
+                wide_column_threshold: 3,
+                stable_threshold: 0.5,
+                ..Default::default()
             },
-            None,
-        )
-        .unwrap();
+            num_workers: None,
+        };
+        let mut p1 = pass1::runner::run_before_split(&path, &p1_config, None).unwrap();
         let config: json2sql::schema::config::SchemaConfig =
             toml::from_str("[m_translations.column_groups]\ncs = [\"c1\", \"c2\", \"c3\"]\n")
                 .unwrap();
         let warnings =
-            json2sql::schema::column_groups::apply_column_groups(&mut p1.schemas, &config).unwrap();
+            json2sql::schema::config::apply_config(&mut p1.schemas, &mut p1.stats, &config)
+                .unwrap();
         assert_eq!(warnings, []);
+        pass1::runner::split(&mut p1, &p1_config);
         let merged = p1
             .schemas
             .iter()

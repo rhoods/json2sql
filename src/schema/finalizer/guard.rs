@@ -5,7 +5,7 @@
 //! - fn `collect_surviving_route_targets` — calcule les cibles de routing protégées, et celles de ces cibles (point fixe).
 //! - fn `exclude_absorbed_children` — retire les tables absorbées par une stratégie parente
 //!   (sauf cibles de routing survivantes et compagnons `_wide` des tables fusionnées coupées).
-//! - fn `sibling_companions` — les compagnons `_wide` des tables fusionnées coupées, gardés avec elles (#137).
+//! - fn `sibling_companions` — les tables qu'une table fusionnée écrit elle-même : son compagnon `_wide` (#137) et ses groupes de colonnes (#238), gardées avec elle.
 
 use super::super::table_schema::{InferredStrategy, TableSchema};
 use super::super::wide_strategies::apply_wide_strategy_columns;
@@ -83,15 +83,23 @@ fn collect_surviving_route_targets<'a>(
     }
 }
 
-/// The `_wide` companions of the split merged tables (#137): children of a table that absorbs its children, but
-/// written by it, so kept with it.
+/// The children a merged table writes itself: the `_wide` companion the split gave it (#137) and its column groups
+/// (#238). Children of a table that absorbs its children, but written by it, so kept with it.
 fn sibling_companions(schemas: &[TableSchema]) -> std::collections::HashSet<String> {
     schemas
         .iter()
         .filter_map(|s| match &*s.effective_strategy() {
-            InferredStrategy::SiblingCollapse(sibling) => sibling.wide_table_name.clone(),
+            InferredStrategy::SiblingCollapse(sibling) => Some(
+                sibling
+                    .wide_table_name
+                    .iter()
+                    .chain(&s.column_groups)
+                    .cloned()
+                    .collect::<Vec<_>>(),
+            ),
             _ => None,
         })
+        .flatten()
         .collect()
 }
 
@@ -165,6 +173,13 @@ mod tests {
         exclude_absorbed_children(&mut schemas);
         let names: Vec<&str> = schemas.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, ["root", "p", "p_wide"]);
+
+        // #238: its column groups too (a TOML group is applied before the split, and this exclusion)
+        schemas[1].column_groups.push("p_cols".to_string());
+        schemas.push(child("p_cols", "p"));
+        exclude_absorbed_children(&mut schemas);
+        let names: Vec<&str> = schemas.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["root", "p", "p_wide", "p_cols"]);
 
         schemas[0].inferred_strategy = InferredStrategy::Jsonb;
         exclude_absorbed_children(&mut schemas);

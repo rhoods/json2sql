@@ -27,6 +27,7 @@ symbols:
   - write_side_rows
   - object_path
   - split_off
+  - sibling_companions
   - split_alternatives
   - ASPECT_MIN_OVERLAP
   - CheckedGrid::turn_if_upside_down
@@ -219,7 +220,8 @@ par `RowSampler` ; il est sauvé dans le snapshot (`SchemaSnapshot`, champ `samp
   ni proposée ni échantillonnée (`data_columns_by_name`), et un groupe du TOML qui la cite est refusé comme une colonne
   `j2s_*`. La Pass 2 écrit les lignes de groupe d'une ligne fusionnée dans `write_side_rows`, sous son `j2s_id`, et les
   tables de groupe d'une table fusionnée reprennent ses `merged_from` (`split_off`) : le split lit leurs statistiques
-  sur les tables d'origine, limitées à leurs colonnes.
+  sur les tables d'origine, limitées à leurs colonnes. L'exclusion des enfants absorbés (phase 4) les garde
+  (`sibling_companions`) : une table fusionnée absorbe ses enfants, mais écrit elle-même ses groupes.
 
 - **Les colonnes d'une table sont prises triées par nom** (`data_columns_by_name`) : c'est l'ordre de l'échantillon
   (`StoredSample`, champ `columns`), des indices de `TableProposal` et des signaux. Une fonction qui parcourt

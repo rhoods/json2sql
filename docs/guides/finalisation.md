@@ -266,8 +266,9 @@ Les overrides TOML, appliqués entre les deux temps, passent aussi par `exclude_
   table absorbante en un seul passage sur la liste. Le tri par profondeur puis chemin est refait après la phase 2, mais
   les compagnons de la phase 3 sont ajoutés à la fin sans nouveau tri : sans risque tant qu'ils n'ont pas d'enfants.
   Une table ajoutée en fin de liste avec des enfants casserait l'exclusion en cascade. Le compagnon `_wide` d'une
-  table fusionnée est l'enfant d'une table qui absorbe ses enfants : `sibling_companions` le garde, tant que la table
-  fusionnée reste elle-même (#137).
+  table fusionnée et ses tables de groupe sont les enfants d'une table qui absorbe ses enfants : `sibling_companions`
+  les garde, tant que la table fusionnée reste elle-même (#137, #238). Sans cela, un groupe du TOML, appliqué avant
+  le split, était retiré ici alors que ses colonnes avaient déjà quitté la table.
 - **Une cible de `child_routes` survit, et ses propres cibles aussi** (#177). `collect_surviving_route_targets`
   protège les cibles des tables qui survivent, puis recommence avec les cibles protégées jusqu'à ce que rien ne
   change. `…_selected_key` est sous une table `SiblingCollapse` : sans ce point fixe, sa route `sizes` passait pour
