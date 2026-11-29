@@ -127,9 +127,8 @@ impl CheckedGrid {
             let sep = ['_', '-']
                 .into_iter()
                 .find(|&sep| self.aspects.iter().all(|a| a.starts_with(sep)));
-            self.prefixes = sep
-                .map(|sep| bases.into_iter().map(|b| format!("{b}{sep}")).collect())
-                .unwrap_or_default();
+            self.prefixes =
+                sep.map_or_default(|sep| bases.into_iter().map(|b| format!("{b}{sep}")).collect());
             self.aspects.clear();
         }
     }
