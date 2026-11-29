@@ -35,6 +35,7 @@
 //! `SiblingCollapse` (simple + multi) :
 //! - struct `SiblingCollapseRowInput` — paramètres empaquetés d'une ligne keyed-pivot à écrire.
 //! - fn `write_keyed_pivot_columns` — écrit les colonnes communes d'une ligne keyed-pivot.
+//! - fn `write_side_rows` — les lignes écrites à côté d'une ligne fusionnée : ses groupes de colonnes (#238), puis son compagnon `_wide` (#137).
 //! - fn `write_sibling_row` — écrit une ligne keyed-pivot, ses clés rares dans le compagnon `_wide` si la table a été coupée (#137), puis route ses sous-objets.
 //! - fn `insert_sibling_collapse_object` — une ligne par clé sibling.
 //! - fn `insert_sibling_collapse_array_of_objects` — variante tableau d'objets (avec `j2s_order`) ;
@@ -73,7 +74,7 @@ use crate::schema::PATH_SEP;
 
 use super::insert::{
     insert_child_object, push_generated_col_insert, push_jsonb_col, recurse_children,
-    write_companion_rows, InsertCtx,
+    write_companion_rows, write_group_rows, InsertCtx,
 };
 
 pub(super) fn push_coerced<A: AnomalyCollect>(
@@ -463,17 +464,22 @@ fn write_keyed_pivot_columns<A: AnomalyCollect>(
     Ok(())
 }
 
-/// Write one keyed-pivot row, then route its sub-objects declared in `schema.child_routes`.
-fn write_sibling_row<S: RowSink>(
+/// The rows a merged row writes beside its own, under its row id: its column groups (#238), then the rare keys the
+/// split moved to its `_wide` companion (#137).
+fn write_side_rows<S: RowSink>(
     path_map: &HashMap<String, TableSchema>,
     sinks: &mut HashMap<String, S>,
     anomalies: &mut impl AnomalyCollect,
     schema: &TableSchema,
     row: &SiblingCollapseRowInput<'_>,
 ) -> Result<()> {
-    let mut builder = RowBuilder::new();
-    write_keyed_pivot_columns(&mut builder, anomalies, schema, row)?;
-    write_row(sinks, anomalies, &schema.name, builder)?;
+    write_group_rows(
+        path_map,
+        &mut InsertCtx { sinks, anomalies },
+        schema,
+        row.child_obj,
+        row.row_id,
+    )?;
     // The split moved the rare keys of a wide merged table to its companion (#137). The strategy is read on the
     // table: the copy a `SiblingCollapseMulti` parent keeps of it has no companion. A companion the user Skip-ed
     // alone drops its keys on purpose (#167).
@@ -494,6 +500,21 @@ fn write_sibling_row<S: RowSink>(
             )?;
         }
     }
+    Ok(())
+}
+
+/// Write one keyed-pivot row, then route its sub-objects declared in `schema.child_routes`.
+fn write_sibling_row<S: RowSink>(
+    path_map: &HashMap<String, TableSchema>,
+    sinks: &mut HashMap<String, S>,
+    anomalies: &mut impl AnomalyCollect,
+    schema: &TableSchema,
+    row: &SiblingCollapseRowInput<'_>,
+) -> Result<()> {
+    let mut builder = RowBuilder::new();
+    write_keyed_pivot_columns(&mut builder, anomalies, schema, row)?;
+    write_row(sinks, anomalies, &schema.name, builder)?;
+    write_side_rows(path_map, sinks, anomalies, schema, row)?;
     dispatch_child_routes(
         path_map,
         sinks,

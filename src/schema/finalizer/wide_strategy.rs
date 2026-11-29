@@ -5,7 +5,6 @@
 //! - fn `may_split` — vrai pour une table encore `Columns`, ou fusionnée (`SiblingCollapse`) pas encore coupée, sans stratégie du TOML ni de l'IHM : celles que le split peut couper.
 //! - fn `frequency_split_only` — vrai pour la racine et une table fusionnée : coupées par fréquence seulement.
 //! - fn `scalar_col_count` — colonnes de données scalaires d'une table, sans ses tableaux PG ni sa clé sœur.
-//! - fn `sibling_key_column` — la colonne de la clé sœur d'une table fusionnée, qui reste sur la table (#137).
 //! - struct `WideStats` — mesures d'une table wide (lignes, colonnes scalaires, ratio stable).
 //! - fn `WideStats::log` — journalise la stratégie choisie pour la table.
 //! - fn `stable_ratio` — part des colonnes scalaires présentes dans assez de lignes.
@@ -82,8 +81,8 @@ pub(super) fn apply_wide_table_strategies(
     schemas.extend(extra_schemas);
 }
 
-/// The keys of `schema` in `observed`: under its name, or summed over its `merged_from` tables (#137). `None` when
-/// none of them has statistics.
+/// The keys of `schema` in `observed`: under its name, or summed over its `merged_from` tables (#137), those of its
+/// columns only (#238). `None` when none of them has statistics.
 fn observed_keys_of<'o>(
     observed: &'o std::collections::HashMap<&str, ObservedKeys>,
     schema: &TableSchema,
@@ -93,13 +92,19 @@ fn observed_keys_of<'o>(
             .get(schema.name.as_str())
             .map(std::borrow::Cow::Borrowed);
     }
+    // only the keys of its own columns: a group of a merged table shares its sources with the table (#238)
+    let own: std::collections::HashSet<&str> = schema
+        .data_columns()
+        .map(|c| c.original_name.as_str())
+        .collect();
     let mut sum = ObservedKeys::new();
     let sources: Vec<&ObservedKeys> = schema
         .merged_from
         .iter()
         .filter_map(|source| observed.get(source.as_str()))
         .collect();
-    for (key, stat) in sources.iter().flat_map(|keys| keys.iter()) {
+    let keys = sources.iter().flat_map(|keys| keys.iter());
+    for (key, stat) in keys.filter(|(key, _)| own.contains(key.as_str())) {
         match sum.get_mut(key) {
             Some(total) => total.add(stat),
             None => {
@@ -163,14 +168,6 @@ fn scalar_col_count(schema: &TableSchema, key_col: Option<&str>) -> usize {
         .count()
 }
 
-/// The column of a `SiblingCollapse` table that holds the sibling key: not a JSON key of its rows, it stays (#137).
-fn sibling_key_column(schema: &TableSchema) -> Option<String> {
-    match &schema.inferred_strategy {
-        InferredStrategy::SiblingCollapse(sibling) => Some(sibling.key_col_name.clone()),
-        _ => None,
-    }
-}
-
 /// What `apply_wide_strategy` measured on a wide table, for the strategy branches.
 struct WideStats {
     /// Rows of the table, at least 1.
@@ -219,7 +216,7 @@ fn apply_wide_strategy(
 ) -> Option<TableSchema> {
     // Only scalar columns make a table wide. PG array columns stay on the table whatever the
     // strategy, so they neither raise the width nor dilute the stable ratio (#84).
-    let scalar_col_count = scalar_col_count(schema, sibling_key_column(schema).as_deref());
+    let scalar_col_count = scalar_col_count(schema, schema.sibling_key_column());
 
     if scalar_col_count <= config.wide_column_threshold {
         return None;
@@ -401,7 +398,7 @@ fn apply_autosplit_strategy(
     }
     // pg-array columns are kept unconditionally: their tracker counts elements, not occurrences,
     // and the scalar EAV companion cannot hold them (issue #48). So is the sibling key of a merged table.
-    let key_col = sibling_key_column(schema);
+    let key_col = schema.sibling_key_column().map(str::to_string);
     schema.columns.retain(|c| {
         c.is_generated
             || is_pg_array(c)
@@ -687,5 +684,21 @@ mod tests {
             &schemas[0].inferred_strategy,
             InferredStrategy::SiblingCollapse(s) if s.wide_table_name.is_none()
         ));
+    }
+
+    /// #238: a table with `merged_from` (a merged table, or one of its groups) reads only the keys of its columns.
+    #[test]
+    fn a_merged_table_reads_only_the_keys_of_its_columns() {
+        let table = merged(&["common"], 100);
+        let stats = [
+            counted("a", "common", 5),
+            counted("b", "common", 5),
+            counted("a", "r1", 5),
+        ];
+        let observed = observed_keys_by_table(&stats);
+        let keys = observed_keys_of(&observed, &table).unwrap();
+        let names: Vec<&str> = keys.keys().map(String::as_str).collect();
+        assert_eq!(names, ["common"]);
+        assert_eq!(keys["common"].total_count, 10);
     }
 }

@@ -22,6 +22,11 @@ files:
   - tests/column_groups/mod.rs
   - tests/tc_column_groups.rs
 symbols:
+  - Step
+  - TableSchema::sibling_key_column
+  - write_side_rows
+  - object_path
+  - split_off
   - split_alternatives
   - ASPECT_MIN_OVERLAP
   - CheckedGrid::turn_if_upside_down
@@ -129,8 +134,8 @@ dans la [carte Pass 1](pass1.md).
 
 ## Rôle
 
-Un groupe de colonnes est une **couche posée sur le schéma de la Pass 1** : il découpe une table `Columns` ou `AutoSplit`
-(`TableSchema::takes_column_groups`) en tables 1:1, une par thème de colonnes. La table garde sa stratégie. La zone
+Un groupe de colonnes est une **couche posée sur le schéma de la Pass 1** : il découpe une table `Columns`, `AutoSplit` ou
+`SiblingCollapse` (table fusionnée, #238 ; `TableSchema::takes_column_groups`) en tables 1:1, une par thème de colonnes. La table garde sa stratégie. La zone
 fait deux choses :
 
 - **proposer** (`--suggest`, #78) : un TOML `column_groups` et un rapport, sans toucher la base ;
@@ -205,6 +210,16 @@ L'échantillon de la Pass 1 vient de `samples_of` (`runner.rs`), qui appelle `sa
 par `RowSampler` ; il est sauvé dans le snapshot (`SchemaSnapshot`, champ `samples`).
 
 ## 3. Invariants et pièges
+
+- **Une table fusionnée se lit sous chaque objet sœur** (#238). `object_path` (`suggest.rs`) donne le chemin d'une
+  ligne racine vers les objets d'une table en `Step` : une clé (`Step::Key`), puis, après une table `SiblingCollapse`,
+  tous ses objets sœurs (`Step::Siblings`, un tableau d'objets donnant un objet par élément). Chaque objet sœur est une
+  ligne de l'échantillon. Un pivot de `SiblingCollapseMulti` ou un sous-pivot keyed-pivot (atteint par une autre clé
+  que son dernier segment) n'a pas d'échantillon. La colonne de la clé sœur (`TableSchema::sibling_key_column`) n'est
+  ni proposée ni échantillonnée (`data_columns_by_name`), et un groupe du TOML qui la cite est refusé comme une colonne
+  `j2s_*`. La Pass 2 écrit les lignes de groupe d'une ligne fusionnée dans `write_side_rows`, sous son `j2s_id`, et les
+  tables de groupe d'une table fusionnée reprennent ses `merged_from` (`split_off`) : le split lit leurs statistiques
+  sur les tables d'origine, limitées à leurs colonnes.
 
 - **Les colonnes d'une table sont prises triées par nom** (`data_columns_by_name`) : c'est l'ordre de l'échantillon
   (`StoredSample`, champ `columns`), des indices de `TableProposal` et des signaux. Une fonction qui parcourt

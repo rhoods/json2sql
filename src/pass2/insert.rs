@@ -190,7 +190,7 @@ fn write_row_of<S: RowSink, A: AnomalyCollect>(
 /// with). The row takes the id of the row just written for both its `j2s_id` and its foreign key, which is what makes
 /// the table 1:1. A group table the path map does not have is skipped: `prune_missing_groups` drops it from
 /// `column_groups` after each Skip, so only a hand-edited snapshot gets here.
-fn write_group_rows<S: RowSink, A: AnomalyCollect>(
+pub(super) fn write_group_rows<S: RowSink, A: AnomalyCollect>(
     path_map: &HashMap<String, TableSchema>,
     ctx: &mut InsertCtx<'_, S, A>,
     schema: &TableSchema,

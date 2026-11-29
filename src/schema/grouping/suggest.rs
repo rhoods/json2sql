@@ -29,7 +29,8 @@
 //! - struct `SamplePlan` — où lire une table dans les lignes gardées par le Pass 1, et son échantillon en cours.
 //! - fn `data_columns_by_name` — colonnes de données d'une table triées par nom : l'ordre de l'échantillon et de la proposition.
 //! - fn `key_path` — chemin de clés d'une colonne dans l'objet de sa table, comme `push_data_col`.
-//! - fn `object_path` — clés à suivre depuis une ligne racine jusqu'à la table, si aucun tableau n'est traversé.
+//! - fn `object_path` — pas à suivre depuis une ligne racine jusqu'aux objets de la table, si aucun tableau n'est traversé (tous les objets sœurs d'une table fusionnée, #238).
+//! - fn `ancestry` — la table et ses parents, la racine d'abord.
 //! - fn `samplable_root` — la table racine, si les signaux de données peuvent être calculés.
 //! - fn `data_signals` — signaux de données de chaque table en un seul passage, ou la raison pour laquelle ils sont éteints.
 //! - fn `signals_of` — signaux d'un échantillon, éteints s'il est vide.
@@ -45,7 +46,7 @@ use super::proposal::TableProposal;
 use super::proposal::{avoid_taken_names, propose, ColumnName, DataSignals};
 use super::render::{to_markdown, to_toml};
 use super::sample::{
-    empty_sample, observe_row, sample_tables, SampleSource, SampleTarget, StoredSample,
+    empty_sample, observe_row, sample_tables, SampleSource, SampleTarget, Step, StoredSample,
     TableSample, DEFAULT_BUDGET,
 };
 use super::suffixes::{split_alternatives, CheckedGrid};
@@ -55,7 +56,9 @@ use crate::schema::stats::{observed_keys_by_table, ColumnStats};
 use crate::schema::suffix_detector::{
     build_suffix_schema_from_list, detect_suffix_schema, SUFFIX_MIN_COVERAGE,
 };
-use crate::schema::table_schema::{ChildKind, ColumnSchema, GridSide, TableSchema};
+use crate::schema::table_schema::{
+    ChildKind, ColumnSchema, GridSide, InferredStrategy, TableSchema,
+};
 
 /// A table needs at least this many data columns to be worth a proposal.
 pub const MIN_TABLE_COLUMNS: usize = 20;
@@ -65,8 +68,8 @@ type Signals = std::result::Result<DataSignals, String>;
 
 /// Where to read one table in the input.
 struct ReadPlan {
-    /// Keys from a root row to the table's object; `None` when an array lies on the way.
-    path: Option<Vec<String>>,
+    /// Steps from a root row to the table's objects; `None` when an array lies on the way.
+    path: Option<Vec<Step>>,
     /// One key path per data column.
     columns: Vec<Vec<String>>,
 }
@@ -258,7 +261,7 @@ struct SamplePlan<'s> {
     table: &'s TableSchema,
     /// The wrapper key of its root table.
     root: &'s str,
-    path: Vec<String>,
+    path: Vec<Step>,
     keys: Vec<Vec<String>>,
     sample: Option<TableSample>,
 }
@@ -366,7 +369,12 @@ fn root_of<'s>(schemas: &'s [TableSchema], table: &'s TableSchema) -> Option<&'s
 /// The data columns of a table by original name, then by `PostgreSQL` name: the one order of the columns for the
 /// sample and for the proposal.
 pub(super) fn data_columns_by_name(table: &TableSchema) -> Vec<&ColumnSchema> {
-    let mut columns: Vec<&ColumnSchema> = table.data_columns().collect();
+    // the sibling key of a merged table is not a JSON key of its rows: never grouped, never sampled (#238)
+    let key = table.sibling_key_column();
+    let mut columns: Vec<&ColumnSchema> = table
+        .data_columns()
+        .filter(|c| Some(c.original_name.as_str()) != key)
+        .collect();
     columns.sort_by(|a, b| {
         a.original_name
             .cmp(&b.original_name)
@@ -380,21 +388,53 @@ fn key_path(schema: &TableSchema, column: &ColumnSchema) -> Vec<String> {
     schema.column_keys(column).map(str::to_string).collect()
 }
 
-/// Keys from a root row to the table's object, when every table on the way is an object child.
-fn object_path(schemas: &[TableSchema], table: &TableSchema) -> Option<Vec<String>> {
-    let mut current = table;
-    for _ in 0..=schemas.len() {
-        if current.is_root() {
-            return Some(table.path[1..].to_vec());
-        }
-        if current.child_kind != Some(ChildKind::Object) {
+/// Steps from a root row to the table's objects, when every table on the way is an object child: its JSON key, then,
+/// for a merged table, every sibling object (#238). `None` for a table reached under another key than its last path
+/// segment (a `SiblingCollapseMulti` pivot, a keyed sub-pivot): its rows are under no single key.
+fn object_path(schemas: &[TableSchema], table: &TableSchema) -> Option<Vec<Step>> {
+    let chain = ancestry(schemas, table)?;
+    let mut path = Vec::new();
+    for pair in chain.windows(2) {
+        let (parent, child) = (pair[0], pair[1]);
+        let key = child.path.last()?;
+        let rerouted = parent
+            .child_routes
+            .iter()
+            .any(|(k, t)| t == &child.name && k != key);
+        if child.child_kind != Some(ChildKind::Object)
+            || rerouted
+            || matches!(
+                parent.inferred_strategy,
+                InferredStrategy::SiblingCollapseMulti(_)
+            )
+        {
             return None;
         }
-        current = schemas
-            .iter()
-            .find(|s| Some(&s.name) == current.parent_table.as_ref())?;
+        path.push(Step::Key(key.clone()));
+        if matches!(
+            child.inferred_strategy,
+            InferredStrategy::SiblingCollapse(_)
+        ) {
+            path.push(Step::Siblings);
+        }
     }
-    None
+    Some(path)
+}
+
+/// `table` and its ancestors, the root first; `None` when a parent is missing (or the chain loops).
+fn ancestry<'s>(
+    schemas: &'s [TableSchema],
+    table: &'s TableSchema,
+) -> Option<Vec<&'s TableSchema>> {
+    let mut chain = vec![table];
+    while let Some(parent_name) = &chain[chain.len() - 1].parent_table {
+        if chain.len() > schemas.len() {
+            return None;
+        }
+        chain.push(schemas.iter().find(|s| &s.name == parent_name)?);
+    }
+    chain.reverse();
+    Some(chain)
 }
 
 /// The root table, when the data signals can be computed at all: its row count is known and `--limit` is not 0.
@@ -481,7 +521,6 @@ mod tests {
     use serde_json::{json, Value};
 
     use super::*;
-    use crate::schema::table_schema::InferredStrategy;
     use crate::schema::type_tracker::PgType;
 
     /// Past `MAX_COLUMNS` columns, the proposal keeps the most frequent keys; the rarest stay out (#200).
@@ -1011,5 +1050,61 @@ mod tests {
         t.columns[1].original_name = "fat".to_string(); // the child's own key, as apply_flatten keeps it
         assert_eq!(key_path(&t, &t.columns[1]), ["nutrients", "fat"]);
         assert_eq!(key_path(&t, &t.columns[2]), ["name"]);
+    }
+
+    /// #238: the objects of a merged table are its sibling objects, and the tables under them are read under every
+    /// sibling; a table routed under another key than its path (a keyed sub-pivot) is not sampled. Its sibling key
+    /// is not a column of the proposal.
+    #[test]
+    #[allow(clippy::too_many_lines)] // single test case with verbose setup
+    fn a_merged_table_is_read_under_every_sibling() {
+        use crate::schema::table_schema::{KeyShape, SiblingSchema};
+        let mut merged = table(
+            "t_n",
+            &["t", "n"],
+            Some(ChildKind::Object),
+            &["x".to_string()],
+            0,
+        );
+        merged.inferred_strategy = InferredStrategy::SiblingCollapse(SiblingSchema {
+            key_col_name: "key".to_string(),
+            key_shape: KeyShape::Slug,
+            array_children: false,
+            wide_table_name: None,
+        });
+        merged
+            .columns
+            .push(ColumnSchema::data("key", PgType::Text, true));
+        merged
+            .child_routes
+            .insert("data".to_string(), "t_n_data".to_string());
+        let mut data = table(
+            "t_n_data",
+            &["t", "n", "data"],
+            Some(ChildKind::Object),
+            &["y".to_string()],
+            0,
+        );
+        data.parent_table = Some("t_n".to_string());
+        let schemas = vec![table("t", &["t"], None, &[], 0), merged, data];
+        let key = |k: &str| Step::Key(k.to_string());
+        assert_eq!(
+            object_path(&schemas, &schemas[1]),
+            Some(vec![key("n"), Step::Siblings])
+        );
+        assert_eq!(
+            object_path(&schemas, &schemas[2]),
+            Some(vec![key("n"), Step::Siblings, key("data")])
+        );
+        let names: Vec<&str> = data_columns_by_name(&schemas[1])
+            .iter()
+            .map(|c| c.name.as_str())
+            .collect();
+        assert_eq!(names, ["x"], "the sibling key is not grouped");
+        let mut rerouted = schemas.clone();
+        rerouted[1]
+            .child_routes
+            .insert("fr".to_string(), "t_n_data".to_string());
+        assert_eq!(object_path(&rerouted, &rerouted[2]), None);
     }
 }

@@ -368,7 +368,12 @@ fn column_fault(
     }
     match parent.columns.iter().find(|c| c.name == column) {
         None => Some(Fault::Unknown),
-        Some(c) if c.is_generated => Some(Fault::Generated),
+        // the sibling key of a merged table is written from the JSON key, like a j2s_ column (#238)
+        Some(c)
+            if c.is_generated || parent.sibling_key_column() == Some(c.original_name.as_str()) =>
+        {
+            Some(Fault::Generated)
+        }
         Some(_) => None,
     }
 }
@@ -465,6 +470,8 @@ fn split_off(schemas: &mut Vec<TableSchema>, parent_at: usize, name: String, col
     group.parent_table = Some(parent.name.clone());
     group.child_kind = Some(ChildKind::Object);
     group.row_count = parent.row_count;
+    // the rows of a merged table are those of its Pass 1 tables, and so are the statistics of its groups (#238)
+    group.merged_from.clone_from(&parent.merged_from);
     group
         .columns
         .push(ColumnSchema::generated("j2s_id", PgType::Uuid));
@@ -1007,6 +1014,37 @@ mod tests {
                 ("items_beta", "y1"),
                 ("items_beta", "y2")
             ]
+        );
+    }
+
+    /// #238: the sibling key of a merged table is written from the JSON key: a group cannot take it.
+    #[test]
+    fn the_sibling_key_of_a_merged_table_cannot_be_moved() {
+        use crate::schema::table_schema::{KeyShape, SiblingSchema};
+        let mut merged = items();
+        merged.inferred_strategy = InferredStrategy::SiblingCollapse(SiblingSchema {
+            key_col_name: "key".to_string(),
+            key_shape: KeyShape::Slug,
+            array_children: false,
+            wide_table_name: None,
+        });
+        merged
+            .columns
+            .push(ColumnSchema::data("key", PgType::Text, true));
+        let mut schemas = vec![merged];
+        let warnings = apply(&mut schemas, "[items.column_groups]\nalpha = [\"x1\", \"x2\", \"key\"]\nbeta = [\"y1\", \"y2\", \"y3\"]\n");
+        assert_eq!(
+            warnings,
+            [ConfigWarning::ColumnGroupGeneratedColumn {
+                table: "items".to_string(),
+                group: "alpha".to_string(),
+                column: "key".to_string()
+            }]
+        );
+        assert_eq!(
+            table_names(&schemas),
+            ["items", "items_beta"],
+            "a merged table takes groups"
         );
     }
 }

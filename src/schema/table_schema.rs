@@ -55,7 +55,8 @@
 //! - fn `TableSchema::set_ui_override` — mutateur de l'override IHM.
 //! - fn `TableSchema::set_toml_override` — mutateur de l'override TOML.
 //! - fn `TableSchema::absorbs_children` — délègue à `effective_strategy().absorbs_children()`.
-//! - fn `TableSchema::takes_column_groups` — vrai si la stratégie effective (`Columns` ou `AutoSplit`) permet de découper la table en groupes.
+//! - fn `TableSchema::takes_column_groups` — vrai si la stratégie effective (`Columns`, `AutoSplit` ou `SiblingCollapse`, #238) permet de découper la table en groupes.
+//! - fn `TableSchema::sibling_key_column` — la colonne de la clé sœur d'une table `SiblingCollapse` (ni clé des lignes, ni colonne de groupe).
 //! - fn `TableSchema::has_order_column` — vrai si Pass 2 doit émettre une colonne `j2s_order`.
 //! - fn `TableSchema::data_columns` — itère les colonnes hors `j2s_*` générées.
 //! - fn `TableSchema::column_names` — tous les noms de colonnes (en-tête COPY).
@@ -715,14 +716,27 @@ impl TableSchema {
         self.effective_strategy().absorbs_children()
     }
 
-    /// True when the effective strategy lets the table be split into column groups: `Columns` or `AutoSplit`. Any
-    /// other strategy rebuilds the columns or does not write the table row by row from its object.
+    /// True when the effective strategy lets the table be split into column groups: `Columns`, `AutoSplit`, or
+    /// `SiblingCollapse`, whose rows are written one per sibling object (#238). Any other strategy rebuilds the columns
+    /// or does not write the table row by row from its object.
     #[must_use]
     pub fn takes_column_groups(&self) -> bool {
         matches!(
             &*self.effective_strategy(),
-            InferredStrategy::Columns | InferredStrategy::AutoSplit { .. }
+            InferredStrategy::Columns
+                | InferredStrategy::AutoSplit { .. }
+                | InferredStrategy::SiblingCollapse(_)
         )
+    }
+
+    /// The column of a `SiblingCollapse` table that holds the sibling key: json2sql writes it from the JSON key, so
+    /// it is neither a key of the rows (#137) nor a column a group can take (#238).
+    #[must_use]
+    pub const fn sibling_key_column(&self) -> Option<&str> {
+        match &self.inferred_strategy {
+            InferredStrategy::SiblingCollapse(sibling) => Some(sibling.key_col_name.as_str()),
+            _ => None,
+        }
     }
 
     /// Returns true if Pass 2 should emit a `j2s_order` column for positional ordering.
