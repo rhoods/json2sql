@@ -90,9 +90,7 @@ pub fn table_keys(table: &TableSchema, stats: &[ColumnStats]) -> ObservedKeys {
             .iter()
             .filter(|s| sources.contains(s.table_name.as_str())),
     );
-    observed_keys_of(&observed, table)
-        .map(std::borrow::Cow::into_owned)
-        .unwrap_or_default()
+    observed_keys_of(&observed, table).map_or_default(std::borrow::Cow::into_owned)
 }
 
 /// The keys of the tables that may be split, by table. Only their statistics are read: the Pass 1 keeps those of
