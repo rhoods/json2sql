@@ -35,6 +35,9 @@ pub struct SchemaFinalizer {
     pub(crate) apply_pg_guard: bool,
     /// `true` hides the `Wide table detected` lines of `split` (#208).
     pub(crate) quiet: bool,
+    /// The frequency a key needs to stay a column of a table the split cuts, when not `stable_threshold`: the group
+    /// floor for the view of the column groups (#238), which decides each strategy at `stable_threshold` all the same.
+    pub(crate) keep_threshold: Option<f64>,
 }
 
 impl SchemaFinalizer {
@@ -49,6 +52,7 @@ impl SchemaFinalizer {
             disabled_strategies: config.disabled_strategies.clone(),
             apply_pg_guard,
             quiet: false,
+            keep_threshold: None,
         }
     }
 

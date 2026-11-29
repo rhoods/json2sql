@@ -109,7 +109,8 @@ pub struct SchemaRegistry {
 /// keys of each table are read in `stats`, as Pass 1 saw them, so a snapshot is enough. Runs after the TOML and
 /// the column groups, which then see every key: a table they already changed (a strategy override, a grid) is not
 /// split again, nor is a table already split, so a second call changes nothing. Returns the overflow warnings.
-/// `schemas` split as if the stable keys were those above `config.group_floor`, without the guard (#238): the tables
+/// `schemas` split at the thresholds of `config`, each table it cuts keeping its keys above `config.group_floor`
+/// instead of the stable ones, without the guard (#238): the tables
 /// as the automatic column groups see them, each wide table keeping the keys of its groups to be. Pass 1 samples
 /// their rows; the groups are proposed on them, then applied to the schema before the split. Quiet: the real split
 /// logs its strategies (#208).
@@ -119,13 +120,11 @@ pub fn group_view(
     stats: &[ColumnStats],
     config: &RegistryConfig,
 ) -> Vec<crate::schema::table_schema::TableSchema> {
-    let at_floor = RegistryConfig {
-        stable_threshold: config.group_floor,
-        ..config.clone()
-    };
     let mut view = schemas.to_vec();
-    let mut finalizer = SchemaFinalizer::new(&at_floor, false);
+    let mut finalizer = SchemaFinalizer::new(config, false);
     finalizer.quiet = true;
+    // the strategies as the real split decides them (a Pivot stays a Pivot), the keys kept down to the floor
+    finalizer.keep_threshold = Some(config.group_floor);
     finalizer.split(&mut view, stats);
     view
 }

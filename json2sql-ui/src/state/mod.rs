@@ -419,7 +419,7 @@ impl Default for ProjectState {
             verbose_logs: false,
             skip_constraints: false,
             tune_wal: false,
-            group_columns: false,
+            group_columns: true,
         }
     }
 }

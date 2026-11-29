@@ -278,17 +278,21 @@ fn customers() -> Vec<Value> {
 }
 
 // ---------------------------------------------------------------------------
-// D. Table dense : une seule table par défaut ; `--group-columns` la découpe par familles de noms.
-// Cible (PR 2, T9 et T10) : groupes proposés, appliqués une fois validés ou avec `--group-columns` : même découpage.
+// D. Table dense : découpée par défaut en familles de noms (#238) ; `--no-group-columns` la garde entière ;
+// `--group-columns`, accepté pour les anciens scripts, donne le même découpage que le défaut.
 // ---------------------------------------------------------------------------
 #[test]
-fn d_dense_table_stays_whole_and_group_columns_splits_it_by_name() {
+fn d_dense_table_is_split_by_name_unless_no_group_columns() {
     let rows = customers();
-    let whole = dry_run("customers", &rows, &[], None);
+    let whole = dry_run("customers", &rows, &["--no-group-columns"], None);
     assert_eq!(whole.shape().len(), 1);
     assert_eq!(whole.shape()["customers"].len(), 20);
 
-    let grouped = dry_run("customers", &rows, &["--group-columns"], None);
+    let grouped = dry_run("customers", &rows, &[], None);
+    assert_eq!(
+        dry_run("customers", &rows, &["--group-columns"], None).shape(),
+        grouped.shape()
+    );
     assert_eq!(
         grouped.shape(),
         expected(&[

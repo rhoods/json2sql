@@ -765,7 +765,7 @@ pub fn SetupScreen(mut state: Signal<AppState>) -> Element {
                                             }
                                         }
                                     }
-                                    // Column groups (#91): off by default, unlike the strategies above
+                                    // Column groups (#91): on by default since #238
                                     {
                                         let groups_on = state.read().project.group_columns;
                                         rsx! {
@@ -781,7 +781,7 @@ pub fn SetupScreen(mut state: Signal<AppState>) -> Element {
                                                     },
                                                 }
                                                 span { "Column groups " }
-                                                span { style: "color:var(--fg-3);font-size:var(--fs-xs);", "(group_columns, off by default)" }
+                                                span { style: "color:var(--fg-3);font-size:var(--fs-xs);", "(group_columns, on by default)" }
                                             }
                                         }
                                     }

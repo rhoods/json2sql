@@ -19,6 +19,7 @@
 //! - fn `unconfirmed_fusions` — l'avertissement d'une table dont les fusions restent à confirmer faute de signaux de données, avec la raison (#155).
 //! - fn `toml_group_tables` — tables du TOML avec une clé `column_groups` : groupes propres (ou `{}`), puis `"auto"`.
 //! - fn `split_with_groups` — groupes automatiques puis split, partagés par la CLI et l'IHM : groupes proposés sur la vue au plancher, appliqués avant le split ; réglage global, tables cochées, `"auto"` du TOML, jamais une table aux groupes propres (#217, #238).
+//! - fn `drop_column_less_groups` — retire les groupes que le split laisserait sans colonne (larges, aucune clé stable) : leurs clés vont au `_wide` de la table (#238).
 //! - fn `confirmed_config` — la config `column_groups` des groupes confirmés d'une liste de propositions.
 //! - fn `signals_of` — signaux de données d'une table depuis son échantillon du Pass 1, ou la raison de leur absence.
 
@@ -182,8 +183,9 @@ pub fn split_with_groups(
         );
         // Neither fails but on a hand-edited snapshot (a table past MAX_COLUMNS, a group table with other columns):
         // the split alone then, as without groups.
-        match name_proposals(&view, samples, |t| wanted(t) && fits(t)).and_then(|proposals| {
+        match name_proposals(&view, samples, |t| wanted(t) && fits(t)).and_then(|mut proposals| {
             warnings.extend(proposals.iter().filter_map(unconfirmed_fusions));
+            drop_column_less_groups(&mut proposals, &view, stats, registry);
             apply_column_groups(schemas, &confirmed_config(&proposals))
         }) {
             Ok(applied) => warnings.extend(applied),
@@ -193,6 +195,41 @@ pub fn split_with_groups(
     }
     let overflow = split_wide_tables(schemas, stats, registry);
     (overflow, warnings)
+}
+
+/// Drops the groups the split would leave without a column (#238): wide (more columns than
+/// `registry.wide_column_threshold`) and none of their keys reaching `registry.stable_threshold` of the rows, they
+/// would only be a `_wide` of their own, a family of dynamic keys (`attr_0` … `attr_79`). Their keys go to the
+/// `_wide` of the table, as without groups. A group that keeps a column keeps its own `_wide` for the rest.
+fn drop_column_less_groups(
+    proposals: &mut [TableProposal],
+    view: &[TableSchema],
+    stats: &[ColumnStats],
+    registry: &RegistryConfig,
+) {
+    let wide = match registry.wide_column_threshold {
+        0 => usize::MAX,
+        n => n,
+    };
+    for proposal in proposals.iter_mut() {
+        let Some(table) = view.iter().find(|t| t.name == proposal.table) else {
+            continue;
+        };
+        let keys = crate::schema::finalizer::table_keys(table, stats);
+        #[allow(clippy::cast_precision_loss)] // row counts are far below 2^52
+        let rows = table.row_count.max(1) as f64;
+        let columns = &proposal.columns;
+        proposal.groups.retain(|group| {
+            group.columns.len() <= wide
+                || group.columns.iter().any(|&c| {
+                    keys.get(&columns[c].original).is_some_and(|k| {
+                        #[allow(clippy::cast_precision_loss)]
+                        let share = k.total_count as f64 / rows;
+                        share >= registry.stable_threshold
+                    })
+                })
+        });
+    }
 }
 
 /// The `[table.column_groups]` config of the confirmed groups of `proposals`, in `PostgreSQL` column names.

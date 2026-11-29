@@ -1,6 +1,7 @@
 //! Phase 3 — décision de la stratégie wide-table, par table.
 //!
 //! - fn `apply_wide_table_strategies` — applique la stratégie choisie à chaque table éligible.
+//! - fn `table_keys` — les clés d'une table telles que le split les lit (ses statistiques, ou celles de ses tables `merged_from` sommées), pour le choix des groupes (#238).
 //! - fn `candidate_keys` — les clés des tables que le split peut couper, par table (seules leurs statistiques sont lues, #217).
 //! - fn `observed_keys_of` — les clés d'une table : à son nom, ou sommées sur ses tables `merged_from` (#137).
 //! - fn `may_split` — vrai pour une table encore `Columns`, ou fusionnée (`SiblingCollapse`) pas encore coupée, sans stratégie du TOML ni de l'IHM : celles que le split peut couper.
@@ -79,6 +80,21 @@ pub(super) fn apply_wide_table_strategies(
     schemas.extend(extra_schemas);
 }
 
+/// The keys of `table` as the split reads them (#238): its statistics, or those of its `merged_from` tables summed,
+/// for its columns only. Empty without statistics.
+#[must_use]
+pub fn table_keys(table: &TableSchema, stats: &[ColumnStats]) -> ObservedKeys {
+    let sources: std::collections::HashSet<String> = table.stat_sources().into_iter().collect();
+    let observed = observed_keys_by_table(
+        stats
+            .iter()
+            .filter(|s| sources.contains(s.table_name.as_str())),
+    );
+    observed_keys_of(&observed, table)
+        .map(std::borrow::Cow::into_owned)
+        .unwrap_or_default()
+}
+
 /// The keys of the tables that may be split, by table. Only their statistics are read: the Pass 1 keeps those of
 /// thousands of tables the cascade absorbs, and copying them all was most of the time of a split (#217: 0.6 s on
 /// `OpenFoodFacts`).
@@ -141,13 +157,21 @@ pub(super) const fn build_finalizer_config(finalizer: &SchemaFinalizer) -> Final
             finalizer.wide_column_threshold
         },
         stable_threshold: finalizer.stable_threshold,
+        keep_threshold: match finalizer.keep_threshold {
+            Some(keep) => keep,
+            None => finalizer.stable_threshold,
+        },
         log: !finalizer.quiet,
     }
 }
 
 pub(super) struct FinalizerConfig {
     wide_column_threshold: usize,
+    /// Decides the strategy: a table is kept whole when more than half of its keys reach it.
     stable_threshold: f64,
+    /// The frequency a key needs to stay a column when the table is cut: `stable_threshold`, or the group floor in the
+    /// view of the column groups (#238).
+    keep_threshold: f64,
     /// `false` for the copy the Pass 1 samples, so each strategy is logged once (#208).
     log: bool,
 }
@@ -406,7 +430,7 @@ fn apply_autosplit_strategy(
     stats: &WideStats,
     existing_names: &std::collections::HashSet<String>,
 ) -> Option<TableSchema> {
-    let (row_count, stable) = (stats.row_count, config.stable_threshold);
+    let (row_count, stable) = (stats.row_count, config.keep_threshold);
     let medium_keys = collect_medium_keys(observed, row_count, stable);
     // Every key is frequent (few rows): no companion to build, the table stays Columns.
     if medium_keys.is_empty() {
@@ -498,6 +522,7 @@ mod tests {
         FinalizerConfig {
             wide_column_threshold: 2,
             stable_threshold: 0.1,
+            keep_threshold: 0.1,
             log: true,
         }
     }
