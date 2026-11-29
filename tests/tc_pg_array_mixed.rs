@@ -43,6 +43,7 @@ fn base_config(
         skip_constraints: false,
         tune_wal: false,
         group_columns: false,
+        suffix_grids: false,
     }
 }
 

@@ -15,6 +15,8 @@
 //! - fn `split_alternatives` — sépare les aspects des alternatives d'une grille, d'après l'échantillon.
 //! - fn `CheckedGrid::new` — une grille d'aspects et ses alternatives ; un seul aspect parmi des alternatives en est une.
 //! - fn `CheckedGrid::turn_if_upside_down` — une grille qui a plus de suffixes que de bases devient ses préfixes (#199, point 5).
+//! - const `MIN_REPEATED_BASES` — bases qui doivent porter au moins deux aspects pour que la grille s'applique seule (#243).
+//! - fn `CheckedGrid::confirm_repeated` — marque la grille à appliquer : au moins deux aspects, portés ensemble par assez de bases (#243).
 //! - fn `sampled_bases` — base → colonne de l'échantillon, par suffixe.
 //! - fn `overlap` — part des lignes de la clé la plus rare où deux suffixes sont remplis ensemble, sur leurs noms communs.
 
@@ -28,6 +30,11 @@ use crate::schema::table_schema::GridSide;
 /// `nutriments` the aspects reach 0.71 (`_modifier` with `_100g`) to 1.00; alternatives stay near 0.
 pub const ASPECT_MIN_OVERLAP: f64 = 0.5;
 
+/// A grid confirmed by the sample is applied by itself (#243) when at least this many bases carry two of its aspects
+/// or more. One suffix per base (`forks_url`, `tags_url` on GitHub events) is no grid, two bases (`new_cases`,
+/// `new_deaths` on OWID COVID) may be a coincidence of the names.
+pub const MIN_REPEATED_BASES: usize = 3;
+
 /// A grid of the names, checked against the sample.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CheckedGrid {
@@ -38,6 +45,8 @@ pub struct CheckedGrid {
     /// Prefixes of a grid upside down (#199, point 5), sorted: more suffixes than bases, so the bases (`min_`,
     /// `max_`) are the columns, proposed as `prefix_columns`.
     pub prefixes: Vec<String>,
+    /// Applied before the column groups, not only proposed (#243): see [`CheckedGrid::confirm_repeated`].
+    pub applies: bool,
 }
 
 /// The aspects and the alternatives of the grid `suffixes` of `keys`: a suffix filled together with the most filled
@@ -87,8 +96,21 @@ impl CheckedGrid {
         Self {
             aspects,
             alternatives,
-            prefixes: Vec::new(),
+            ..Self::default()
         }
+    }
+
+    /// Marks the grid to apply (#243): two aspects or more, at least [`MIN_REPEATED_BASES`] bases among `keys` with
+    /// two of them or more. Only a grid of suffixes: a grid upside down stays proposed.
+    pub fn confirm_repeated(&mut self, keys: &[&str]) {
+        let mut aspects_of: BTreeMap<&str, usize> = BTreeMap::new();
+        for (suffix, ks) in assign_keys(keys, &self.aspects, GridSide::Suffix) {
+            for k in ks {
+                *aspects_of.entry(&k[..k.len() - suffix.len()]).or_default() += 1;
+            }
+        }
+        self.applies = self.aspects.len() >= 2
+            && aspects_of.values().filter(|&&n| n >= 2).count() >= MIN_REPEATED_BASES;
     }
 
     /// Turns the grid into prefixes when it has more suffixes than bases among `keys` (`min_temperature`,
@@ -207,6 +229,44 @@ mod tests {
         grid.turn_if_upside_down(&keys);
         assert_eq!(grid.aspects, strings(&["_x", "_y"]));
         assert_eq!(grid.prefixes, Vec::<String>::new());
+    }
+
+    fn repeated(aspects: &[&str], keys: &[&str]) -> bool {
+        let mut grid = CheckedGrid::new(strings(aspects), Vec::new());
+        grid.confirm_repeated(keys);
+        grid.applies
+    }
+
+    #[test]
+    fn a_grid_applies_when_its_aspects_repeat_over_three_bases() {
+        // #243: `nutriments` on OFF, every nutrient with its `_100g` and `_unit`.
+        let keys = [
+            "ca", "ca_100g", "ca_unit", "fe", "fe_100g", "fe_unit", "zn", "zn_100g", "zn_unit",
+        ];
+        assert!(repeated(&["_100g", "_unit"], &keys));
+    }
+
+    #[test]
+    fn one_suffix_per_base_is_no_grid() {
+        // #243: `forks_url`, `tags_url`… of the GitHub events: a single aspect.
+        assert!(!repeated(
+            &["_url"],
+            &["forks_url", "tags_url", "hooks_url", "keys_url"]
+        ));
+    }
+
+    #[test]
+    fn two_bases_with_two_aspects_are_not_enough() {
+        // #243: OWID COVID, only `new_cases` and `new_deaths` have both; the others one each.
+        let keys = [
+            "new_cases_per_million",
+            "new_cases_smoothed_per_million",
+            "new_deaths_per_million",
+            "new_deaths_smoothed_per_million",
+            "icu_patients_per_million",
+            "hosp_patients_per_million",
+        ];
+        assert!(!repeated(&["_per_million", "_smoothed_per_million"], &keys));
     }
 
     #[test]

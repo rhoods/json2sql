@@ -127,6 +127,9 @@ pub struct PipelineConfig {
     /// Split the wide tables into 1:1 tables of the column groups their names confirm (#91), after the snapshot is
     /// saved; a table whose TOML section has a `column_groups` key is left to the TOML.
     pub group_columns: bool,
+    /// Apply the suffix grids the Pass 1 sample confirms before the column groups (#243); off, `--suggest` only
+    /// proposes them.
+    pub suffix_grids: bool,
 }
 
 /// Run the full json2sql import pipeline.
@@ -590,6 +593,7 @@ fn split_with_group_columns(pass1: &mut Pass1Result, cfg: &PipelineConfig) -> Re
         config.as_ref(),
         &pass1_config(cfg).registry,
         (cfg.group_columns, &pass1.group_columns),
+        cfg.suffix_grids,
     );
     pass1.overflow_warnings.extend(overflow);
     for w in warnings {
@@ -828,6 +832,7 @@ mod tests {
             skip_constraints: false,
             tune_wal: false,
             group_columns: false,
+            suffix_grids: false,
         }
     }
 

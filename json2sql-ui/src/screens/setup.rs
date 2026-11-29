@@ -785,6 +785,25 @@ pub fn SetupScreen(mut state: Signal<AppState>) -> Element {
                                             }
                                         }
                                     }
+                                    // Suffix grids confirmed by the sample (#243): on by default
+                                    {
+                                        let grids_on = state.read().project.suffix_grids;
+                                        rsx! {
+                                            label { style: "display:flex;align-items:center;gap:8px;cursor:pointer;font-size:var(--fs-sm);",
+                                                input {
+                                                    r#type: "checkbox",
+                                                    checked: grids_on,
+                                                    onchange: move |e| {
+                                                        state.write().project.suffix_grids = e.value() == "true";
+                                                        crate::config::try_save(&state.read().project);
+                                                        spawn(async move { let _ = crate::screens::rederive(state).await; });
+                                                    },
+                                                }
+                                                span { "Suffix grids " }
+                                                span { style: "color:var(--fg-3);font-size:var(--fs-xs);", "(suffix_grids, on by default)" }
+                                            }
+                                        }
+                                    }
                                 }
                                 p { style: "font-size:var(--fs-xs);color:var(--fg-4);margin:8px 0 0;",
                                     "Wide-table split is mandatory and always runs. Column groups splits the wide tables into 1:1 tables by "

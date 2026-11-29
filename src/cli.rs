@@ -218,6 +218,14 @@ pub struct Cli {
     #[arg(long, default_value_t = false)]
     pub no_group_columns: bool,
 
+    /// Do not apply the suffix grids by themselves (#243): they stay proposed by --suggest, as before. By default, the
+    /// grid of a child table (`x`, `x_100g`, `x_unit`…: one `_pivot` row per base) is applied before the column groups
+    /// when the Pass 1 sample confirms it: at least two suffixes filled together, carried by at least three bases, and
+    /// at least 30 % of the table's keys. A `suffix_columns`, `prefix_columns`, `strategy` or `column_groups` key in
+    /// the --schema-config section of a table wins.
+    #[arg(long, default_value_t = false)]
+    pub no_suffix_grids: bool,
+
     /// With --suggest: folder of a static embedding model (`Model2Vec`, `WordPiece` tokenizer, for example
     /// `potion-base-8M`) used to suggest the two nearest groups for each column left in a table. Never downloaded.
     #[arg(long, value_name = "DIR", requires = "suggest")]
@@ -406,6 +414,9 @@ mod tests {
         assert!(cli(&["--group-columns"]).is_ok());
         assert!(cli(&["--no-group-columns"]).unwrap().no_group_columns);
         assert!(cli(&["--group-columns", "--no-group-columns"]).is_err());
+        // #243: the suffix grids too, unless --no-suffix-grids
+        assert!(!cli(&[]).unwrap().no_suffix_grids);
+        assert!(cli(&["--no-suffix-grids"]).unwrap().no_suffix_grids);
     }
 
     #[test]

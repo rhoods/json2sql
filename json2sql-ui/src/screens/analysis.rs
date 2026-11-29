@@ -80,6 +80,7 @@ pub fn AnalysisScreen(mut state: Signal<AppState>) -> Element {
         let disabled_strategies = state.read().project.disabled_strategies.clone();
         let toml = state.read().project.toml_doc.clone();
         let all_groups = state.read().project.group_columns;
+        let suffix_grids = state.read().project.suffix_grids;
         let handle = tokio::task::spawn_blocking(move || {
             let config = json2sql::pass1::runner::Pass1Config {
                 root_table,
@@ -98,7 +99,8 @@ pub fn AnalysisScreen(mut state: Signal<AppState>) -> Element {
                 stats: &result.stats,
                 samples: &result.samples,
             };
-            let derived = crate::state::derive(&layer, &toml, &config.registry, all_groups);
+            let derived =
+                crate::state::derive(&layer, &toml, &config.registry, all_groups, suffix_grids);
             Ok::<_, json2sql::error::J2sError>((result, derived))
         });
 

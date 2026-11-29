@@ -19,6 +19,10 @@
 //! - fn `unconfirmed_fusions` — l'avertissement d'une table dont les fusions restent à confirmer faute de signaux de données, avec la raison (#155).
 //! - fn `toml_group_tables` — tables du TOML avec une clé `column_groups` : groupes propres (ou `{}`), puis `"auto"`.
 //! - fn `split_with_groups` — groupes automatiques puis split, partagés par la CLI et l'IHM : groupes proposés sur la vue au plancher, appliqués avant le split ; réglage global, tables cochées, `"auto"` du TOML, jamais une table aux groupes propres (#217, #238).
+//! - fn `apply_confirmed_grids` — applique, avant les groupes, les grilles de suffixes que l'échantillon confirme sur assez de bases, comme un `suffix_columns` du TOML (#243).
+//! - fn `confirmed_grids` — la section `suffix_columns` de chaque table dont la grille s'applique (#243).
+//! - fn `toml_grid_tables` — tables dont le TOML décide déjà la forme : `suffix_columns`, `prefix_columns`, `strategy` ou ses propres `column_groups`.
+//! - fn `apply_auto_groups` — groupes automatiques des tables voulues, proposés sur la vue au plancher et appliqués avant le split (#238).
 //! - fn `drop_column_less_groups` — retire les groupes que le split laisserait sans colonne (larges, aucune clé stable) : leurs clés vont au `_wide` de la table (#238).
 //! - fn `confirmed_config` — la config `column_groups` des groupes confirmés d'une liste de propositions.
 //! - fn `signals_of` — signaux de données d'une table depuis son échantillon du Pass 1, ou la raison de leur absence.
@@ -28,14 +32,14 @@ use std::collections::{HashMap, HashSet};
 use super::lexical::MAX_COLUMNS;
 use super::proposal::{DataSignals, DataStatus, Status, TableProposal};
 use super::sample::StoredSample;
-use super::suggest::{data_columns_by_name, eligible, proposal_for};
+use super::suggest::{data_columns_by_name, eligible, proposal_for, suffix_grid};
 use crate::error::Result;
 use crate::schema::column_groups::apply_column_groups;
 use crate::schema::config::{ConfigWarning, SchemaConfig};
 use crate::schema::finalizer::OverflowWarning;
 use crate::schema::registry::{group_view, split_wide_tables, RegistryConfig};
-use crate::schema::stats::ColumnStats;
-use crate::schema::table_schema::TableSchema;
+use crate::schema::stats::{observed_keys_by_table, ColumnStats};
+use crate::schema::table_schema::{InferredStrategy, TableSchema};
 
 /// The proposals of the tables to split that `wanted` keeps, in the order of their names: an eligible table, not
 /// split yet, that is not a group table. Each uses the data signals of its Pass 1 sample in `samples` when it has
@@ -155,7 +159,9 @@ pub fn toml_group_tables(config: &SchemaConfig) -> (HashSet<String>, HashSet<Str
 /// sampled), and applied to `schemas` before its split; the statistics of the columns that move go with them. The
 /// split then cuts what is left of each table and each group table still wide by frequency, each into its own
 /// `_wide`. A table with more keys above the floor than the grouping reads (`MAX_COLUMNS`) is left to the split, with
-/// a warning: grouping never fails an import. Returns the overflow warnings of the split and the warnings of the groups.
+/// a warning: grouping never fails an import. Before the groups, unless `grids` is off (`--no-suffix-grids`), the
+/// suffix grids the sample confirms are applied ([`apply_confirmed_grids`], #243): the groups take the keys they leave.
+/// Returns the overflow warnings of the split and the warnings of the grids and the groups.
 pub fn split_with_groups(
     schemas: &mut Vec<TableSchema>,
     stats: &mut Vec<ColumnStats>,
@@ -163,38 +169,135 @@ pub fn split_with_groups(
     config: Option<&SchemaConfig>,
     registry: &RegistryConfig,
     asked: (bool, &[String]),
+    grids: bool,
 ) -> (Vec<OverflowWarning>, Vec<ConfigWarning>) {
     let (all, ticked) = asked;
     let (own, auto) = config.map_or_default(toml_group_tables);
     let wanted = |t: &TableSchema| {
         (all || ticked.contains(&t.name) || auto.contains(&t.name)) && !own.contains(&t.name)
     };
-    let mut warnings = Vec::new();
+    let mut warnings = if grids {
+        apply_confirmed_grids(schemas, stats, samples, config, registry)
+    } else {
+        Vec::new()
+    };
     if all || !ticked.is_empty() || !auto.is_empty() {
-        let view = group_view(schemas, stats, registry);
-        let fits = |t: &TableSchema| t.data_columns().count() <= MAX_COLUMNS;
-        warnings.extend(
-            view.iter()
-                .filter(|t| eligible(t) && wanted(t) && !fits(t))
-                .map(|t| ConfigWarning::ColumnGroupTooManyKeys {
-                    table: t.name.clone(),
-                    keys: t.data_columns().count(),
-                }),
-        );
-        // Neither fails but on a hand-edited snapshot (a table past MAX_COLUMNS, a group table with other columns):
-        // the split alone then, as without groups.
-        match name_proposals(&view, samples, |t| wanted(t) && fits(t)).and_then(|mut proposals| {
-            warnings.extend(proposals.iter().filter_map(unconfirmed_fusions));
-            drop_column_less_groups(&mut proposals, &view, stats, registry);
-            apply_column_groups(schemas, &confirmed_config(&proposals))
-        }) {
-            Ok(applied) => warnings.extend(applied),
-            Err(e) => eprintln!("WARNING: column groups not applied: {e}"),
-        }
-        crate::schema::column_groups::reindex_stats(schemas, stats);
+        warnings.extend(apply_auto_groups(schemas, stats, samples, registry, wanted));
     }
     let overflow = split_wide_tables(schemas, stats, registry);
     (overflow, warnings)
+}
+
+/// The automatic groups of the tables `wanted` keeps, proposed on [`group_view`] and applied to `schemas` before its
+/// split; the statistics of the columns that move go with them. A table past `MAX_COLUMNS` keys is left to the split,
+/// with a warning.
+fn apply_auto_groups(
+    schemas: &mut Vec<TableSchema>,
+    stats: &mut Vec<ColumnStats>,
+    samples: &[StoredSample],
+    registry: &RegistryConfig,
+    wanted: impl Fn(&TableSchema) -> bool,
+) -> Vec<ConfigWarning> {
+    let view = group_view(schemas, stats, registry);
+    let fits = |t: &TableSchema| t.data_columns().count() <= MAX_COLUMNS;
+    let mut warnings: Vec<ConfigWarning> = view
+        .iter()
+        .filter(|t| eligible(t) && wanted(t) && !fits(t))
+        .map(|t| ConfigWarning::ColumnGroupTooManyKeys {
+            table: t.name.clone(),
+            keys: t.data_columns().count(),
+        })
+        .collect();
+    // Neither fails but on a hand-edited snapshot (a table past MAX_COLUMNS, a group table with other columns):
+    // the split alone then, as without groups.
+    match name_proposals(&view, samples, |t| wanted(t) && fits(t)).and_then(|mut proposals| {
+        warnings.extend(proposals.iter().filter_map(unconfirmed_fusions));
+        drop_column_less_groups(&mut proposals, &view, stats, registry);
+        apply_column_groups(schemas, &confirmed_config(&proposals))
+    }) {
+        Ok(applied) => warnings.extend(applied),
+        Err(e) => eprintln!("WARNING: column groups not applied: {e}"),
+    }
+    crate::schema::column_groups::reindex_stats(schemas, stats);
+    warnings
+}
+
+/// Applies the suffix grids of the wide tables that the Pass 1 sample confirms over enough bases (#243,
+/// [`super::suffixes::CheckedGrid::confirm_repeated`]), as `--suggest` finds them on [`group_view`], where the sample was
+/// taken. They go through [`apply_config`](crate::schema::config::apply_config) as a `suffix_columns` of the TOML would:
+/// same checks (never at the root, #172), `_pivot` name and statistics. A table without a sample, or whose TOML section
+/// decides its shape ([`toml_grid_tables`]), keeps its grid proposed only. Fails nothing: an error leaves the tables as
+/// they were, with a message.
+fn apply_confirmed_grids(
+    schemas: &mut Vec<TableSchema>,
+    stats: &mut Vec<ColumnStats>,
+    samples: &[StoredSample],
+    config: Option<&SchemaConfig>,
+    registry: &RegistryConfig,
+) -> Vec<ConfigWarning> {
+    let tables = confirmed_grids(schemas, stats, samples, config, registry);
+    if tables.is_empty() {
+        return Vec::new();
+    }
+    let grids = SchemaConfig {
+        snapshot: None,
+        group: HashMap::new(),
+        tables,
+    };
+    crate::schema::config::apply_config(schemas, stats, &grids).unwrap_or_else(|e| {
+        eprintln!("WARNING: suffix grids not applied: {e}");
+        Vec::new()
+    })
+}
+
+/// The `suffix_columns` section of each table of [`apply_confirmed_grids`] whose grid applies: an eligible table of
+/// [`group_view`] still `Columns` in `schemas`, with a Pass 1 sample, not in [`toml_grid_tables`].
+fn confirmed_grids(
+    schemas: &[TableSchema],
+    stats: &[ColumnStats],
+    samples: &[StoredSample],
+    config: Option<&SchemaConfig>,
+    registry: &RegistryConfig,
+) -> HashMap<String, HashMap<String, toml::Value>> {
+    let owned = config.map_or_default(toml_grid_tables);
+    let columns_strategy: HashSet<&str> = schemas
+        .iter()
+        .filter(|t| matches!(t.inferred_strategy, InferredStrategy::Columns))
+        .map(|t| t.name.as_str())
+        .collect();
+    let observed = observed_keys_by_table(stats.iter());
+    group_view(schemas, stats, registry)
+        .iter()
+        .filter(|t| {
+            eligible(t) && columns_strategy.contains(t.name.as_str()) && !owned.contains(&t.name)
+        })
+        .filter_map(|t| {
+            let data = signals_of(t, samples).ok()?;
+            let grid = suffix_grid(t, observed.get(t.name.as_str()), Some(&data));
+            grid.applies.then(|| {
+                let list = grid.aspects.into_iter().map(toml::Value::String).collect();
+                let section =
+                    HashMap::from([("suffix_columns".to_string(), toml::Value::Array(list))]);
+                (t.name.clone(), section)
+            })
+        })
+        .collect()
+}
+
+/// The tables whose TOML section already decides their shape: a grid of its own (`suffix_columns`, `prefix_columns`),
+/// a `strategy` or its own `column_groups` (or `{}`); `"auto"` asks for the automatic shape. The automatic grid leaves
+/// them alone (#243).
+fn toml_grid_tables(config: &SchemaConfig) -> HashSet<String> {
+    const KEYS: [&str; 3] = ["suffix_columns", "prefix_columns", "strategy"];
+    let (mut owned, _) = toml_group_tables(config);
+    owned.extend(
+        config
+            .tables
+            .iter()
+            .filter(|(_, keys)| KEYS.iter().any(|k| keys.contains_key(*k)))
+            .map(|(table, _)| table.clone()),
+    );
+    owned
 }
 
 /// Drops the groups the split would leave without a column (#238): wide (more columns than
@@ -328,6 +431,7 @@ mod tests {
             config,
             &RegistryConfig::default(),
             (all, &[]),
+            true,
         );
         schemas
             .iter()

@@ -2132,6 +2132,7 @@ async fn test_column_groups_come_before_the_split() {
             None,
             &p1_config.registry,
             (true, &[]),
+            true,
         );
         assert_eq!(warnings, []);
         let shape: Vec<(String, Vec<String>)> = p1
@@ -2200,6 +2201,89 @@ async fn test_column_groups_come_before_the_split() {
         ))
         .await;
         assert_eq!(vit_in_root, 0);
+    })
+    .await;
+}
+
+// ---------------------------------------------------------------------------
+// #243 — une grille de suffixes que l'échantillon confirme passe avant les groupes
+// Fixture : `nut` a 7 bases (`ca`, `fe`…) avec `x`, `x_100g`, `x_unit`, chacune absente d'une ligne sur cinq, et
+// `energy_computed` : 22 colonnes, assez pour les groupes.
+// Attendu : une seule table `t_nut_pivot` (une ligne par base présente), `energy_computed` reste dans `t_nut` ; sans
+// grilles, pas de `_pivot` ; un `suffix_columns` du TOML sur la même table ne donne pas deux `_pivot` ; FK validées.
+// ---------------------------------------------------------------------------
+#[tokio::test]
+async fn test_confirmed_suffix_grid_comes_before_the_groups() {
+    common::with_schema_url(|client, schema, url| async move {
+        let path = common::fixture("grid_before_groups.jsonl");
+        let p1_config = pass1::runner::Pass1Config {
+            root_table: "t".to_string(),
+            registry: RegistryConfig::standard(std::collections::HashSet::new()),
+            num_workers: None,
+        };
+        let derive = |grids: bool, toml: Option<&str>| {
+            let mut p1 = pass1::runner::run_before_split(&path, &p1_config, None).unwrap();
+            let config: Option<json2sql::schema::config::SchemaConfig> =
+                toml.map(|t| toml::from_str(t).unwrap());
+            if let Some(config) = &config {
+                json2sql::schema::config::apply_config(&mut p1.schemas, &mut p1.stats, config)
+                    .unwrap();
+            }
+            let (_, warnings) = json2sql::schema::grouping::auto::split_with_groups(
+                &mut p1.schemas,
+                &mut p1.stats,
+                &p1.samples,
+                config.as_ref(),
+                &p1_config.registry,
+                (true, &[]),
+                grids,
+            );
+            assert_eq!(warnings, []);
+            p1.schemas
+        };
+        let names = |schemas: &[json2sql::schema::table_schema::TableSchema]| {
+            schemas.iter().map(|s| s.name.clone()).collect::<Vec<_>>()
+        };
+        let schemas = derive(true, None);
+        assert_eq!(names(&schemas), ["t", "t_nut", "t_nut_pivot"]);
+        let nut = schemas.iter().find(|s| s.name == "t_nut").unwrap();
+        let cols: Vec<&str> = nut
+            .data_columns()
+            .map(|c| c.original_name.as_str())
+            .collect();
+        assert_eq!(cols, ["energy_computed"]);
+        assert!(!names(&derive(false, None)).contains(&"t_nut_pivot".to_string()));
+        let toml = "[t_nut]\nsuffix_columns = [\"_100g\", \"_unit\"]\n";
+        assert_eq!(
+            names(&derive(true, Some(toml))),
+            ["t", "t_nut", "t_nut_pivot"]
+        );
+
+        db::ddl::create_tables_no_constraints(&client, &schemas, &schema, false, None)
+            .await
+            .unwrap();
+        let p2 = pass2::runner::run(
+            &path,
+            &schemas,
+            &client,
+            &url,
+            &common::pass2_config("t", &schema),
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(p2.anomaly_collector.total_anomalies(), 0);
+        assert!(
+            p2.constraint_warnings.is_empty(),
+            "{:?}",
+            p2.constraint_warnings
+        );
+        assert_eq!(common::row_count(&client, &schema, "t_nut").await, 200);
+        // 7 bases, each in 4 rows out of 5
+        assert_eq!(
+            common::row_count(&client, &schema, "t_nut_pivot").await,
+            1120
+        );
     })
     .await;
 }

@@ -28,6 +28,9 @@ files:
   - tests/integration_strategies.rs
   - tests/header_consistency.rs
 symbols:
+  - SchemaConfig
+  - apply_config
+  - apply_confirmed_grids
   - InferredStrategy
   - SiblingSchema
   - UserOverride
@@ -114,7 +117,7 @@ Les stratégies existantes, par origine :
 | `Columns` | par défaut | TOML `columns` | — |
 | `Pivot` | phase 3 (`suggest_wide_strategy`, valeurs d'un seul type) | TOML `pivot`, IHM | non (partie du split, #200) |
 | `Jsonb` | phase 4 seulement (plus de 1 600 colonnes) | TOML `jsonb`, IHM | — |
-| `StructuredPivot` | jamais : la grille est proposée par `--suggest` (#200) | TOML `suffix_columns`, ou `prefix_columns` pour des parties en début de clé (`SuffixSchema.side`, #199) | — (refusé, plus rien d'automatique) |
+| `StructuredPivot` | avant les groupes, quand l'échantillon confirme la grille (`grouping::auto::apply_confirmed_grids`, #243) ; sinon proposée par `--suggest` (#200) | TOML `suffix_columns`, ou `prefix_columns` pour des parties en début de clé (`SuffixSchema.side`, #199) | non : son réglage est `--no-suffix-grids` (#243) |
 | `SiblingCollapse` | phase 2 (`finalize_cascading`) | TOML `[group.*]` | `sibling` |
 | `SiblingCollapseMulti` | phase 2 | — | `sibling` |
 | `AutoSplit` | phase 3 (racine large ; enfant large aux types mélangés ; une table `SiblingCollapse` large garde sa stratégie et reçoit le compagnon `_wide` dans `SiblingSchema`, #137) | — | non (le split est obligatoire) |
@@ -126,6 +129,9 @@ Toute nouvelle stratégie passe par le **socle** (§ 4). Selon ses lignes dans c
 - **A** si elle est détectée automatiquement ;
 - **B** si l'utilisateur peut la demander (TOML, IHM) ;
 - **C** si `--disable-strategy` peut la couper.
+
+**La grille automatique** (#243) passe par le même chemin que le TOML : `apply_confirmed_grids` construit une
+`SchemaConfig` de `suffix_columns` et l'applique avec `apply_config`, juste avant les groupes.
 
 **Hors du tableau : les groupes de colonnes** (actifs par défaut depuis #238, `--no-group-columns` ou la case « Column
 groups » de l'IHM pour les couper, #91). Ce n'est pas une variante d'`InferredStrategy` : c'est une couche posée avant

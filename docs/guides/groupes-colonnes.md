@@ -31,6 +31,10 @@ symbols:
   - split_alternatives
   - ASPECT_MIN_OVERLAP
   - CheckedGrid::turn_if_upside_down
+  - CheckedGrid::confirm_repeated
+  - MIN_REPEATED_BASES
+  - apply_confirmed_grids
+  - toml_grid_tables
   - suffix_grid
   - TomlStrategy::rebuilds_columns
   - TableSchema
@@ -144,7 +148,8 @@ Un groupe de colonnes est une **couche posée sur le schéma de la Pass 1** : il
 fait deux choses :
 
 - **proposer** (`--suggest`, #78) : un TOML `column_groups` et un rapport, sans toucher la base ;
-- **appliquer** : `apply_column_groups` lit un TOML `column_groups` ; `split_with_groups` applique les groupes
+- **appliquer** : `apply_column_groups` lit un TOML `column_groups` ; `split_with_groups` applique d'abord les grilles
+  de suffixes que l'échantillon confirme (`apply_confirmed_grids`, #243, `--no-suffix-grids` pour les couper), puis les groupes
   confirmés que la zone propose elle-même, actifs par défaut depuis #238 (`--no-group-columns`, case « Column
   groups » de l'IHM pour les couper, #91), en passant par le même `apply_column_groups`, **avant** le split.
 
@@ -162,6 +167,7 @@ plusieurs familles n'est confirmé que si un **signal de données** (tableau ci-
 | Découpe des noms | `normalize` (`names.rs`) | non |
 | Sorties de `--suggest` | `to_toml`, `to_markdown` (`render.rs`) | non |
 | Grille proposée par `--suggest` : suffixes alternatifs, grille à l'envers (#199) | `split_alternatives`, `ASPECT_MIN_OVERLAP`, `CheckedGrid::turn_if_upside_down` (`suffixes.rs`), appelés par `suffix_grid` (`suggest.rs`) | non |
+| Grille appliquée seule avant les groupes (#243) | `CheckedGrid::confirm_repeated`, `MIN_REPEATED_BASES` (`suffixes.rs`) ; `apply_confirmed_grids`, `toml_grid_tables` (`auto.rs`) | non |
 | Règles d'un groupe appliqué | `apply_column_groups`, `judge`, `check_group`, `forbid_emptying`, `MIN_GROUP_COLUMNS` | non |
 | Nom des tables de groupe | `group_table_name` (`naming.rs`), `avoid_taken_names` | non |
 | Tables proposées | `eligible`, puis les filtres de `suggest` et de `name_proposals` (§ 3) | non |
@@ -192,7 +198,10 @@ CLI : post_process_schema (pipeline.rs)
      par défaut (sauf --no-group-columns ; IHM : la case de Setup), tables cochées dans un ancien snapshot de l'IHM,
      ou column_groups = "auto" (is_auto, 217b) ; sauf tables dont le TOML a leurs propres column_groups ou {}
      (toml_group_tables)
-       ├─ group_view (registry.rs) : le split au vrai seuil (un pivot reste un pivot), chaque table coupée gardant
+       ├─ apply_confirmed_grids (sauf --no-suffix-grids, #243) : sur group_view, suffix_grid de chaque table eligible
+       │  encore Columns, avec ses signaux ; une grille qui applies (confirm_repeated) devient un suffix_columns passé à
+       │  apply_config ; sauf toml_grid_tables (suffix_columns, prefix_columns, strategy, column_groups propres)
+       ├─ group_view (registry.rs), recalculée après les grilles : le split au vrai seuil (un pivot reste un pivot), chaque table coupée gardant
        │  ses clés au-dessus de group_floor (keep_threshold) : la vue qu'a échantillonnée la Pass 1
        ├─ name_proposals sur la vue : tables eligible, pas déjà découpées, au plus MAX_COLUMNS clés
        │  (sinon ColumnGroupTooManyKeys), triées par nom
@@ -247,12 +256,17 @@ par `RowSampler` ; il est sauvé dans le snapshot (`SchemaSnapshot`, champ `samp
 - **La liste des signaux est gardée par le compilateur.** `DataSignals::evidence` parcourt `Signal::ALL` ;
   `Signal::place` est un `match` sans cas par défaut, et une assertion à la compilation vérifie que `ALL` suit ces
   places dans l'ordre (#154).
-- **Ordre en CLI** (#200, #238). `save_schema_snapshot`, puis le TOML, puis `split_with_group_columns` (groupes
-  automatiques, puis split) : un snapshot de la CLI ne contient aucun groupe. Un groupe du TOML voit toutes les clés ;
+- **Ordre en CLI** (#200, #238, #243). `save_schema_snapshot`, puis le TOML, puis `split_with_group_columns` (grilles
+  confirmées, groupes automatiques, puis split) : un snapshot de la CLI ne contient aucun groupe. Un groupe du TOML voit toutes les clés ;
   les groupes automatiques, celles au-dessus de `group_floor` (`group_view`, la vue qu'échantillonne la Pass 1). Le
   split coupe ensuite par fréquence le reste de la table et chaque table de groupe encore large et creuse, chacun avec
   son `_wide`. Une clé `column_groups` dans la section TOML d'une table, **même vide**, coupe les groupes
   automatiques pour cette table.
+- **La grille se décide sur la vue, s'applique au schéma** (#243). `apply_confirmed_grids` lit `group_view`, celle
+  qu'a échantillonnée la Pass 1 : sur le schéma d'avant le split, `signals_of` refuserait chaque table large (« columns
+  changed »). La table d'identité d'une grille n'a plus les colonnes de son échantillon : ce qui en reste est groupé
+  par les noms seuls (`ColumnGroupFusionUnconfirmed` si une fusion restait à confirmer). Seule une grille de suffixes
+  s'applique ; une grille à l'envers (`prefixes`) reste proposée.
 - **Deux `_wide` ne prennent jamais la même clé** (#238). Le `_wide` d'un groupe ne prend que ses clés rares
   (`rare_keys` : les `medium_keys` de son `AutoSplit`) ; celui de la table laisse les colonnes et les clés rares de
   ses groupes (`written_as_column`) et prend tout le reste, même une clé que la Pass 1 n'a pas vue. La ligne d'un

@@ -36,7 +36,7 @@ use crate::state::AppState;
 /// apply, to show.
 #[allow(clippy::future_not_send)] // Dioxus signals are not Send: the handlers run on the local executor
 pub async fn rederive(mut state: Signal<AppState>) -> Option<String> {
-    let (generation, pass1, pass1_stats, samples, toml, registry, all_groups) = {
+    let (generation, pass1, pass1_stats, samples, toml, registry, (all_groups, suffix_grids)) = {
         let mut s = state.write();
         if s.schema.pass1_schemas.is_empty() {
             return None;
@@ -48,7 +48,7 @@ pub async fn rederive(mut state: Signal<AppState>) -> Option<String> {
             s.schema.pass1_samples.clone(),
             s.project.toml_doc.clone(),
             crate::state::pass1_registry_config(s.project.disabled_strategies.clone()),
-            s.project.group_columns,
+            (s.project.group_columns, s.project.suffix_grids),
         )
     };
     let derived = tokio::task::spawn_blocking(move || {
@@ -57,7 +57,7 @@ pub async fn rederive(mut state: Signal<AppState>) -> Option<String> {
             stats: &pass1_stats,
             samples: &samples,
         };
-        crate::state::derive(&layer, &toml, &registry, all_groups)
+        crate::state::derive(&layer, &toml, &registry, all_groups, suffix_grids)
     })
     .await;
     match derived {

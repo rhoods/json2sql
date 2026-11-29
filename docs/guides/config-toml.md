@@ -198,7 +198,10 @@ CLI : run_pipeline
     │     ├─ apply_group_overrides ([group.*]) : apply_keyed_pivot_merge, puis routes du parent vers le groupe
     │     ├─ apply_column_groups (column_groups)
     │     └─ exclude_absorbed_children
-    └─ split_with_group_columns → split_with_groups (grouping/auto.rs, partagé avec l'IHM) : les groupes
+    └─ split_with_group_columns → split_with_groups (grouping/auto.rs, partagé avec l'IHM) : les grilles de
+                            suffixes confirmées (apply_confirmed_grids, par défaut sauf --no-suffix-grids, #243 :
+                            une SchemaConfig de suffix_columns passée à apply_config, sauf les tables dont la section
+                            a suffix_columns, prefix_columns, strategy ou ses propres column_groups), puis les groupes
                             automatiques (par défaut sauf --no-group-columns, tables cochées du snapshot,
                             column_groups = "auto" ; jamais une table aux groupes propres), puis le split des tables
                             larges et creuses que le TOML n'a pas réglées (voir finalisation.md, #238)
