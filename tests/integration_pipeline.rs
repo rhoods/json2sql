@@ -51,6 +51,7 @@ fn base_config(root: &str, input: &str) -> PipelineConfig {
         skip_constraints: false,
         tune_wal: false,
         group_columns: false,
+        suffix_grids: false,
     }
 }
 

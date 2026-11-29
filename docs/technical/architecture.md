@@ -43,7 +43,7 @@ Séquence de `run_pipeline()` :
 3. Affiche les avertissements (noms tronqués, collisions de colonnes, dépassement de profondeur)
 4. Sauvegarde le snapshot (`--schema-output`), **avant** le TOML et le split (#200) : un snapshot garde toutes les clés de ses tables larges, ne contient jamais de groupes automatiques ni de surcharges du TOML, et se relance avec un autre TOML sans refaire la Pass 1
 5. Applique les surcharges TOML (`--schema-config` : types, stratégies, groupes de fusion, groupes de colonnes, grilles `suffix_columns`), puis ré-exclut les tables enfants absorbées
-6. Les groupes de colonnes automatiques (par défaut, sauf `--no-group-columns` ; ou les tables cochées dans un snapshot de l'IHM, #91, #238) : proposés sur la vue des groupes (`registry::group_view` : chaque table que le split couperait garde ses clés au-dessus de `--group-floor`), appliqués au schéma d'avant le split, sauf les tables dont le TOML a une clé `column_groups`, puis ré-indexe les statistiques (`schema::grouping::auto::split_with_groups`)
+6. Les grilles de suffixes que l'échantillon de la Pass 1 confirme (par défaut, sauf `--no-suffix-grids`, #243 : au moins deux suffixes remplis ensemble, trois bases qui en portent deux, 30 % des clés ; jamais à la racine ni sur une table dont le TOML décide la forme), appliquées comme un `suffix_columns` du TOML ; puis les groupes de colonnes automatiques (par défaut, sauf `--no-group-columns` ; ou les tables cochées dans un snapshot de l'IHM, #91, #238) : proposés sur la vue des groupes (`registry::group_view` : chaque table que le split couperait garde ses clés au-dessus de `--group-floor`), appliqués au schéma d'avant le split, sauf les tables dont le TOML a une clé `column_groups`, puis ré-indexe les statistiques (`schema::grouping::auto::split_with_groups`)
 7. Le split des tables larges (`split_wide_tables` → `SchemaFinalizer::split`) : coupe les tables larges et creuses que le TOML n'a pas réglées, d'après les statistiques de la Pass 1 (`ColumnStats`, gardées dans le snapshot) ; une table de groupe et le reste d'une table groupée par fréquence seulement, chacune avec son `_wide` ; puis la garde des 1600 colonnes
 8. Génère le rapport de schéma (optionnel)
 9. En mode `--dry-run` : affiche le DDL SQL et sort
@@ -325,7 +325,7 @@ Définit les types de données fondamentaux du schéma :
   - `Columns` : colonnes normales (défaut)
   - `Pivot` : EAV générique ; le split la pose sur l'identité d'une table enfant aux valeurs d'un seul type (compagnon `_pivot`), le TOML et l'IHM sur la table elle-même
   - `Jsonb` : objet JSONB, sur demande seulement (TOML, IHM) ou par la garde des 1600 colonnes ; jamais choisi par le split (#200)
-  - `StructuredPivot(SuffixSchema)` : grille de suffixes, posée seulement par `suffix_columns` du TOML (#200)
+  - `StructuredPivot(SuffixSchema)` : grille de suffixes, posée par `suffix_columns` du TOML (#200), ou avant les groupes quand l'échantillon la confirme (#243)
   - `SiblingCollapse(SiblingSchema)` : fusion de tables sœurs en une table, une ligne par clé ; `wide_table_name` nomme le compagnon `_wide` que le split lui donne quand elle est large (#137)
   - `SiblingCollapseMulti(Vec<SiblingGroup>)` : fusion de tables sœurs en une table pivot par forme de clé
   - `AutoSplit { stable_threshold, medium_keys, wide_table_name }` (`medium_keys` partagé en `Arc` : copier un schéma ne recopie pas les 190 000 clés de la racine d'OpenFoodFacts) : tri par fréquence (split de la racine, ou d'une table enfant aux types mélangés) ; aussi l'identité d'une grille `suffix_columns`
@@ -382,7 +382,7 @@ Convertit un `SchemaObserver` en `ColumnStats` pour le rapport de la sous-comman
 
 ### `strategies.rs`
 
-Enum `StrategyName` des heuristiques désactivables via `--disable-strategy` : seule `sibling` (`StrategyName::OPTIONAL`). `pivot`, `split` et `structured_pivot` sont refusés avec un message (`StrategyError`, #200).
+Enum `StrategyName` des heuristiques désactivables via `--disable-strategy` : seule `sibling` (`StrategyName::OPTIONAL`). `pivot`, `split` et `structured_pivot` sont refusés avec un message (`StrategyError`, #200) ; celui de `structured_pivot` renvoie à `--no-suffix-grids` (#243).
 
 ### `wide_strategies.rs`
 
@@ -433,7 +433,7 @@ Rapport de statistiques du schéma post-inférence.
 
 ### `suffix_detector.rs`
 
-Détection de patterns `{base}_{suffixe}` dans les tables larges : seulement **proposée** (`--suggest`, en `# suffix_columns = [...]` commenté), jamais appliquée seule (#200).
+Détection de patterns `{base}_{suffixe}` dans les tables larges : **proposée** (`--suggest`, en `# suffix_columns = [...]` commenté, #200), et **appliquée seule** avant les groupes quand l'échantillon la confirme sur au moins trois bases (`grouping::auto::apply_confirmed_grids`, #243).
 
 - **`detect_suffix_schema()`** : analyse les colonnes d'une table large et identifie les suffixes fréquents (appelée par `--suggest`)
 - **`build_suffix_schema_from_list()`** : construit un `SuffixSchema` depuis une liste explicite (TOML)
@@ -456,7 +456,7 @@ Tests d'intégration Rust qui testent des cas end-to-end sur une vraie base Post
 |---|---|
 | `integration_schema.rs` | Inférence de schéma : tables, colonnes, types, normalisation |
 | `integration_strategies.rs` | Stratégies wide : AutoSplit, Pivot, Jsonb, StructuredPivot, SiblingCollapse |
-| `strategy_examples.rs` | DDL de `--dry-run` (sans base) des exemples de #200 : split, `sibling`, grilles de suffixes proposées par `--suggest` |
+| `strategy_examples.rs` | DDL de `--dry-run` (sans base) des exemples de #200 : split, `sibling`, grilles de suffixes proposées par `--suggest` ou appliquées quand l'échantillon les confirme (#243) |
 | `integration_overrides.rs` | Surcharges TOML : types forcés, stratégies manuelles |
 | `integration_anomalies.rs` | Pipeline d'anomalies : détection, rapport, max-anomaly-rate |
 | `common/` | Helpers partagés (connexion DB, setup/teardown de schéma) |

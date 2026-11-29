@@ -60,6 +60,10 @@ pub struct ProjectConfig {
     /// before (no key) gets them too.
     #[serde(default = "groups_by_default")]
     pub group_columns: bool,
+    /// Suffix grids the Pass 1 sample confirms, applied before the groups (#243), on by default as in the CLI; a file
+    /// saved before (no key) gets them too.
+    #[serde(default = "groups_by_default")]
+    pub suffix_grids: bool,
     /// Pass 2 verbose logs (RAM tick, DISPATCH every 10k rows), saved since #139.
     pub verbose_logs: bool,
 }
@@ -93,6 +97,7 @@ impl ProjectConfig {
             skip_constraints: p.skip_constraints,
             tune_wal: p.tune_wal,
             group_columns: p.group_columns,
+            suffix_grids: p.suffix_grids,
             verbose_logs: p.verbose_logs,
         }
     }
@@ -117,6 +122,7 @@ impl ProjectConfig {
             skip_constraints,
             tune_wal,
             group_columns,
+            suffix_grids,
             verbose_logs,
         } = self;
         p.source_file.clone_from(source_file);
@@ -140,6 +146,7 @@ impl ProjectConfig {
         p.skip_constraints = *skip_constraints;
         p.tune_wal = *tune_wal;
         p.group_columns = *group_columns;
+        p.suffix_grids = *suffix_grids;
         p.verbose_logs = *verbose_logs;
     }
 }

@@ -17,7 +17,7 @@
 //! - struct `Suggestion` — les tables analysées, le TOML et le rapport.
 //! - fn `suggest` — propose un découpage pour chaque table éligible du schéma finalisé : échantillon, propositions, sorties.
 //! - fn `proposal_for` — proposition d'une table, à partir de ses colonnes et de ses signaux de données.
-//! - fn `suffix_grid` — la grille que forment les clés d'une table, à proposer (#200, T8), sans ses suffixes alternatifs (#199).
+//! - fn `suffix_grid` — la grille que forment les clés d'une table, sans ses suffixes alternatifs (#199) : proposée (#200, T8), appliquée seule quand l'échantillon la confirme sur assez de bases (#243).
 //! - fn `alternatives_left_out` — la grille sans les suffixes alternatifs que trouve l'échantillon (#199).
 //! - fn `most_frequent_columns` — une table réduite à ses `MAX_COLUMNS` clés les plus fréquentes quand elle en a plus (#200).
 //! - struct `ReadPlan` — où lire une table : chemin vers son objet, s'il est atteignable, et chemins de ses colonnes.
@@ -203,11 +203,11 @@ fn most_frequent_columns(table: &TableSchema, stats: &[ColumnStats]) -> TableSch
 }
 
 /// The suffixes of the grid the keys of `table` form, read from its Pass 1 keys; none at the root, where the TOML
-/// refuses `suffix_columns` (#172). Only proposed: the names alone find a grid in any domain (#200). With the data
-/// signals, the suffixes never filled together with the grid's are alternatives and leave it (#199); what is left
-/// must still cover `SUFFIX_MIN_COVERAGE` of the keys. A grid with more suffixes than bases is upside down: its prefixes
-/// are reported instead.
-fn suffix_grid(
+/// refuses `suffix_columns` (#172). The names alone only propose a grid: they find one in any domain (#200). With the
+/// data signals, the suffixes never filled together with the grid's are alternatives and leave it (#199); what is
+/// left must still cover `SUFFIX_MIN_COVERAGE` of the keys, and it applies by itself when its aspects repeat over
+/// enough bases (#243). A grid with more suffixes than bases is upside down: its prefixes are reported instead.
+pub(super) fn suffix_grid(
     table: &TableSchema,
     observed: Option<&crate::schema::stats::ObservedKeys>,
     data: Option<&DataSignals>,
@@ -228,6 +228,10 @@ fn suffix_grid(
         },
     };
     checked.turn_if_upside_down(&keys);
+    // Only a grid the sample confirmed is applied by itself (#243): without one, the names alone propose it.
+    if data.is_some() {
+        checked.confirm_repeated(&keys);
+    }
     checked
 }
 

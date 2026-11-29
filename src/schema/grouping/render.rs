@@ -11,6 +11,7 @@
 //! - fn `to_toml` — sections `column_groups` de toutes les tables : groupes actifs, fusions à confirmer en commentaire.
 //! - fn `table_toml` — section TOML d'une table : sa grille de suffixes, puis ses groupes.
 //! - fn `suffixes_toml` — la grille de suffixes d'une table, en `suffix_columns` commenté (#200, T8).
+//! - fn `grid_line` — la ligne du rapport pour la grille d'une table : appliquée avant les groupes, ou à confirmer (#243).
 //! - fn `suffixes_markdown` — la grille de suffixes d'une table et ses suffixes alternatifs dans le rapport (#199).
 //! - fn `group_toml` — lignes TOML d'un groupe, avec son commentaire de preuves.
 //! - fn `key` — clé TOML : nue si possible, entre guillemets sinon.
@@ -33,6 +34,7 @@
 use super::proposal::{
     DataStatus, Evidence, FamilyKind, FamilyNote, Group, Placement, Signal, Status, TableProposal,
 };
+use super::suffixes::CheckedGrid;
 
 /// Widest line of the TOML.
 const WIDTH: usize = 100;
@@ -87,11 +89,31 @@ fn suffixes_toml(proposal: &TableProposal) -> String {
         return String::new();
     }
     let list: Vec<String> = parts.iter().map(|s| quoted(s)).collect();
+    let why = if grid.applies {
+        "applied by itself, the sample confirms it (#243); uncomment to keep it with --no-suffix-grids"
+    } else {
+        "to confirm, the names alone form it"
+    };
     format!(
-        "[{}]\n# suffix grid: to confirm, the names alone form it; its keys then leave the groups below\n# {toml_key} = [{}]\n\n",
+        "[{}]\n# suffix grid: {why}; its keys then leave the groups below\n# {toml_key} = [{}]\n\n",
         key(&proposal.table),
         list.join(", ")
     )
+}
+
+/// The line of the report for the grid of a table: applied before the groups when the sample confirms it (#243), to
+/// confirm otherwise; none without aspects.
+fn grid_line(grid: &CheckedGrid, names_only: &str) -> Option<String> {
+    let aspects = code_list(&grid.aspects);
+    if grid.applies {
+        Some(format!(
+            "Suffix grid applied before the groups, the sample confirms it: {aspects} (`--no-suffix-grids` keeps it proposed)."
+        ))
+    } else {
+        (!grid.aspects.is_empty()).then(|| {
+            format!("Suffix grid to confirm: {aspects} (`suffix_columns`, commented in the TOML{names_only}).")
+        })
+    }
 }
 
 /// One comment line per column the data tie to the group at `at`, after it: a candidate, never an active member.
@@ -210,13 +232,7 @@ fn suffixes_markdown(proposal: &TableProposal) -> String {
     } else {
         ""
     };
-    let mut lines = Vec::new();
-    if !grid.aspects.is_empty() {
-        lines.push(format!(
-            "Suffix grid to confirm: {} (`suffix_columns`, commented in the TOML{names_only}).",
-            code_list(&grid.aspects)
-        ));
-    }
+    let mut lines: Vec<String> = grid_line(grid, names_only).into_iter().collect();
     if !grid.alternatives.is_empty() {
         lines.push(format!(
             "Alternative suffixes, never filled together: {} (no grid column for them: they stay in the key/value table).",
@@ -411,7 +427,6 @@ fn column_list(proposal: &TableProposal, columns: &[usize]) -> String {
 #[cfg_attr(test, allow(clippy::disallowed_methods))]
 mod tests {
     use super::super::proposal::{Attachment, ColumnName, Placement};
-    use super::super::suffixes::CheckedGrid;
     use super::*;
     use crate::schema::config::SchemaConfig;
 

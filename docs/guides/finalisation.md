@@ -16,6 +16,9 @@ files:
   - tests/tc_sibling_collapse.rs
   - tests/tc_wide_table.rs
 symbols:
+  - CheckedGrid::confirm_repeated
+  - MIN_REPEATED_BASES
+  - suffix_grid
   - group_view
   - GridSide::base_of
   - SchemaRegistry::finalize_before_split
@@ -128,7 +131,7 @@ dans `table_schema.rs`, est le modèle que lisent ensuite les overrides, le DDL,
 | Nouvelle stratégie | la fiche [ajouter-une-strategie.md](ajouter-une-strategie.md) | en partie |
 | Nouveau seuil ou réglage | un champ de `RegistryConfig`, lu par son nom dans `SchemaFinalizer::new` (#112), puis `FinalizerConfig` et `build_finalizer_config` pour la phase 3 | oui |
 | Choix de stratégie d'une table large | `apply_wide_strategy`, `apply_non_autosplit_strategy`, `suggest_wide_strategy` | non |
-| Grille de suffixes proposée | `detect_suffix_schema` (appelée par `--suggest`, qui la vérifie sur l'échantillon dans `grouping/suffixes.rs`, #199) ; appliquée par le TOML `suffix_columns` ou `prefix_columns`. Une clé est découpée par `GridSide::base_of`, en Pass 1 comme en Pass 2 | non |
+| Grille de suffixes proposée ou appliquée | `detect_suffix_schema` (appelée par `suffix_grid`, qui la vérifie sur l'échantillon dans `grouping/suffixes.rs`, #199) ; appliquée seule avant les groupes quand `CheckedGrid::confirm_repeated` la confirme (`MIN_REPEATED_BASES`, #243), sinon par le TOML `suffix_columns` ou `prefix_columns`. Une clé est découpée par `GridSide::base_of`, en Pass 1 comme en Pass 2 | non |
 | Fusion de tables sœurs | `finalize_cascading` et les vagues de `cascading/detection/` | non |
 | Forme des clés des tables sœurs | `KeyShape`, `classify_key_shape`, et le nom de colonne clé (§ 4) | **non** |
 | Nom d'une table ou d'une colonne | `NamingRegistry`, `ColumnNameRegistry` (`naming.rs`) | non |
@@ -179,8 +182,8 @@ split_wide_tables(schemas, stats: ColumnStats de la Pass 1, RegistryConfig)
    │           à ceux de ses tables merged_from, additionnées)
    │           apply_wide_strategy → AutoSplit (racine, table fusionnée, table de groupe ou reste d'une
    │           table groupée, #238) ou apply_non_autosplit_strategy
-   │           (apply_pivot_split si un seul type, sinon AutoSplit ; jamais de grille de suffixes,
-   │           seulement proposée par --suggest, #200) ;
+   │           (apply_pivot_split si un seul type, sinon AutoSplit ; jamais de grille de suffixes :
+   │           la grille confirmée passe avant, dans split_with_groups, #243) ;
    │           compagnons _wide / _pivot ajoutés à la fin, dans l'ordre des tables
    └─ phase 4  apply_column_limit_guard (si apply_pg_guard), puis exclude_absorbed_children
 → Vec<OverflowWarning>

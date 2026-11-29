@@ -194,7 +194,8 @@ pub struct Derived {
 }
 
 /// The Pass 1 schema (before the TOML and the split), then the TOML of the project, then the automatic column groups
-/// (`all_groups`: the Setup switch, like `--group-columns`), then the split: the order of the CLI (#200, #217, #238). Works on
+/// (`all_groups`: the Setup switch, like `--group-columns`; before them the suffix grids the sample confirms, when
+/// `suffix_grids`, like `--no-suffix-grids` off, #243), then the split: the order of the CLI (#200, #217, #238). Works on
 /// clones, so that the Pass 1 stays as it is and deriving again gives the same result. The
 /// split runs even when the TOML does not apply, so that the Pass 1 is never lost.
 pub fn derive(
@@ -202,6 +203,7 @@ pub fn derive(
     toml: &toml_edit::Document,
     registry: &json2sql::schema::registry::RegistryConfig,
     all_groups: bool,
+    suffix_grids: bool,
 ) -> Derived {
     let mut schemas = pass1.schemas.to_vec();
     let mut stats = pass1.stats.to_vec();
@@ -219,6 +221,7 @@ pub fn derive(
         config.as_ref().ok(),
         registry,
         (all_groups, &[]),
+        suffix_grids,
     );
     if let Ok(w) = warnings.as_mut() {
         w.extend(more);
@@ -394,6 +397,8 @@ pub struct ProjectState {
     pub tune_wal: bool,
     /// Tick every table the column names can split, after Pass 1 or a snapshot load (#91, like `--group-columns`).
     pub group_columns: bool,
+    /// Apply the suffix grids the Pass 1 sample confirms before the groups (#243, CLI `--no-suffix-grids` off).
+    pub suffix_grids: bool,
 }
 
 impl Default for ProjectState {
@@ -420,6 +425,7 @@ impl Default for ProjectState {
             skip_constraints: false,
             tune_wal: false,
             group_columns: true,
+            suffix_grids: true,
         }
     }
 }
@@ -1040,7 +1046,13 @@ mod tests {
             stats: &r.stats,
             samples: &r.samples,
         };
-        derive(&layer, toml, &pass1_registry_config(HashSet::new()), false)
+        derive(
+            &layer,
+            toml,
+            &pass1_registry_config(HashSet::new()),
+            false,
+            false,
+        )
     }
 
     #[test]
@@ -1190,7 +1202,13 @@ mod tests {
             stats: &s.schema.pass1_stats,
             samples: &s.schema.pass1_samples,
         };
-        let d = derive(&layer, toml, &pass1_registry_config(HashSet::new()), false);
+        let d = derive(
+            &layer,
+            toml,
+            &pass1_registry_config(HashSet::new()),
+            false,
+            false,
+        );
         assert_eq!(s.schema.set_derived(d), None);
         s.schema
     }

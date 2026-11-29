@@ -20,11 +20,13 @@ Ce que json2sql décide seul, d'après la **structure** du JSON (#200) :
 - la fusion **`sibling`** des objets de même forme, qui se désactive avec `--disable-strategy sibling` ou dans
   Setup > Strategy selection.
 
-Ce que json2sql **propose** d'après les **noms** des clés, sans l'appliquer : la grille de suffixes et les groupes de
-colonnes. `--suggest` les écrit dans un TOML ; l'utilisateur garde ce qui lui convient et relance avec
-`--schema-config`. Le reste se demande table par table : dans le TOML (`strategy = …`), dans l'écran Strategy de
-l'IHM. Les groupes de colonnes automatiques, eux, sont actifs par défaut (#238 ; `--no-group-columns` les coupe).
-JSONB n'est jamais choisi seul.
+Ce que json2sql trouve d'après les **noms** des clés et que les **données** confirment, appliqué par défaut : la
+grille de suffixes d'une table enfant, quand l'échantillon de la Pass 1 la confirme (#243 ; `--no-suffix-grids` la
+laisse proposée, voir [plus bas](#grille-de-suffixes-suffix_columns--des-clés-à-suffixes-en-lignes-typées)), puis les
+groupes de colonnes sur les clés qui restent (#238 ; `--no-group-columns` les coupe). `--suggest` écrit ce que les
+noms proposent dans un TOML ; l'utilisateur garde ce qui lui convient et relance avec `--schema-config`. Le reste se
+demande table par table : dans le TOML (`strategy = …`), dans l'écran Strategy de l'IHM. JSONB n'est jamais choisi
+seul.
 
 > **TOML ou snapshot : deux fichiers différents.**
 >
@@ -181,8 +183,20 @@ Pour des clés qui combinent un nom et un suffixe répété (`calories`, `calori
                                  "salt": 1, "salt_100g": 2, "salt_serving": 3}}
 ```
 
-La grille n'est **jamais appliquée seule** (#200) : les noms seuls peuvent former une grille dans n'importe quel
-domaine. Elle s'applique quand le TOML la demande :
+Les noms seuls peuvent former une grille dans n'importe quel domaine (#200) : `user_id`, `created_at`, ou les
+`forks_url`, `tags_url` d'un événement GitHub. Depuis #243, une grille **s'applique seule** quand l'échantillon de la
+Pass 1 la confirme, avant les groupes de colonnes :
+
+- au moins deux suffixes remplis ensemble (`fat_100g` et `fat_unit` dans le même objet) : des suffixes qui ne le sont
+  jamais sont des alternatives (`title_fr` / `title_en`, `temp_c` / `temp_f`) et restent hors de la grille ;
+- au moins trois noms qui portent deux de ces suffixes ou plus : `new_cases` et `new_deaths` seuls ne suffisent pas ;
+- au moins 30 % des clés de la table dans la grille ;
+- une table enfant, jamais la racine (#172), avec un échantillon de la Pass 1 (pas sous un tableau d'objets).
+
+Aucun suffixe connu n'est codé dans l'outil : seuls les noms et les données décident. `--no-suffix-grids` (ou la case
+« Suffix grids » de Setup) laisse la grille proposée par `--suggest`. Une section du TOML qui a `suffix_columns`,
+`prefix_columns`, `strategy` ou ses propres `column_groups` décide seule. L'exemple ci-dessous est trop petit pour la
+grille automatique (moins de 20 colonnes) : le TOML la demande.
 
 ```bash
 json2sql --input tests/fixtures/structured_pivot.jsonl --table products --dry-run                                # sans

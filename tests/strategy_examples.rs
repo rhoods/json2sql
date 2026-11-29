@@ -461,30 +461,29 @@ fn nutrient_scores() -> Vec<Value> {
 }
 
 // ---------------------------------------------------------------------------
-// F. Grille nom × suffixe dans une table dense : aujourd'hui 21 colonnes, la grille n'est pas cherchée ; forcée dans
-// le TOML, `name, bare_value, points, value` : `value` vient de `sugars_value`, `bare_value` de `sugars` (#199, #93 ; avant,
-// `value` et `norm_value`, que l'on confondait).
-// T8 : la grille est proposée (`--suggest`), jamais appliquée seule, et jamais une table par nom.
+// F. Grille nom × suffixe dans une table dense : `name, bare_value, points, value` : `value` vient de `sugars_value`,
+// `bare_value` de `sugars` (#199, #93 ; avant, `value` et `norm_value`, que l'on confondait).
+// #243 : l'échantillon confirme la grille (les suffixes sont remplis ensemble, 7 bases les portent) : elle s'applique
+// seule, comme si le TOML la demandait ; `--no-suffix-grids` la laisse proposée, et la table garde ses 21 colonnes.
 // ---------------------------------------------------------------------------
 #[test]
-fn f_dense_name_suffix_grid_stays_columns_unless_the_toml_asks() {
+fn f_dense_name_suffix_grid_is_applied_when_the_sample_confirms_it() {
     let rows = nutrient_scores();
-    let run = dry_run("nutri", &rows, &[], None);
-    assert_eq!(run.shape()["nutri_score"].len(), 21);
+    let grid = expected(&[
+        ("nutri", &["id"]),
+        ("nutri_score", &[]),
+        (
+            "nutri_score_pivot",
+            &["bare_value", "name", "points", "value"],
+        ),
+    ]);
+    assert_eq!(dry_run("nutri", &rows, &[], None).shape(), grid);
+    let off = dry_run("nutri", &rows, &["--no-suffix-grids"], None);
+    assert_eq!(off.shape()["nutri_score"].len(), 21);
 
     let toml = "[nutri_score]\nstrategy = \"structured_pivot\"\nsuffix_columns = [\"_points\", \"_value\"]\n";
-    let forced = dry_run("nutri", &rows, &[], Some(toml));
-    assert_eq!(
-        forced.shape(),
-        expected(&[
-            ("nutri", &["id"]),
-            ("nutri_score", &[]),
-            (
-                "nutri_score_pivot",
-                &["bare_value", "name", "points", "value"]
-            ),
-        ])
-    );
+    let forced = dry_run("nutri", &rows, &["--no-suffix-grids"], Some(toml));
+    assert_eq!(forced.shape(), grid);
 }
 
 /// 300 lignes `{"id": i, "obj": {…}}` : l'objet de la ligne `i` est donné par `obj(i)`.
