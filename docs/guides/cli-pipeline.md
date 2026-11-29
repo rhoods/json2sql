@@ -125,8 +125,8 @@ worker (`json2sql-worker/src/pipeline.rs`, un autre que celui de `src/pipeline.r
   `PipelineConfig` est construit en littéral dans `main`, dans les tests de `pipeline.rs` et dans les `tests/tc_*.rs`,
   qui cassent tous à l'ajout d'un champ.
 - **Deux chaînes, CLI et IHM.** Une option ajoutée à la CLI n'existe pas dans l'IHM : ni `PipelineConfig`, ni
-  `post_process_schema`, ni les rapports de `finalize_pass2` n'y servent. Les défauts des seuils diffèrent déjà entre
-  les deux (#112). L'IHM a sa carte (#100).
+  `post_process_schema`, ni les rapports de `finalize_pass2` n'y servent. Les défauts des seuils, eux, sont les mêmes
+  (`RegistryConfig::DEFAULT_*`, #112). L'IHM a sa carte (#100).
 - **`--schema-input` ignore en silence les options de la Pass 1** (`--text-threshold`, `--workers`,
   `--disable-strategy`, `--sibling-threshold`…) : `load_or_infer_schema` ne lance pas `run_pass1_workers`. Les seuils
   du split (`--wide-column-threshold`, `--stable-threshold`), eux, s'appliquent : le split se refait après le
@@ -150,8 +150,8 @@ worker (`json2sql-worker/src/pipeline.rs`, un autre que celui de `src/pipeline.r
   son entrée.
 - **`--limit` a trois sens.** Avec `inspect` : objets lus par la Pass 1 (défaut 500). À l'import : objets racines
   envoyés à la Pass 2 (la Pass 1 lit tout). Avec `--suggest` : lignes racines relues pour la proposition.
-- **`inspect` n'utilise que `--text-threshold`.** Le `RegistryConfig` construit par `run_inspect` (main.rs) est
-  remplacé par `build_inspect_registry` (#112) : y ajouter un réglage n'a aucun effet.
+- **`inspect` n'utilise que `--text-threshold`.** `main` ne remplit que lui dans le `RegistryConfig` d'`inspect` :
+  `build_inspect_registry` fixe les autres seuils (#112). Y ajouter un réglage n'a aucun effet.
 - **Toute erreur sort de la même façon.** `main` convertit chaque `J2sError` en message et code de sortie 1 ; une
   erreur d'option de clap sort avec le code 2. Une variante de `J2sError` ne change donc pas le code de sortie.
 
@@ -208,5 +208,3 @@ Vues en écrivant la fiche, pas tranchées.
    `Commands::Inspect` de `main`.
 5. **Docs décalées** : l'en-tête de `reporter.rs` cite `--anomaly-report` (l'option est `--anomaly-output`) ;
    architecture.md dit que le worker de l'IHM appelle le pipeline, alors qu'il a son propre `run_pipeline`.
-
-Déjà suivi ailleurs : les défauts différents entre CLI et IHM, et le `RegistryConfig` inutile d'`inspect` (#112).

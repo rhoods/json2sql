@@ -9,7 +9,8 @@
 //!
 //! Fonctions :
 //! - struct `RegistryConfig` — configuration pour `SchemaRegistry::new`.
-//! - fn `RegistryConfig::default` — implémentation manuelle des valeurs par défaut.
+//! - fn `RegistryConfig::standard` — les seuils par défaut de la CLI et de l'IHM, les mêmes (#112).
+//! - fn `RegistryConfig::default` — sans split des tables larges : la base des tests, pas le défaut de la CLI.
 //! - struct `SchemaRegistry` — façade combinant `SchemaObserver` et `SchemaFinalizer`.
 //! - fn `SchemaRegistry::new` — construit observer + naming à partir de `RegistryConfig`.
 //! - fn `SchemaRegistry::observe_root` — délègue à `SchemaObserver::observe_root`.
@@ -38,7 +39,7 @@ use super::strategies::StrategyName;
 use super::type_tracker::TypeTracker;
 
 /// Configuration for `SchemaRegistry::new()`.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct RegistryConfig {
     pub text_threshold: u32,
     pub wide_column_threshold: usize,
@@ -48,6 +49,31 @@ pub struct RegistryConfig {
     pub disabled_strategies: HashSet<StrategyName>,
 }
 
+impl RegistryConfig {
+    /// The defaults of the CLI flags and of the IHM: the same file gives the same schema in both (#112).
+    pub const DEFAULT_TEXT_THRESHOLD: u32 = 256;
+    pub const DEFAULT_WIDE_COLUMN_THRESHOLD: usize = 15;
+    pub const DEFAULT_SIBLING_THRESHOLD: usize = 2;
+    pub const DEFAULT_SIBLING_JACCARD: f64 = 0.8;
+    pub const DEFAULT_STABLE_THRESHOLD: f64 = 0.10;
+
+    /// The thresholds of the CLI and the IHM, with the strategies the user disabled (#112).
+    #[allow(dead_code)] // the json2sql binary compiles this module without the IHM that calls it
+    #[must_use]
+    pub const fn standard(disabled_strategies: HashSet<StrategyName>) -> Self {
+        Self {
+            text_threshold: Self::DEFAULT_TEXT_THRESHOLD,
+            wide_column_threshold: Self::DEFAULT_WIDE_COLUMN_THRESHOLD,
+            sibling_threshold: Self::DEFAULT_SIBLING_THRESHOLD,
+            sibling_jaccard: Self::DEFAULT_SIBLING_JACCARD,
+            stable_threshold: Self::DEFAULT_STABLE_THRESHOLD,
+            disabled_strategies,
+        }
+    }
+}
+
+/// Not the defaults of the CLI and the IHM (`RegistryConfig::standard`): no wide-table split, the base the tests
+/// start from.
 impl Default for RegistryConfig {
     fn default() -> Self {
         Self {
@@ -66,11 +92,7 @@ impl Default for RegistryConfig {
 pub struct SchemaRegistry {
     observer: SchemaObserver,
     naming: NamingRegistry,
-    wide_column_threshold: usize,
-    sibling_threshold: usize,
-    sibling_jaccard: f64,
-    stable_threshold: f64,
-    disabled_strategies: HashSet<StrategyName>,
+    config: RegistryConfig,
     column_collisions: Vec<ColumnCollision>,
 }
 
@@ -83,15 +105,7 @@ pub fn split_wide_tables(
     stats: &[ColumnStats],
     config: &RegistryConfig,
 ) -> Vec<OverflowWarning> {
-    SchemaFinalizer::new(
-        config.wide_column_threshold,
-        config.sibling_threshold,
-        config.sibling_jaccard,
-        config.stable_threshold,
-        config.disabled_strategies.clone(),
-        true,
-    )
-    .split(schemas, stats)
+    SchemaFinalizer::new(config, true).split(schemas, stats)
 }
 
 impl SchemaRegistry {
@@ -100,11 +114,7 @@ impl SchemaRegistry {
         Self {
             observer: SchemaObserver::new(config.text_threshold),
             naming: NamingRegistry::new(),
-            wide_column_threshold: config.wide_column_threshold,
-            sibling_threshold: config.sibling_threshold,
-            sibling_jaccard: config.sibling_jaccard,
-            stable_threshold: config.stable_threshold,
-            disabled_strategies: config.disabled_strategies,
+            config,
             column_collisions: Vec::new(),
         }
     }
@@ -154,14 +164,7 @@ impl SchemaRegistry {
     }
 
     fn finalizer(&self, apply_pg_guard: bool) -> SchemaFinalizer {
-        SchemaFinalizer::new(
-            self.wide_column_threshold,
-            self.sibling_threshold,
-            self.sibling_jaccard,
-            self.stable_threshold,
-            self.disabled_strategies.clone(),
-            apply_pg_guard,
-        )
+        SchemaFinalizer::new(&self.config, apply_pg_guard)
     }
 
     /// Collect type distribution statistics for every data column (excluding j2s_ generated columns).
@@ -189,11 +192,7 @@ impl SchemaRegistry {
         let Self {
             observer,
             naming: _,
-            wide_column_threshold: _,
-            sibling_threshold: _,
-            sibling_jaccard: _,
-            stable_threshold: _,
-            disabled_strategies: _,
+            config: _,
             column_collisions: _,
         } = other;
         self.observer.merge(observer);
@@ -947,12 +946,9 @@ mod tests {
     #[test]
     fn test_run_with_guard_enabled_returns_overflow_warnings() {
         use crate::schema::naming::NamingRegistry;
-        use crate::schema::strategies::StrategyName;
         use indexmap::IndexMap;
-        use std::collections::HashSet;
 
-        let finalizer =
-            SchemaFinalizer::new(256, 3, 0.5, 0.10, HashSet::<StrategyName>::new(), true);
+        let finalizer = SchemaFinalizer::new(&RegistryConfig::default(), true);
         let mut naming = NamingRegistry::default();
         let (mut schemas, _collisions) = finalizer.run(&IndexMap::new(), &mut naming);
         let warnings = finalizer.split(&mut schemas, &[]);
@@ -964,14 +960,11 @@ mod tests {
     #[test]
     fn test_run_with_guard_disabled_returns_no_warnings_for_wide_table() {
         use crate::schema::naming::NamingRegistry;
-        use crate::schema::strategies::StrategyName;
         use indexmap::IndexMap;
-        use std::collections::HashSet;
 
         // Guard disabled: run() must not produce OverflowWarnings even for wide tables.
         // (The actual wide-table conversion is tested via apply_column_limit_guard directly.)
-        let finalizer =
-            SchemaFinalizer::new(256, 3, 0.5, 0.10, HashSet::<StrategyName>::new(), false);
+        let finalizer = SchemaFinalizer::new(&RegistryConfig::default(), false);
         let mut naming = NamingRegistry::default();
         let (mut schemas, _collisions) = finalizer.run(&IndexMap::new(), &mut naming);
         let warnings = finalizer.split(&mut schemas, &[]);
