@@ -174,9 +174,9 @@ Le TOML l'applique avec `suffix_columns = ["_100g", "_unit"]` (la forme `strateg
 
 ---
 
-## 7. Détection de tables sœurs (KeyedPivot)
+## 7. Détection de tables sœurs (SiblingCollapse)
 
-**Fichier :** `src/schema/registry.rs` — `finalize_siblings()`
+**Fichier :** `src/schema/cascading/` — `finalize_cascading()` (détection par vagues dans `cascading/detection/`, détails dans [finalisation.md](../guides/finalisation.md))
 **Paramètres CLI :** `--sibling-threshold` (défaut : 2), `--sibling-jaccard` (défaut : 0.8)
 
 Quand une table parent a ≥ `sibling_threshold` tables enfants directes avec des colonnes similaires (similarité de Jaccard ≥ `sibling_jaccard`), ces tables sœurs sont fusionnées. Deux types d'enfants sont détectés :
@@ -186,21 +186,24 @@ Quand une table parent a ≥ `sibling_threshold` tables enfants directes avec de
 
 ### Conditions d'éligibilité
 
-- La table parent est un **conteneur pur** : elle n'a aucune colonne de données propre (toutes ses données sont dans les enfants)
-- Les tables enfants ont des structures suffisamment proches (similarité de Jaccard ≥ seuil)
+- En général, la table parent n'a pas de colonne de données propre (toutes ses données sont dans les enfants) ; des clés numériques font exception (`should_skip_parent`, `cascading/detection/wave0.rs`)
+- Les tables enfants ont des structures suffisamment proches (similarité de Jaccard ≥ seuil, calculée sans les tables de routage)
 
 ### Résultat
 
-Les tables sœurs sont supprimées. La table parent devient une table **KeyedPivot** avec :
+Les tables sœurs sont supprimées. La table parent devient une table **`SiblingCollapse`**, une ligne par sœur, avec :
 
 - Une colonne clé `key`, quelle que soit la forme des clés (`j2s_key` si un champ des sœurs s'appelle déjà `key`)
-- L'union des colonnes de données des sœurs (peut être vide si les sœurs sont des conteneurs purs)
-- Une colonne **`j2s_data JSONB`** contenant l'objet enfant brut (ou l'élément du tableau pour ObjectArray). Cette colonne est toujours présente et préserve la structure complète, y compris les données imbriquées qui ne seraient pas représentables en colonnes plates.
+- L'union des colonnes de données des sœurs : un champ absent d'une sœur vaut `NULL` sur sa ligne (l'union peut être vide si les sœurs sont des conteneurs purs)
 - Pour les ObjectArray : une colonne `j2s_order BIGINT` pour conserver l'ordre des éléments
+
+Il n'y a pas de colonne JSONB de l'objet brut : les objets imbriqués sous les sœurs passent par les vagues suivantes de la cascade ([finalisation.md](../guides/finalisation.md)).
+
+Quand les clés sont pour partie numériques et pour partie du texte, aux objets différents, le parent devient `SiblingCollapseMulti` : deux tables pivot, une par forme de clé.
 
 ### Conteneurs purs
 
-Quand les tables sœurs sont elles-mêmes des conteneurs purs (ex. `genome → contig → is_circular`, où `contig` n'a pas de champ scalaire direct), l'union des colonnes est vide. La colonne `j2s_data` capture alors la totalité de la structure imbriquée sous forme JSONB.
+Quand les tables sœurs sont elles-mêmes des conteneurs purs (ex. `genome → contig → is_circular`, où `contig` n'a pas de champ scalaire direct), l'union des colonnes est vide : la table fusionnée ne garde que la clé, et la structure imbriquée passe par les vagues suivantes de la cascade.
 
 ### Types de clés détectés (`KeyShape`)
 
@@ -252,7 +255,7 @@ Les noms tronqués et les collisions résolues sont rapportés dans les logs en 
 
 ## 10. Déduplication des tables
 
-**Fichier :** `src/schema/registry.rs` — après le tri topologique
+**Fichier :** `src/schema/finalizer/orchestrator.rs` — `dedup_and_sort()`, après la cascade
 
 Après la construction de toutes les `TableSchema`, une déduplication par nom PG est appliquée. Si deux chemins JSON différents produisent le même nom de table (cas rare de collision non détectée par le registre de nommage), seule la première occurrence est conservée. Les tables pivot de la cascade n'y arrivent plus en double : avant #136, deux parents longs pouvaient tirer le même nom de pivot, et la seconde table était retirée ici avec ses lignes ; la finalisation les départage désormais à leur création ([finalisation.md](../guides/finalisation.md) § 3).
 
@@ -260,14 +263,14 @@ Après la construction de toutes les `TableSchema`, une déduplication par nom P
 
 ## 11. Passe d'exclusion des tables absorbées
 
-**Fichier :** `src/schema/registry.rs` — `exclude_absorbed_children()`
+**Fichier :** `src/schema/finalizer/guard.rs` — `exclude_absorbed_children()`
 
-Les stratégies **Pivot**, **Jsonb**, **StructuredPivot** et **KeyedPivot** absorbent leurs tables enfants (les données sont inline). Une table à grille de suffixes n'est pas concernée : elle prend `AutoSplit`, et seul son compagnon `_pivot` est en `StructuredPivot` (#163). La fonction `exclude_absorbed_children` supprime toutes les tables enfants (et leurs descendants) dont le parent a une stratégie absorbante.
+Les stratégies **Pivot**, **Jsonb**, **StructuredPivot** et **SiblingCollapse** absorbent leurs tables enfants (les données sont inline). Une table à grille de suffixes n'est pas concernée : elle prend `AutoSplit`, et seul son compagnon `_pivot` est en `StructuredPivot` (#163). La fonction `exclude_absorbed_children` supprime toutes les tables enfants (et leurs descendants) dont le parent a une stratégie absorbante.
 
 `AutoSplit` n'absorbe **pas** ses enfants : les tables enfants (ex. `_nutriments`, `_ingredients`) restent indépendantes.
 
 Cette passe est exécutée **deux fois** :
-1. Dans `apply_overrides_complete()` — après les stratégies définies manuellement dans le TOML
+1. Dans `apply_overrides_complete()` (`src/schema/config.rs`) — après les stratégies définies manuellement dans le TOML
 2. Dans `SchemaFinalizer::split()` — après le split des tables larges et la garde des 1600 colonnes
 
 ---
@@ -287,10 +290,10 @@ strategy = "jsonb"          # forcer une stratégie
 # strategy = "flatten"
 # strategy = "skip"         # la table et ses enfants ne sont pas importés (comme Skip dans l'IHM)
 suffix_columns = ["_100g", "_unit"]  # la grille de suffixes (proposée par --suggest)
-
-[nom_table.columns]
-ma_colonne = "INTEGER"      # forcer un type de colonne
+ma_colonne = "INTEGER"      # forcer un type de colonne, à plat dans la section de la table
 ```
+
+Une section `[nom_table.columns]`, ou une valeur qui n'est pas une chaîne, ne change rien et donne un avertissement (`ConfigWarning::UnknownType`, #131).
 
 Les types forçables sont scalaires : une surcharge sur une colonne tableau est ignorée avec un avertissement. Forcer un type numérique sur une colonne de chaînes n'est pas une conversion : chaque chaîne devient `NULL` + anomalie (§ 1).
 

@@ -571,7 +571,9 @@ pub struct TableSchema {
     pub child_kind: Option<ChildKind>,
     /// Depth in the hierarchy (root = 0)
     pub depth: usize,
-    /// How wide-table keys are materialized — set by `finalize()`. Never mutated after that.
+    /// How wide-table keys are materialized — set by `finalize()`, then by the split
+    /// and the 1600-column guard (`apply_wide_strategy_columns` writes `Pivot`, `Jsonb` and `StructuredPivot`); the
+    /// overrides that call it put the previous value back.
     #[serde(alias = "wide_strategy", default)]
     pub inferred_strategy: InferredStrategy,
     /// Strategy override from config.toml — takes precedence over `inferred_strategy`.

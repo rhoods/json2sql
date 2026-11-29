@@ -3,7 +3,9 @@
 //! The data signals of the column groups need row values, which Pass 1 otherwise forgets. The reading thread keeps
 //! the first row that ends past each multiple of `stride` bytes, `stride` being the file size over the row budget:
 //! the sample spans the whole file (a sorted file is not read by its first rows only), and as only the reading
-//! thread picks rows, the sample is the same whatever the number of Pass 1 workers. When the rows kept exceed the
+//! thread picks rows, the sample is the same whatever the number of Pass 1 workers — as long as the byte budget is not
+//! reached: the sequential reader keeps each row re-encoded as compact JSON, the parallel one its raw bytes, so an
+//! indented file reaches the budget sooner in parallel and the rows kept can differ. When the rows kept exceed the
 //! row or the byte budget, one row in two is dropped and the stride doubles, so the sample keeps spanning the file
 //! within a fixed memory.
 //!

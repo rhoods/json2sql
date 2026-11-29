@@ -302,7 +302,7 @@ Vues en écrivant la fiche, pas tranchées. Chacune peut devenir une issue de re
    recopiés pour chaque stratégie au lieu de parcourir `StrategyName::OPTIONAL`.
 6. **`JsonbFlatten` semblait inatteignable.** (Supprimé : aucun appelant hors des tests, #200.)
 7. **Docs existantes déjà décalées.** (Corrigé : `architecture.md` décrit `InferredStrategy`, et `strategy = "ignore"`,
-   que le TOML rejette, a quitté usage.md et `schema-inference.md` § 12, #200.) `schema-inference.md` § 7 parle encore
-   d'une stratégie « KeyedPivot » (#138).
+   que le TOML rejette, a quitté usage.md et `schema-inference.md` § 12, #200 ; `schema-inference.md` § 7 décrit
+   `SiblingCollapse`, #138.)
 8. **Un effet de bord à compenser.** `apply_wide_strategy_columns` écrit `inferred_strategy` en plus des colonnes ;
    chaque override qui l'appelle doit sauvegarder puis restaurer la valeur à la main.

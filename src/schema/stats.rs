@@ -1,4 +1,5 @@
-//! Per-column type distribution statistics collected during Pass 1 (inspect mode).
+//! Per-column type distribution statistics, computed after every full Pass 1: they feed the split of the wide
+//! tables, the snapshot and `--schema-report`.
 //!
 //! [`ColumnStats`] records null counts and a histogram of observed JSON types for each
 //! data column. Mixed-type columns (`is_mixed() == true`) are candidates for anomalies

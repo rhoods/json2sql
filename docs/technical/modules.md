@@ -85,8 +85,8 @@ Modèle de données du schéma, inférence, nommage, config et persistance.
 | `grouping/` | Découpage thématique des tables larges (#78) : propose des groupes de colonnes qui deviendront des tables 1:1 — voir sous-section dédiée ci-dessous |
 | `wide_strategies.rs` | Fonctions d'application des stratégies wide : `apply_wide_strategy_columns`, `apply_flatten`, `build_union_columns`, `classify_key_shape` |
 | `strategies.rs` | `StrategyName` (enum des stratégies désactivables par `--disable-strategy` : `Sibling` seule depuis #200 ; `pivot`, `split` et `structured_pivot` sont refusés avec un message), `StrategyError`, `parse_disabled_strategies()`. Utilisé par `Pass1Config` et `SchemaRegistry` pour gater les stratégies via `--disable-strategy`. |
-| `inspector.rs` | Statistiques d'inspection : `collect_stats()` construit les `ColumnStats` (histogramme de types) pour le mode `--inspect` |
-| `registry.rs` | `SchemaRegistry` : façade publique (~100 lignes prod). Délègue à `observer`, `finalizer` et `inspector` |
+| `inspector.rs` | `collect_stats()` construit les `ColumnStats` (histogramme de types) après chaque Pass 1 complète : le split des tables larges, le snapshot et `--schema-report` les lisent |
+| `registry.rs` | `SchemaRegistry` : façade publique (~200 lignes prod), qui garde le `RegistryConfig`. Délègue à `observer`, `finalizer` et `inspector` |
 | `naming.rs` | Sanitisation des identifiants PG, déduplication. Noms de tables en 53 octets au plus (premiers segments du chemin retirés, hash en dernier recours ; `derived_table_name` et `group_table_name` pour les tables dérivées et les tables de groupe) ; noms de colonnes et de contraintes en 63 octets avec hash ; détection de collisions de noms de colonnes |
 | `suffix_detector.rs` | Détecte les patterns `{base}_{suffixe}` dans les tables larges : la grille est proposée par `--suggest`, jamais appliquée seule (#200) |
 | `config.rs` | Parse et applique le fichier TOML de surcharges manuelles (`--schema-config`) |
@@ -148,8 +148,9 @@ Couche d'accès PostgreSQL.
 
 | Fichier | Rôle |
 |---|---|
-| `connection.rs` | Établit une connexion `tokio_postgres` (sans TLS) |
-| `ddl.rs` | Génère et exécute les `CREATE TABLE` en ordre topologique. Gère `DROP ... CASCADE` et les contraintes FK |
+| `connection.rs` | `connect` : la seule façon d'ouvrir une connexion `tokio_postgres` (sans TLS, 10 s au plus) ; `cancel_on_drop` annule côté serveur une requête abandonnée |
+| `ddl.rs` | Génère et exécute les `CREATE TABLE` sans contraintes, dans l'ordre de la liste (aucune FK à ce stade), avec `DROP ... CASCADE` si demandé ; après le chargement, `VACUUM (ANALYZE)` puis PK, FK `NOT VALID` et `VALIDATE` ; aperçu et `--dry-run` des mêmes requêtes |
+| `pg_tuning.rs` | Réglages du serveur autour de la Pass 2 : autovacuum coupé pendant le chargement, `max_wal_size` relevé avec `--tune-wal`, conseils ; chaque retour arrière est écrit dans un marqueur avant de modifier le serveur et rejoué par l'import suivant s'il a été interrompu |
 | `copy_text.rs` | Newtype `CopyEscaped` : garantit au niveau du type que les valeurs sont COPY-safe (échappement `\t`, `\n`, `\r`, `\\`, nul) |
 | `copy_sink.rs` | `RowBuilder` (ligne COPY texte), `MemSink` (buffer mémoire par table) et `flush_mem_sink_to_pg` (`COPY FROM STDIN` par chunks de 4 MiB) — aucun fichier temporaire |
 | `error.rs` | Helpers d'erreur partagés de la couche DB |

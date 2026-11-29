@@ -2,7 +2,8 @@
 //!
 //! The config is optional. When present, `apply_overrides` validates each override against
 //! the finalized schema and mutates the relevant [`TableSchema`] entries in place.
-//! Unknown table or column names produce a hard error rather than silently doing nothing.
+//! Unknown table or column names, types and strategies produce a warning (`ConfigWarning`) rather than silently
+//! doing nothing: the import goes on without them.
 //!
 //! Fonctions :
 //! - struct `GroupConfig` — définition d'un groupe de fusion (`SiblingCollapse` manuel).
@@ -907,6 +908,12 @@ fn apply_column_type_overrides(
             continue;
         }
         let toml::Value::String(type_str) = value else {
+            // Said, not skipped: `[t.columns]` or `age = 5` would otherwise do nothing unseen (#131).
+            warnings.push(ConfigWarning::UnknownType {
+                table: table_name.to_string(),
+                column: col_name.clone(),
+                type_str: value.to_string(),
+            });
             continue;
         };
         warnings.extend(override_column_type(schema, table_name, col_name, type_str));
@@ -1441,6 +1448,32 @@ mod tests {
         );
         assert_eq!(schemas.len(), 1);
         assert_eq!(schemas[0].inferred_strategy, InferredStrategy::Columns);
+    }
+
+    /// `[items.columns]` is a nested table, not a type: it is reported, and no column changes (#131).
+    #[test]
+    fn a_column_type_that_is_not_a_string_is_reported() {
+        let mut schema = TableSchema::new("items".to_string(), vec!["items".to_string()], 0);
+        schema
+            .columns
+            .push(ColumnSchema::data("age", PgType::Text, false));
+        let mut schemas = vec![schema];
+        let config: SchemaConfig =
+            toml::from_str("[items.columns]\nage = \"INTEGER\"\n\n[items]\nsize = 5\n").unwrap();
+        let warnings = apply_overrides(&mut schemas, &config).unwrap();
+        let columns: Vec<&str> = warnings
+            .iter()
+            .filter_map(|w| match w {
+                ConfigWarning::UnknownType { column, .. } => Some(column.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(columns.len(), 2, "{warnings:?}");
+        assert!(
+            columns.contains(&"columns") && columns.contains(&"size"),
+            "{warnings:?}"
+        );
+        assert_eq!(schemas[0].columns[0].pg_type, PgType::Text);
     }
 
     #[test]

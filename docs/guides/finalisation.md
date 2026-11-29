@@ -239,12 +239,12 @@ Les overrides TOML, appliqués entre les deux temps, passent aussi par `exclude_
 - **Une nouvelle forme de clé devient `"key"` en silence.** Le nom de la colonne clé est choisi par un `match` sur
   `KeyShape` avec un cas par défaut `_ => "key"`, recopié trois fois (deux dans `wave0.rs`, un dans
   `keyed_pivot.rs`).
-- **`inferred_strategy` est écrit après la finalisation.** La doc du champ dit qu'il n'est plus modifié ;
-  `apply_wide_strategy_columns` l'écrit pourtant pour `Pivot`, `Jsonb` et `StructuredPivot`, et la garde l'appelle.
+- **`inferred_strategy` est écrit après la finalisation.** `apply_wide_strategy_columns` l'écrit pour `Pivot`, `Jsonb`
+  et `StructuredPivot`, et le split comme la garde l'appellent (la doc du champ le dit depuis #138).
   Les overrides qui l'appellent sauvegardent puis restaurent la valeur (voir la fiche des stratégies).
-- **La garde retire les tables enfants.** `apply_column_limit_guard` dit garder les enfants de la table convertie ;
-  mais il la passe en `Jsonb`, qui absorbe ses enfants, et `exclude_absorbed_children` les retire juste après. Un
-  test de `registry.rs` vérifie ce retrait.
+- **La garde retire les tables enfants.** `apply_column_limit_guard` passe la table en `Jsonb`, qui absorbe ses
+  enfants, et `exclude_absorbed_children` les retire juste après (sa doc le dit depuis #138). Un test de `registry.rs`
+  vérifie ce retrait.
 - **La phase 2 ne touche que les parents `Columns` ou `AutoSplit`** (`should_skip_parent`). Un parent déjà fusionné
   n'est pas refusionné : c'est ce qui rend les vagues successives sûres.
 - **L'exclusion suppose les parents avant les enfants.** `exclude_absorbed_children` retire les descendants d'une
@@ -327,7 +327,5 @@ de la fiche des stratégies).
 3. **La phase 3 lit des statistiques pré-fusion** (#137). Depuis #200 elle part des schémas et des `ColumnStats`,
    plus des `TableEntry`, mais les statistiques restent celles des tables d'avant la fusion : d'où la garde de #45 et
    les tables synthétiques jamais coupées. `build_base_schemas` garde aussi un paramètre inutilisé.
-4. **Docs décalées** (#138). `schema-inference.md` situe la finalisation dans `registry.rs` (`finalize_siblings`, aujourd'hui
-   `finalize_cascading`), parle de stratégie « KeyedPivot » et d'une colonne `j2s_data` qui n'existe pas, (l'exclusion des tables absorbées
-   dans `main.rs` est corrigée depuis #200). La doc d'`apply_column_limit_guard` (enfants gardés) et
-   celle du champ `inferred_strategy` (jamais modifié) sont fausses (§ 3).
+4. ~~**Docs décalées**~~ Réglé par #138 : `schema-inference.md` (§ 7, 10, 11), les docs d'`apply_column_limit_guard` et
+   du champ `inferred_strategy`.

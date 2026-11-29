@@ -285,6 +285,5 @@ Vues en écrivant la fiche, pas tranchées.
    deux fois). La progression parallèle compte les lignes envoyées, pas observées.
 2. **`registry.rs` est surtout des tests du finaliseur** : environ 160 lignes de code pour 1 400 de tests, qui visent
    la finalisation, les tables sœurs et les stratégies plutôt que la façade.
-3. **Docs décalées.** architecture.md cite un `SchemaReporter` qui n'existe pas ; l'en-tête de `runner.rs` parle de
-   tourniquet (le canal est partagé) ; le commentaire de l'assertion `const` de `type_tracker.rs` promet plus qu'elle
-   ne vérifie ; `stats.rs` se dit réservé à `inspect`, alors que seule la Pass 1 complète calcule les stats.
+3. ~~**Docs décalées**~~ Réglé par #115 : architecture.md (`inspector.rs` au lieu de `SchemaReporter`), les en-têtes
+   de `runner.rs`, `stats.rs`, `inspector.rs` et `row_sample.rs`, le commentaire de l'assertion `const`.

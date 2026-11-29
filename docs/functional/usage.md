@@ -281,11 +281,16 @@ strategy = "jsonb"          # jsonb | pivot | columns | flatten | skip
 [nom_table_nutrients]
 suffix_columns = ["_100g", "_unit", "_serving"]   # la grille de suffixes (proposée par --suggest)
 
-[nom_table.columns]
-ma_colonne = "INTEGER"      # forcer un type : INTEGER | BIGINT | TEXT | VARCHAR(N) | etc.
+[nom_table_child]
+ma_colonne = "INTEGER"      # forcer un type, à plat dans la section de la table : INTEGER | BIGINT | TEXT | VARCHAR(N) | etc.
+strategy = "flatten"        # remonter cet objet dans sa table parente
+prefix = "child_"           # préfixe des colonnes remontées (flatten)
+max_depth = 1               # profondeur remontée (flatten)
 ```
 
-Ces types sont scalaires : une surcharge de type sur une colonne tableau est ignorée avec un avertissement, la colonne reste un tableau.
+Ces types sont scalaires : une surcharge de type sur une colonne tableau est ignorée avec un avertissement, la colonne reste un tableau. Un type s'écrit à plat dans `[nom_table]` : une section `[nom_table.columns]` ou une valeur qui n'est pas une chaîne (`age = 5`) ne change rien et donne un avertissement `unknown type`.
+
+**Noms réservés.** Dans une section de table, `strategy`, `suffix_columns`, `prefix_columns`, `id_column`, `prefix`, `max_depth` et `column_groups` sont des clés de configuration : une colonne qui porte un de ces noms ne peut pas être typée. Une table nommée `group` ou `snapshot` ne peut pas être configurée (`[group.*]` décrit les fusions de tables sœurs, `snapshot` le chemin du snapshot).
 
 ### Garder la Pass 1 à côté du TOML (`snapshot`)
 

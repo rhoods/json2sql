@@ -94,8 +94,9 @@ impl InferredType {
     ];
 }
 
-// COUNT must equal ALL.len(), and each variant must sit at its own discriminant index.
-// Adding a variant without updating ALL (or reordering) is a compile-time error here.
+// COUNT must equal ALL.len(), and each variant must sit at its own discriminant index: a reordered ALL fails to
+// compile here. A variant added without raising COUNT (and ALL) is NOT caught: it compiles, and `type_counts`
+// (sized by COUNT) overflows at run time on its first value.
 const _: () = {
     assert!(InferredType::ALL.len() == InferredType::COUNT);
     let mut i = 0;
