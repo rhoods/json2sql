@@ -20,6 +20,8 @@ files:
   - tests/integration_overrides.rs
   - tests/fixtures/
 symbols:
+  - declared_suffixes
+  - CheckedGrid::turn_if_upside_down
   - TomlStrategy
   - TomlStrategy::parse
   - SchemaConfig
@@ -270,6 +272,10 @@ IHM : Pass 1 (AnalysisScreen : run_before_split) ou Load (setup.rs : persistence
   Avant #117 la longueur était oubliée : `unit` sortait en `VARCHAR(1)`, et la Pass 2 mettait à `NULL` toute unité de
   plus d'une lettre (vérifié sur 20 000 lignes OFF : 148 035 unités perdues sur 286 615). Les colonnes tableau PG et
   `JSONB` restent sur la table d'identité : la Pass 2 n'envoie au pivot que des valeurs simples (ni objets ni tableaux).
+- **Ce que `--suggest` écrit dans `suffix_columns`, `declared_suffixes` doit le relire tel quel** (#213). Un tiret bas est
+  ajouté devant un suffixe qui commence par une minuscule ou un chiffre (`unit` → `_unit`), après un préfixe qui ne
+  finit ni par un tiret bas ni par `-` ; `-kcal`, `Min` (camelCase) et `min-` sont lus tels quels. Une grille à l'envers en
+  camelCase n'est donc jamais proposée : son préfixe `min` se relirait `min_` (`CheckedGrid::turn_if_upside_down`).
 - **`flatten` n'aplatit qu'un objet simple (#170).** `apply_flatten` copie les colonnes de l'enfant dans le parent,
   qui les lit dans l'objet de sa clé, puis retire l'enfant et toutes les tables sous lui. Avant #170, un tableau
   d'objets donnait une colonne toujours `NULL`, une table `Jsonb` une colonne `data` `NULL`, et les tables filles de

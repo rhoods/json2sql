@@ -2287,3 +2287,81 @@ async fn test_confirmed_suffix_grid_comes_before_the_groups() {
     })
     .await;
 }
+
+// ---------------------------------------------------------------------------
+// #213 — une grille en camelCase (`tempMin`, `tempMax`, `tempAvg`…) se détecte et s'importe
+// Fixture : `w` a 7 bases × `Min`, `Max`, `Avg`, et `stationName` : 22 colonnes, aucune grille sur `_`.
+// Attendu : `t_w_pivot (name, avg, max, min)`, une ligne par base et par objet ; `stationName` reste dans `t_w`.
+// ---------------------------------------------------------------------------
+#[tokio::test]
+async fn test_camel_case_suffix_grid_is_imported() {
+    common::with_schema_url(|client, schema, url| async move {
+        let path = common::fixture("camel_grid.jsonl");
+        let p1_config = pass1::runner::Pass1Config {
+            root_table: "t".to_string(),
+            registry: RegistryConfig::standard(std::collections::HashSet::new()),
+            num_workers: None,
+        };
+        let mut p1 = pass1::runner::run_before_split(&path, &p1_config, None).unwrap();
+        let (_, warnings) = json2sql::schema::grouping::auto::split_with_groups(
+            &mut p1.schemas,
+            &mut p1.stats,
+            &p1.samples,
+            None,
+            &p1_config.registry,
+            (true, &[]),
+            true,
+        );
+        assert_eq!(warnings, []);
+        let shape: Vec<(String, Vec<String>)> = p1
+            .schemas
+            .iter()
+            .map(|s| {
+                let cols = s.data_columns().map(|c| c.name.clone()).collect();
+                (s.name.clone(), cols)
+            })
+            .collect();
+        let expect = |name: &str, cols: &[&str]| {
+            (
+                name.to_string(),
+                cols.iter().map(|c| (*c).to_string()).collect::<Vec<_>>(),
+            )
+        };
+        assert_eq!(
+            shape,
+            [
+                expect("t", &["id"]),
+                expect("t_w", &["stationname"]),
+                expect("t_w_pivot", &["name", "avg", "max", "min"]),
+            ]
+        );
+
+        let schemas = p1.schemas;
+        db::ddl::create_tables_no_constraints(&client, &schemas, &schema, false, None)
+            .await
+            .unwrap();
+        let p2 = pass2::runner::run(
+            &path,
+            &schemas,
+            &client,
+            &url,
+            &common::pass2_config("t", &schema),
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(p2.anomaly_collector.total_anomalies(), 0);
+        assert!(p2.constraint_warnings.is_empty(), "{:?}", p2.constraint_warnings);
+        assert_eq!(common::row_count(&client, &schema, "t_w_pivot").await, 1400);
+        let row = client
+            .query_one(
+                &format!("SELECT min, max, avg FROM \"{schema}\".\"t_w_pivot\" p JOIN \"{schema}\".\"t_w\" w ON p.j2s_t_w_id = w.j2s_id JOIN \"{schema}\".\"t\" t ON w.j2s_t_id = t.j2s_id WHERE t.id = 3 AND p.name = 'wind'"),
+                &[],
+            )
+            .await
+            .unwrap();
+        assert_eq!((row.get::<_, i32>(0), row.get::<_, i32>(1)), (4, 14));
+        assert!((row.get::<_, f64>(2) - 9.5).abs() < 1e-9);
+    })
+    .await;
+}

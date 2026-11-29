@@ -238,6 +238,15 @@ CREATE TABLE products_nutrients_pivot (
 - `value` n'existe que si l'objet a des clés sans suffixe (`calories` seul). Si la grille a aussi un suffixe `_value`,
   c'est lui qui remplit `value` (`fat_value`), et la clé sans suffixe (`fat`) remplit `bare_value` (#199).
 - Une clé va au suffixe le plus long qui la termine : `fat_prepared_100g` va dans `prepared_100g`, pas dans `_100g`.
+- Les clés se coupent sur `_`. Une table où `_` ne trouve aucune grille est essayée aussi sur `-` et sur les
+  frontières camelCase (#213) : `tempMin`, `tempMax`, `windMin`… donnent `name, min, max` ; `energy-kcal`,
+  `energy-kj`… donnent `name, kcal, kj`. Une table qui a une grille sur `_` la garde telle quelle
+  (`saturated-fat_100g` reste sous `_100g`). Un suffixe camelCase ne termine une clé qu'à une frontière : `Min`
+  coupe `tempMin`, pas `ADMin`. Deux suffixes qui donnent le même nom de colonne (`_min` et `Min`) prennent `min` et
+  `min_2`.
+- Dans le TOML, un `_` est ajouté devant un suffixe qui commence par une minuscule ou un chiffre (`unit` devient
+  `_unit`) ; un suffixe qui commence par `-` ou par une majuscule est lu tel quel (`-kcal`, `Min`, #213 ; avant, `Min`
+  devenait `_Min`).
 - La grille du TOML passe avant le split : une table large et creuse qui a une grille garde ses colonnes de suffixes.
 
 **Les parties en début de clé (`prefix_columns`, #199).** Pour `min_temperature`, `max_temperature`, `min_wind`… les
@@ -249,7 +258,8 @@ prefix_columns = ["min_", "max_", "avg_"]
 ```
 
 donne `meteo_pivot (name, min, max, avg)`, une ligne par mesure (`name = 'temperature'`). Un `_` est ajouté à la fin
-d'un préfixe qui n'en a pas (`min` devient `min_`). Avec `suffix_columns` dans la même section, `suffix_columns`
+d'un préfixe qui n'en a pas (`min` devient `min_`) ; un préfixe qui finit par `-` est lu tel quel (`min-`, #213). Une grille
+à l'envers en camelCase (`minTemp`, `maxTemp`…) n'est pas proposée : `min` se relirait `min_`. Avec `suffix_columns` dans la même section, `suffix_columns`
 s'applique et `prefix_columns` est ignoré, avec un avertissement.
 
 **La proposer.** `--suggest FICHIER` cherche une grille dans chaque table d'au moins 20 colonnes de données et l'écrit

@@ -6,15 +6,18 @@
 //! base to produce a [`SuffixSchema`] and the keys of the grid (#163).
 //!
 //! Fonctions :
-//! - fn `build_suffix_to_bases` — énumère les découpages (base, suffixe) candidats sur `_`.
+//! - fn `build_suffix_to_bases` — énumère les découpages (base, suffixe) candidats sur `_`, ou aussi sur `-` et les frontières camelCase (#213).
+//! - fn `split_points` — positions où une clé se coupe en base et suffixe : `_`, et en plus `-` et camelCase sur demande (#213).
 //! - fn `assign_keys` — attribue chaque clé à la partie la plus longue qui la termine (ou la commence, #199).
-//! - fn `detect_suffix_schema` — détecte automatiquement la grille bases × suffixes et ses clés.
+//! - fn `detect_suffix_schema` — détecte automatiquement la grille bases × suffixes et ses clés : sur `_`, puis sur `-` et camelCase si `_` n'en trouve pas (#213).
+//! - fn `detect_with` — la détection pour un jeu de points de coupe.
 //! - fn `grid_keys` — clés nues et clés de la grille d'une attribution.
 //! - fn `retained_assignment` — attribution des clés aux suffixes d'une seule grille, chacun avec assez de bases.
 //! - fn `one_grid` — les suffixes d'une grille : ceux dont les bases sont celles de la grille (#199).
 //! - fn `build_suffix_cols_and_value_type` — construit les `SuffixColumn` + type de la colonne `value` de base.
 //! - fn `widest_type` — type le plus large des clés observées (`TEXT` s'il n'y en a pas).
 //! - fn `suffix_col_name` — nom de colonne d'un suffixe ou d'un préfixe (`norm_name` pour `name`).
+//! - fn `dedupe_col_names` — rend uniques les noms de colonnes de deux parties qui se nettoient pareil (`_min`, `Min`, #213).
 //! - fn `declared_suffixes` — les `suffix_columns` (ou `prefix_columns`) d'une config TOML, avec leur `_` côté base.
 //! - fn `build_suffix_schema_from_list` — variante explicite (TOML `suffix_columns` ou `prefix_columns`) : parties déclarées et clés de la grille.
 
@@ -32,13 +35,14 @@ pub const SUFFIX_MIN_COVERAGE: f64 = 0.3;
 /// (`en:celery_seed`, `en:mustard_seed`) invent a `_seed` suffix (#163).
 const MIN_BASES: usize = 3;
 
-/// Every (base, suffix) split of the keys on `_`, as suffix → set of bases.
-fn build_suffix_to_bases(all_keys: &[&str]) -> HashMap<String, HashSet<String>> {
+/// Every (base, suffix) split of the keys on `_` (and on `-` and camelCase boundaries when `more`, #213), as suffix
+/// → set of bases.
+fn build_suffix_to_bases(all_keys: &[&str], more: bool) -> HashMap<String, HashSet<String>> {
     let mut suffix_to_bases: HashMap<String, HashSet<String>> = HashMap::new();
     for &key in all_keys {
-        for (pos, _) in key.char_indices().filter(|(_, c)| *c == '_') {
+        for pos in split_points(key, more) {
             let base = &key[..pos];
-            let suffix = &key[pos..]; // includes the leading `_`
+            let suffix = &key[pos..]; // includes the leading `_` or `-`; a camelCase part starts with its capital
             if !base.is_empty() && suffix.len() > 1 {
                 suffix_to_bases
                     .entry(suffix.to_string())
@@ -48,6 +52,18 @@ fn build_suffix_to_bases(all_keys: &[&str]) -> HashMap<String, HashSet<String>> 
         }
     }
     suffix_to_bases
+}
+
+/// Byte positions where `key` splits into a base and a suffix: each `_`; with `more`, each `-` and each capital that
+/// follows a lower-case letter or a digit (`temp|Min`, not `AD|Min`).
+fn split_points(key: &str, more: bool) -> impl Iterator<Item = usize> + '_ {
+    let mut prev: Option<char> = None;
+    key.char_indices().filter_map(move |(pos, c)| {
+        let camel =
+            prev.is_some_and(|p| p.is_lowercase() || p.is_ascii_digit()) && c.is_uppercase();
+        prev = Some(c);
+        (c == '_' || (more && (c == '-' || camel))).then_some(pos)
+    })
 }
 
 /// Part → keys that have it at the `side` end, each key under the longest part with a non-empty base
@@ -75,14 +91,27 @@ pub fn assign_keys<'a>(
 /// keys it covers (suffixed keys and bare bases). The grid must cover `coverage_threshold` of the table's scalar
 /// columns.
 ///
+/// The keys split on `_` first; only when that finds no grid, on `-` and camelCase boundaries too (#213): a table
+/// with a grid on `_` keeps it as it was (`saturated-fat_100g` stays under `_100g`, not `-fat_100g`).
+///
 /// Returns `None` if no grid is found above threshold.
 #[must_use]
 pub fn detect_suffix_schema(
     observed: &ObservedKeys,
     coverage_threshold: f64,
 ) -> Option<(SuffixSchema, HashSet<String>)> {
+    detect_with(observed, coverage_threshold, false)
+        .or_else(|| detect_with(observed, coverage_threshold, true))
+}
+
+/// [`detect_suffix_schema`] for one set of split points: `more` adds `-` and camelCase to `_`.
+fn detect_with(
+    observed: &ObservedKeys,
+    coverage_threshold: f64,
+    more: bool,
+) -> Option<(SuffixSchema, HashSet<String>)> {
     let keys: Vec<&str> = observed.keys().map(String::as_str).collect();
-    let assigned = retained_assignment(&keys);
+    let assigned = retained_assignment(&keys, more);
     if assigned.is_empty() {
         return None;
     }
@@ -123,8 +152,8 @@ fn grid_keys<'a>(
 /// Assignment of the keys to the suffixes of one grid (see [`one_grid`]), each suffix with `MIN_BASES` bases.
 /// Assigning keys to their longest suffix can leave a shorter one with too few bases, and dropping a suffix moves
 /// its keys: the keys are assigned again until nothing changes (the set of suffixes only shrinks).
-fn retained_assignment<'a>(keys: &[&'a str]) -> BTreeMap<String, Vec<&'a str>> {
-    let mut suffixes: Vec<String> = build_suffix_to_bases(keys)
+fn retained_assignment<'a>(keys: &[&'a str], more: bool) -> BTreeMap<String, Vec<&'a str>> {
+    let mut suffixes: Vec<String> = build_suffix_to_bases(keys, more)
         .into_iter()
         .filter(|(_, bases)| bases.len() >= MIN_BASES)
         .map(|(suffix, _)| suffix)
@@ -178,7 +207,7 @@ fn build_suffix_cols_and_value_type(
     bare: &[&str],
     columns: &ObservedKeys,
 ) -> (Vec<SuffixColumn>, PgType) {
-    let suffix_cols = assigned
+    let mut suffix_cols: Vec<SuffixColumn> = assigned
         .iter()
         .map(|(suffix, keys)| SuffixColumn {
             suffix: suffix.clone(),
@@ -186,6 +215,7 @@ fn build_suffix_cols_and_value_type(
             pg_type: widest_type(keys.iter().filter_map(|k| columns.get(*k))),
         })
         .collect();
+    dedupe_col_names(&mut suffix_cols);
     let value_type = widest_type(bare.iter().filter_map(|k| columns.get(*k)));
     (suffix_cols, value_type)
 }
@@ -204,11 +234,27 @@ fn widest_type<'a>(keys: impl Iterator<Item = &'a ColumnStats>) -> PgType {
         .unwrap_or(PgType::Text)
 }
 
-/// Column name of a suffix or a prefix: the part without its `_` (`_unit`, `min_`), as an identifier. A part that
+/// Two parts that give the same column name (`_min` and `Min`, #213) get `_2`, `_3`… after the first: PostgreSQL
+/// refuses two columns of one name.
+fn dedupe_col_names(cols: &mut [SuffixColumn]) {
+    let mut taken: HashSet<String> = HashSet::new();
+    for col in cols {
+        let mut name = col.col_name.clone();
+        let mut n = 2;
+        while !taken.insert(name.clone()) {
+            name = format!("{}_{n}", col.col_name);
+            n += 1;
+        }
+        col.col_name = name;
+    }
+}
+
+/// Column name of a suffix or a prefix: the part without its `_` or `-` (`_unit`, `min_`, `-kcal`), as an identifier;
+/// a camelCase part is lower-cased (`Min` → `min`, #213). A part that
 /// starts with a digit keeps a leading `_` (`_100g`, not the opaque `c_100g`). `name` would clash
 /// with the pivot's own column: `norm_name`. `value` stays: the bare keys then take `bare_value` (#199).
 fn suffix_col_name(suffix: &str) -> String {
-    let bare = suffix.trim_matches('_');
+    let bare = suffix.trim_matches(|c| c == '_' || c == '-');
     let s = sanitize_identifier(bare);
     match s.as_str() {
         "name" => "norm_name".to_string(),
@@ -221,14 +267,17 @@ fn suffix_col_name(suffix: &str) -> String {
 }
 
 /// The `suffix_columns` (or `prefix_columns`) of a TOML config as parts: the `_` on the side of the base is added
-/// when missing (`unit` → `_unit`, `min` → `min_`).
+/// when missing (`unit` → `_unit`, `min` → `min_`). A suffix that starts with `-` or a capital (`-kcal`, `Min`,
+/// #213) and a prefix that ends with `-` are taken as they are: `--suggest` writes them so.
 #[must_use]
 pub fn declared_suffixes(suffix_list: &[String], side: GridSide) -> Vec<String> {
     suffix_list
         .iter()
         .map(|s| match side {
-            GridSide::Suffix if !s.starts_with('_') => format!("_{s}"),
-            GridSide::Prefix if !s.ends_with('_') => format!("{s}_"),
+            GridSide::Suffix if s.starts_with(|c: char| c.is_lowercase() || c.is_ascii_digit()) => {
+                format!("_{s}")
+            }
+            GridSide::Prefix if !s.ends_with(['_', '-']) => format!("{s}_"),
             _ => s.clone(),
         })
         .collect()
@@ -248,7 +297,7 @@ pub fn build_suffix_schema_from_list(
     let keys: Vec<&str> = columns.keys().map(String::as_str).collect();
     let assigned = assign_keys(&keys, &suffixes, side);
     let (bare, grid) = grid_keys(&keys, &assigned, side);
-    let suffix_cols = suffixes
+    let mut suffix_cols: Vec<SuffixColumn> = suffixes
         .iter()
         .map(|suffix| SuffixColumn {
             suffix: suffix.clone(),
@@ -262,6 +311,7 @@ pub fn build_suffix_schema_from_list(
             ),
         })
         .collect();
+    dedupe_col_names(&mut suffix_cols);
     let value_type = widest_type(bare.iter().filter_map(|k| columns.get(*k)));
     let schema = SuffixSchema {
         suffix_cols,
@@ -569,5 +619,85 @@ mod tests {
         rare.observe(&serde_json::json!("10000000000000000000"));
         let keys = [stat_of("a", &make_float_tracker()), stat_of("b", &rare)];
         assert_eq!(widest_type(keys.iter()), PgType::DoublePrecision);
+    }
+
+    #[test]
+    fn camel_case_keys_form_a_grid_when_underscores_find_none() {
+        // #213: `tempMin`, `tempMax`… of a JavaScript API.
+        let cols = grid(
+            &["temp", "wind", "humidity", "pressure"],
+            &["Min", "Max", "Avg"],
+        );
+        assert_eq!(suffixes_of(cols), ["Avg", "Max", "Min"]);
+    }
+
+    #[test]
+    fn dashed_keys_form_a_grid_when_underscores_find_none() {
+        let cols = grid(&["energy", "power", "heat"], &["-kcal", "-kj"]);
+        assert_eq!(suffixes_of(cols), ["-kcal", "-kj"]);
+    }
+
+    #[test]
+    fn a_grid_on_underscores_keeps_its_dashed_bases() {
+        // OFF `nutriments`: `saturated-fat_100g` stays under `_100g`, not `-fat_100g`.
+        let mut cols = grid(
+            &[
+                "saturated-fat",
+                "trans-fat",
+                "monounsaturated-fat",
+                "sugars",
+            ],
+            &["", "_100g", "_unit"],
+        );
+        cols.extend(grid(&["iron", "salt"], &["", "_100g", "_unit"]));
+        assert_eq!(suffixes_of(cols), ["_100g", "_unit"]);
+    }
+
+    #[test]
+    fn a_camel_case_suffix_only_ends_a_key_at_a_boundary() {
+        assert_eq!(GridSide::Suffix.base_of("tempMin", "Min"), Some("temp"));
+        assert_eq!(GridSide::Suffix.base_of("ADMin", "Min"), None);
+        assert_eq!(GridSide::Suffix.base_of("temp2Min", "Min"), Some("temp2"));
+        assert_eq!(GridSide::Suffix.base_of("fat_100g", "_100g"), Some("fat"));
+    }
+
+    #[test]
+    fn camel_case_and_dashed_parts_read_back_from_the_toml_as_written() {
+        let parts = |l: &[&str], side| {
+            declared_suffixes(
+                &l.iter().map(|s| (*s).to_string()).collect::<Vec<_>>(),
+                side,
+            )
+        };
+        assert_eq!(
+            parts(
+                &["unit", "100g", "_serving", "-kcal", "Min"],
+                GridSide::Suffix
+            ),
+            ["_unit", "_100g", "_serving", "-kcal", "Min"]
+        );
+        assert_eq!(
+            parts(&["min", "max_", "avg-"], GridSide::Prefix),
+            ["min_", "max_", "avg-"]
+        );
+        assert_eq!(suffix_col_name("-kcal"), "kcal");
+        assert_eq!(suffix_col_name("-100g"), "_100g");
+        assert_eq!(suffix_col_name("Min"), "min");
+    }
+
+    #[test]
+    fn two_parts_of_one_column_name_get_distinct_names() {
+        let observed = entry_of(grid(&["a", "b", "c"], &["_min", "Min"]));
+        let (schema, _) = build_suffix_schema_from_list(
+            &["_min".to_string(), "Min".to_string()],
+            GridSide::Suffix,
+            &observed,
+        );
+        let names: Vec<&str> = schema
+            .suffix_cols
+            .iter()
+            .map(|c| c.col_name.as_str())
+            .collect();
+        assert_eq!(names, ["min", "min_2"]);
     }
 }
