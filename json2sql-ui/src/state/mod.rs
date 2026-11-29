@@ -803,10 +803,11 @@ impl AppState {
 
     /// Apply a `WorkerResult` read from the result file after an unexpected EOF.
     ///
-    /// If status is `"success"`, synthesises a `Pass2Done` event so the UI shows the
-    /// success banner. Otherwise, pushes an error log line.
+    /// On success, synthesises a `Pass2Done` event so the UI shows the success banner. Otherwise, pushes a log
+    /// line, which tells a cancelled import from a failed one (#119).
     pub fn apply_worker_result(&mut self, result: json2sql::ipc::WorkerResult) {
-        if result.status == "success" {
+        use json2sql::ipc::WorkerStatus;
+        if result.status == WorkerStatus::Success {
             self.apply_progress_event(ProgressEvent::Pass2Done {
                 total_rows: result.total_rows,
                 anomaly_count: result.anomaly_count,
@@ -814,12 +815,15 @@ impl AppState {
                 anomaly_dir: None,
             });
         } else {
-            let msg = result
-                .message
-                .unwrap_or_else(|| format!("status: {}", result.status));
+            let what = if result.status == WorkerStatus::Cancelled {
+                "Import annulé"
+            } else {
+                "Import en erreur"
+            };
+            let msg = result.message.unwrap_or_default();
             self.import
                 .pass2_progress
-                .push_log(format!("Import terminé (hors-connexion) : {msg}"));
+                .push_log(format!("{what} (hors-connexion) : {msg}"));
         }
     }
 

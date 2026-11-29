@@ -8,7 +8,7 @@
 //! - fn `spawn_signal_cancel` — SIGTERM / SIGINT / SIGHUP déclenchent l'annulation propre de l'import.
 //! - fn `bind_socket` — lie un `UnixListener` (supprime un socket obsolète existant) ; variante non-Unix retourne une erreur `Unsupported`.
 //! - fn `write_result` — écrit le `WorkerResult` de façon atomique (fichier temporaire + rename).
-//! - fn `main` — parse la config, acquiert le lock, lance `serve::serve_connections` et `pipeline::run_pipeline` en parallèle, écrit le résultat, annule proprement à la fin.
+//! - fn `main` — parse la config, acquiert le lock, lance `serve::serve_connections` et `pipeline::run_pipeline` en parallèle, écrit le résultat, annule proprement à la fin, supprime le socket (#122).
 
 use std::sync::Arc;
 
@@ -183,6 +183,8 @@ async fn main() {
 
         cancel.cancel(); // stop serve loop (and any remaining connection handlers)
         serve_handle.await.ok();
+        // Nobody can connect any more: the socket would only pile up in the temp dir (#122).
+        let _ = std::fs::remove_file(&cfg.socket_path);
     }
     #[cfg(not(unix))]
     {
@@ -199,31 +201,7 @@ async fn main() {
 #[cfg_attr(test, allow(clippy::disallowed_methods))]
 mod tests {
     use super::*;
-    use json2sql::ipc::new_socket_path;
-    use std::path::PathBuf;
-
-    fn minimal_config(socket_path: PathBuf, result_file: PathBuf) -> WorkerConfig {
-        WorkerConfig {
-            source_file: PathBuf::from("/tmp/data.json"),
-            root_table: "root".to_string(),
-            pg_host: "localhost".to_string(),
-            pg_port: 5432,
-            pg_database: "mydb".to_string(),
-            pg_user: "user".to_string(),
-            pg_schema: "public".to_string(),
-            schemas: vec![],
-            drop_existing: false,
-            anomaly_dir: None,
-            pass2_parallel: 4,
-            import_limit: None,
-            verbose_logs: false,
-            hint_format: None,
-            skip_constraints: false,
-            tune_wal: false,
-            socket_path,
-            result_file,
-        }
-    }
+    use json2sql::ipc::WorkerStatus;
 
     #[test]
     fn lockfile_path_uses_temp_dir() {
@@ -258,7 +236,7 @@ mod tests {
         let dir = std::env::temp_dir();
         let dest = dir.join(format!("json2sql-result-{}.json", uuid::Uuid::now_v7()));
         let result = WorkerResult {
-            status: "success".to_string(),
+            status: WorkerStatus::Success,
             total_rows: 42,
             anomaly_count: 1,
             constraint_warning_count: 0,
@@ -268,7 +246,7 @@ mod tests {
         assert!(dest.exists(), "result file must exist");
         let content = std::fs::read_to_string(&dest).expect("read back");
         let back: WorkerResult = serde_json::from_str(&content).expect("deserialize");
-        assert_eq!(back.status, "success");
+        assert_eq!(back.status, WorkerStatus::Success);
         assert_eq!(back.total_rows, 42);
         let _ = std::fs::remove_file(&dest);
     }
@@ -282,7 +260,7 @@ mod tests {
         ));
         let tmp = dest.with_extension("tmp");
         let result = WorkerResult {
-            status: "error".to_string(),
+            status: WorkerStatus::Error,
             total_rows: 0,
             anomaly_count: 0,
             constraint_warning_count: 0,
@@ -305,7 +283,7 @@ mod tests {
             uuid::Uuid::now_v7()
         ));
         let r1 = WorkerResult {
-            status: "error".to_string(),
+            status: WorkerStatus::Error,
             total_rows: 0,
             anomaly_count: 0,
             constraint_warning_count: 0,
@@ -313,7 +291,7 @@ mod tests {
         };
         write_result(&dest, &r1).expect("first write");
         let r2 = WorkerResult {
-            status: "success".to_string(),
+            status: WorkerStatus::Success,
             total_rows: 99,
             anomaly_count: 0,
             constraint_warning_count: 0,
@@ -322,7 +300,7 @@ mod tests {
         write_result(&dest, &r2).expect("second write");
         let content = std::fs::read_to_string(&dest).expect("read back");
         let back: WorkerResult = serde_json::from_str(&content).expect("deserialize");
-        assert_eq!(back.status, "success");
+        assert_eq!(back.status, WorkerStatus::Success);
         assert_eq!(back.total_rows, 99);
         let _ = std::fs::remove_file(&dest);
     }
@@ -362,28 +340,5 @@ mod tests {
             .await
             .expect("client connect must succeed");
         let _ = std::fs::remove_file(&path);
-    }
-
-    #[test]
-    fn into_pass2_config_maps_fields_correctly() {
-        let socket = new_socket_path();
-        let result = std::env::temp_dir().join("result.json");
-        let cfg = WorkerConfig {
-            pass2_parallel: 8,
-            import_limit: Some(500),
-            skip_constraints: true,
-            tune_wal: false,
-            verbose_logs: true,
-            pg_schema: "myschema".to_string(),
-            root_table: "myroot".to_string(),
-            ..minimal_config(socket, result)
-        };
-        let p2 = cfg.into_pass2_config();
-        assert_eq!(p2.parallel, 8);
-        assert_eq!(p2.limit, Some(500));
-        assert!(p2.skip_constraints);
-        assert!(p2.verbose);
-        assert_eq!(p2.pg_schema, "myschema");
-        assert_eq!(p2.root_table, "myroot");
     }
 }

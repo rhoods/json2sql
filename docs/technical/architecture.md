@@ -56,7 +56,7 @@ Avec `--suggest` (incompatible avec `--group-columns`), `main.rs` appelle `pipel
 
 ## `src/ipc.rs`
 
-Protocole entre l'IHM (`json2sql-ui`) et le processus `json2sql-worker` : config envoyée en JSON sur stdin, commandes sur socket Unix, résultat final écrit sur disque. Les sockets Unix ne sont pas disponibles sous Windows : le worker y renvoie une erreur `Unsupported`, l'IHM est donc **Linux/macOS uniquement**. La CLI, elle, est testée en CI sous Linux, macOS et Windows.
+Protocole entre l'IHM (`json2sql-ui`) et le processus `json2sql-worker` : config envoyée en JSON sur stdin, commandes sur socket Unix, résultat final écrit sur disque. Commande (`Command`, aujourd'hui `cancel`) et statut de fin (`WorkerStatus` : succès, erreur ou annulé) sont des enums, partagés par les deux binaires (#119). Le fichier résultat se déduit du socket par `result_path` ; le worker supprime son socket en sortant, l'IHM le fichier résultat une fois lu ou inutile (#122). `test_worker_config` (feature `test-support`) est la seule `WorkerConfig` des tests (#123). Détails : [../guides/worker-ipc.md](../guides/worker-ipc.md). Les sockets Unix ne sont pas disponibles sous Windows : le worker y renvoie une erreur `Unsupported`, l'IHM est donc **Linux/macOS uniquement**. La CLI, elle, est testée en CI sous Linux, macOS et Windows.
 
 ---
 

@@ -37,7 +37,7 @@ Règles :
 |---|---|
 | `main.rs` | Point d'entrée CLI : parse les arguments, gère `inspect`, construit `PipelineConfig` |
 | `pipeline.rs` | `run_pipeline()` indépendant de clap : stdin → Pass 1 → overrides TOML → dry-run ou Pass 2 → rapport |
-| `ipc.rs` | Protocole IHM ↔ worker (config JSON sur stdin, socket Unix, résultat sur disque) — Linux/macOS uniquement |
+| `ipc.rs` | Protocole IHM ↔ worker (config JSON sur stdin, socket Unix, résultat sur disque, `result_path`) — Linux/macOS uniquement |
 | `lib.rs` | Déclare tous les modules publics (nécessaire pour les tests d'intégration dans `tests/`) |
 | `cli.rs` | Définit la struct `Cli` via `clap` — tous les flags et options de la commande |
 | `error.rs` | Enum `J2sError` et alias `Result<T>` utilisés dans tout le projet |
@@ -188,9 +188,9 @@ Process worker séparé : exécute le pipeline d'import (Pass 2) hors du process
 
 | Fichier | Rôle |
 |---|---|
-| `main.rs` | Point d'entrée : lit la config sur stdin, verrouille le lockfile, sert le socket en parallèle du pipeline |
-| `pipeline.rs` | `run_pipeline()` — connexion PG → DDL → Pass 2 → `WorkerResult`, relaie les événements vers `ImportSummary` |
-| `serve.rs` | Sert le socket Unix : diffuse historique + événements en direct, traduit `{"cmd":"cancel"}` |
+| `main.rs` | Point d'entrée : lit la config sur stdin, verrouille le lockfile, sert le socket en parallèle du pipeline, écrit le résultat, supprime le socket en sortant |
+| `pipeline.rs` | `run_pipeline()` — connexion PG → DDL → Pass 2 → `WorkerResult` (succès, erreur ou annulé), relaie les événements vers `ImportSummary` |
+| `serve.rs` | Sert le socket Unix : diffuse historique + événements en direct, traduit la commande `cancel` (`Command::Cancel`) en annulation |
 | `summary.rs` | `ImportSummary` — état en mémoire de l'import (historique d'événements + notification) |
 
 ---
@@ -204,7 +204,7 @@ IHM desktop Dioxus (5 écrans du workflow d'import).
 | `main.rs` | Point d'entrée Dioxus : construit la fenêtre, route vers l'écran courant |
 | `state/` | `mod.rs` : `AppState`, état racine et traitement des `ProgressEvent` ; `selection.rs` : logique de sélection UI |
 | `config.rs` | Persistance de la config projet (`~/.config/json2sql/last_project.toml`, sans password) |
-| `worker_client.rs` | Client du worker subprocess : spawn, connexion socket, lecture des événements, détection de résumption |
+| `worker_client.rs` | Client du worker subprocess : spawn, connexion socket, lecture des événements, détection de résumption (et ménage des sockets et fichiers résultat orphelins) |
 | `theme.rs` | Charge le CSS embarqué (`assets/styles.css`) |
 
 ### `json2sql-ui/src/screens/`

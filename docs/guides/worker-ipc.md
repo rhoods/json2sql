@@ -18,8 +18,13 @@ symbols:
   - WorkerConfig
   - WorkerConfig::into_pass2_config
   - WorkerCommand
+  - WorkerCommand::to_line
+  - Command
   - WorkerResult
+  - WorkerStatus
   - new_socket_path
+  - result_path
+  - test_worker_config
   - lockfile_path
   - ProgressEvent
   - ProgressTracker
@@ -78,7 +83,7 @@ Trois canaux, chacun dans un seul sens :
 - **stdin** (IHM → worker) : `WorkerConfig` en JSON, une fois, puis fermé ; le mot de passe PostgreSQL passe à part,
   dans la variable d'environnement `J2S_PG_PASSWORD` ;
 - **socket Unix** : du worker vers l'IHM, les `ProgressEvent`, un par ligne JSON ; de l'IHM vers le worker, une
-  commande `WorkerCommand` (aujourd'hui seulement `{"cmd":"cancel"}`) ;
+  commande `WorkerCommand` (aujourd'hui seulement `Command::Cancel`, `{"cmd":"cancel"}` sur le fil) ;
 - **fichier résultat** (worker → IHM) : `WorkerResult`, écrit à la fin, lu par l'IHM seulement si le socket s'est fermé
   avant `Pass2Done`.
 
@@ -92,7 +97,7 @@ Trois canaux, chacun dans un seul sens :
 | Nouveau réglage de l'import envoyé par l'IHM | `WorkerConfig`, rempli dans `ImportScreen` ; lu dans `run_pipeline` ou `WorkerConfig::into_pass2_config` (§ 4) | oui pour le remplir, **non** pour le lire |
 | Nouvel événement de progression | `ProgressEvent`, son émission, `AppState::apply_progress_event` (§ 4) | oui pour l'IHM (un `match` sans cas par défaut) |
 | Nouvelle commande de l'IHM vers le worker | `handle_connection` (worker), l'envoi dans `ImportScreen` / `ResumeScreen` (§ 4) | **non** |
-| Nouveau statut ou donnée de fin | `WorkerResult`, rempli en fin de `run_pipeline`, lu par `AppState::apply_worker_result` | non pour `status` (une chaîne) |
+| Nouveau statut ou donnée de fin | `WorkerResult`, rempli en fin de `run_pipeline`, lu par `AppState::apply_worker_result` | oui pour `status` (`WorkerStatus`, #119) |
 | Étape du worker avant ou après la Pass 2 | `run_pipeline` ; le cœur de l'import est dans [pass2.md](pass2.md) | non |
 | Démarrage, verrou, socket | `main.rs` du worker : `LockfileGuard`, `bind_socket` ; côté IHM `spawn_worker`, `connect_with_retry` | non |
 | Annulation | `CancellationToken` (tokio-util), `spawn_signal_cancel` (worker) ; `WorkerKillHandle::terminate` (IHM) | non |
@@ -123,7 +128,7 @@ Les événements et ce qu'ils deviennent dans le protocole (leurs données : arc
 ```text
 IHM : ImportScreen
   ├─ is_lockfile_free (avertissement seulement)
-  ├─ new_socket_path → json2sql-<uuid>.sock ; fichier résultat = même nom en .json
+  ├─ new_socket_path → json2sql-<uuid>.sock ; fichier résultat = result_path (même nom en .json)
   └─ spawn_worker : lance json2sql-worker (à côté de l'exécutable de l'IHM),
        écrit WorkerConfig sur stdin puis le ferme, J2S_PG_PASSWORD en variable d'environnement,
        connect_with_retry (20 essais, 100 ms) → WorkerHandle (lecture / écriture du socket)
@@ -138,17 +143,19 @@ worker : main
   ├─ run_pipeline : connexion PG (10 s) → create_tables_no_constraints → run_interruptible (voir pass2.md)
   │      les ProgressEvent passent par un canal → ImportSummary::push
   ├─ write_result (fichier .tmp puis renommage)
-  └─ CancellationToken annulé : fin de serve_connections, sortie
+  └─ CancellationToken annulé : fin de serve_connections, suppression du socket, sortie
 
 IHM : boucle d'ImportScreen
   ├─ SocketEventReader::next_event → lot appliqué toutes les 200 ms par AppState::apply_progress_event
   ├─ EOF ou erreur sans Pass2Done → reconnexion (10 fois au plus), les `seen` premiers événements rejoués sont sautés
-  └─ socket parti sans Pass2Done → lit le fichier résultat → AppState::apply_worker_result
+  ├─ socket parti sans Pass2Done → lit le fichier résultat → AppState::apply_worker_result
+  └─ worker sorti (10 s d'attente au plus) → suppression du fichier résultat
 
-Annulation (bouton Cancel) : {"cmd":"cancel"} sur le socket ET WorkerKillHandle::terminate
+Annulation (bouton Cancel) : Command::Cancel sur le socket ET WorkerKillHandle::terminate
   (SIGTERM, puis SIGKILL 2 min après) ; l'IHM revient tout de suite à l'écran de départ.
 Reprise : main.rs de l'IHM → find_active_socket → ResumeScreen → « Reprendre » (ImportScreen sur ce socket)
-  ou « Abandonner » ({"cmd":"cancel"}, puis suppression du socket et du fichier résultat).
+  ou « Abandonner » (Command::Cancel, puis suppression du socket et du fichier résultat).
+  find_active_socket supprime aussi les fichiers résultat restés d'un autre worker.
 ```
 
 ## 3. Invariants et pièges
@@ -162,18 +169,20 @@ Reprise : main.rs de l'IHM → find_active_socket → ResumeScreen → « Repren
 - **Un import en échec n'envoie pas de `Pass2Done`.** L'IHM l'apprend par le fichier résultat. D'où l'ordre dans
   `main.rs` du worker : `write_result` **avant** l'annulation qui ferme les connexions. Dans l'autre ordre, l'IHM lit un fichier
   absent et affiche « Worker disparu avant la fin de l'import ».
-- **`"cancelled"` n'est jamais écrit.** Le commentaire de `WorkerResult` annonce `"success"`, `"error"` ou
-  `"cancelled"`, mais `run_pipeline` range toute erreur, annulation comprise, en `"error"` (message
-  « Invalid input: Pass 2 interrupted » ou « cancelled »). `AppState::apply_worker_result` ne teste que `"success"`.
-  Un nouveau statut compile partout et tombe dans « erreur » côté IHM.
-- **La commande d'annulation est écrite en dur, deux fois.** L'IHM n'utilise pas `WorkerCommand` : elle écrit le texte
-  `{"cmd":"cancel"}` dans `ImportScreen` et dans `ResumeScreen`. `handle_connection` ignore **en silence** une ligne
-  illisible ou une commande inconnue. Renommer le champ, ou changer la commande d'un seul côté, casse l'annulation par
-  le socket sans erreur (le SIGTERM de `WorkerKillHandle::terminate` la rattrape, sauf en reprise : voir plus bas).
-- **Socket et fichier résultat sont liés par leur nom.** Le worker reçoit les deux chemins dans `WorkerConfig`, mais
-  l'IHM en déduit l'un de l'autre (`with_extension("json")`, `with_extension("sock")`) à la reprise, à la
-  reconnexion et dans « Abandonner ». `find_active_socket` cherche `json2sql-*.sock` dans le dossier temporaire, la
-  forme que produit `new_socket_path`. Changer l'un de ces noms casse la reprise en silence.
+- **Commande et statut sont des enums** (`Command`, `WorkerStatus`, #119), sérialisés sous les noms d'avant
+  (`{"cmd":"cancel"}`, `"success"`, `"error"`, `"cancelled"`) : une IHM et un worker de versions voisines se
+  comprennent. L'IHM envoie la commande par `WorkerCommand::to_line`. `handle_connection` écrit sur stderr une ligne
+  qu'il ne comprend pas, au lieu de l'ignorer en silence.
+- **Annulé n'est pas une erreur.** `run_pipeline` rend `WorkerStatus::Cancelled` quand le `CancellationToken` est
+  annulé à la fin (commande `cancel` ou signal) : `main.rs` ne l'annule qu'**après** `run_pipeline`. L'annuler plus tôt
+  ferait passer toute erreur pour une annulation. L'IHM l'affiche à part (« Import annulé »).
+- **Socket et fichier résultat sont liés par leur nom.** Le worker reçoit les deux chemins dans `WorkerConfig` ; l'IHM
+  déduit le résultat du socket par `result_path`, seule fonction qui relie les deux (#122). `find_active_socket`
+  cherche `json2sql-*.sock` dans le dossier temporaire, la forme que produit `new_socket_path`.
+- **Les fichiers temporaires sont supprimés** (#122). Le worker supprime son socket en sortant ; l'IHM supprime le
+  fichier résultat une fois le worker sorti (elle attend 10 s au plus). Sans processus attaché (reprise) ou après une
+  annulation plus longue, le fichier reste : `find_active_socket` le supprime au démarrage suivant de l'IHM, comme
+  tout résultat qui n'est pas celui du worker actif (un seul worker à la fois).
 - **`find_active_socket` supprime les sockets qui ne répondent pas**, et ouvre une connexion sur chacun de ceux qui
   répondent : le worker y envoie son historique complet pour rien.
 - **La reconnexion compte les lignes.** Chaque connexion reçoit tout l'historique depuis le début ; l'IHM saute les
@@ -214,8 +223,8 @@ Les endroits prévus sont listés au § 1. Trois changements demandent des étap
 
 **Nouveau réglage dans `WorkerConfig`.**
 
-- [ ] le champ ; le compilateur signale le littéral d'`ImportScreen` et les trois de tests (`ipc.rs`, `main.rs` et
-  `pipeline.rs` du worker) ;
+- [ ] le champ ; le compilateur signale le littéral d'`ImportScreen` et celui des tests, `test_worker_config`
+  (`ipc.rs`, feature `test-support`, #123) ;
 - [ ] le lire : dans `WorkerConfig::into_pass2_config` s'il va à `Pass2Config` (voir [pass2.md](pass2.md) § 4), sinon
   dans `run_pipeline`. Rien ne signale un champ jamais lu ;
 - [ ] aucun secret dans `WorkerConfig` : elle passe en clair sur stdin ; un secret passe en variable d'environnement,
@@ -223,8 +232,8 @@ Les endroits prévus sont listés au § 1. Trois changements demandent des étap
 
 **Nouvelle commande de l'IHM vers le worker.**
 
-- [ ] la reconnaître dans `handle_connection` (comparaison de chaîne : une faute de frappe est ignorée en silence) ;
-- [ ] l'envoyer en sérialisant `WorkerCommand` plutôt qu'en recopiant un texte JSON ;
+- [ ] la variante dans `Command` ; le compilateur signale `handle_connection` ;
+- [ ] l'envoyer par `WorkerCommand::to_line` ;
 - [ ] l'envoi n'est possible que tant que la connexion est ouverte : pas après `Pass2Done` ;
 - [ ] un test dans `serve.rs`, sur le modèle de celui de l'annulation.
 
@@ -240,21 +249,17 @@ cargo build --workspace
 ```
 
 `cargo test --lib --bins` à la racine ne lance ni les tests du worker ni ceux de l'IHM : le workspace n'a pas de
-`default-members`, il faut `-p`. Aucun de ces tests ne demande PostgreSQL ; aucun ne lance le vrai binaire du worker
-de bout en bout : le chemin complet IHM → worker → PostgreSQL se vérifie à la main.
+`default-members`, il faut `-p`. Aucun de ces tests ne demande PostgreSQL. Le vrai binaire du worker est lancé de
+bout en bout par `cargo test -p json2sql-worker --features integration-tests --test tc_worker_e2e` (Docker) ; l'IHM
+elle-même se vérifie à la main.
 
 ## 6. Odeurs constatées
 
 Vues en écrivant la fiche, pas tranchées. Voir aussi #80 (annulation lente) et #72 (test du socket instable).
 
-1. **Protocole en chaînes** (#119). `WorkerCommand` porte une chaîne, `WorkerResult` un statut en chaîne ; la commande
-   d'annulation est recopiée en texte dans deux écrans ; `"cancelled"` est annoncé et jamais écrit. Des enums sérialisés
-   feraient signaler au compilateur chaque côté à modifier.
+1. ~~**Protocole en chaînes**~~ Réglé par #119 : `Command` et `WorkerStatus`.
 2. ~~**Messages perdus après `Pass2Done`**~~ Réglé par #120 : `Pass2Done` part après la remise en place des réglages.
 3. ~~**Deux usages de `Notify` à vérifier**~~ Réglé par #121 : `CancellationToken` de tokio-util remplace `CancelToken`,
    et `ImportSummary::push` réveille toutes les connexions.
-4. **Fichiers temporaires** (#122). Le chemin du résultat est déduit de celui du socket en trois endroits de l'IHM ; le
-   socket et le fichier résultat ne sont jamais supprimés après un import normal, seulement par « Abandonner » ou au
-   démarrage suivant de l'IHM (sockets seulement).
-5. **Tests recopiés** (#123). La `WorkerConfig` de test existe en trois copies (`ipc.rs`, `main.rs`, `pipeline.rs`), et
-   le test de `WorkerConfig::into_pass2_config` en deux (`ipc.rs`, `main.rs`).
+4. ~~**Fichiers temporaires**~~ Réglé par #122 : `result_path`, socket et résultat supprimés.
+5. ~~**Tests recopiés**~~ Réglé par #123 : `test_worker_config`, un seul test d'`into_pass2_config`.
