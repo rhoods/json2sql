@@ -76,3 +76,5 @@ harness = false
 
 [features]
 integration-tests = []
+# `ipc::test_worker_config` for the tests of the worker and the IHM (#123).
+test-support = []

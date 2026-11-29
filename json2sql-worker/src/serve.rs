@@ -11,7 +11,7 @@ use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::Mutex;
 
-use json2sql::ipc::WorkerCommand;
+use json2sql::ipc::{Command, WorkerCommand};
 
 use crate::summary::ImportSummary;
 use tokio_util::sync::CancellationToken;
@@ -62,11 +62,15 @@ async fn handle_connection(
         tokio::spawn(async move {
             let mut lines = BufReader::new(read_half).lines();
             while let Ok(Some(line)) = lines.next_line().await {
-                if let Ok(cmd) = serde_json::from_str::<WorkerCommand>(&line) {
-                    if cmd.cmd == "cancel" {
+                match serde_json::from_str::<WorkerCommand>(&line) {
+                    Ok(WorkerCommand {
+                        cmd: Command::Cancel,
+                    }) => {
                         cancel2.cancel();
                         return;
                     }
+                    // Said, not dropped: an IHM of another version would otherwise lose Cancel unseen (#119).
+                    Err(e) => eprintln!("json2sql-worker: unreadable socket command {line:?}: {e}"),
                 }
             }
         });
@@ -265,7 +269,11 @@ mod tests {
         ));
 
         let mut stream = UnixStream::connect(&path).await.expect("connect");
-        tokio::io::AsyncWriteExt::write_all(&mut stream, b"{\"cmd\":\"cancel\"}\n")
+        let line = WorkerCommand {
+            cmd: Command::Cancel,
+        }
+        .to_line();
+        tokio::io::AsyncWriteExt::write_all(&mut stream, &line)
             .await
             .expect("write cancel cmd");
 

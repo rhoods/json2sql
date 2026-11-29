@@ -17,7 +17,7 @@
 //! - fn `spawn_worker` — lance `json2sql-worker`, envoie la config sur stdin (password via `J2S_PG_PASSWORD`, jamais sérialisé), se connecte au socket
 //! - fn `connect_with_retry` — tente la connexion au socket avec ré-essais espacés
 //! - fn `is_lockfile_free` — vérifie (avisory) qu'aucun autre worker ne tient le lockfile global
-//! - fn `find_active_socket` — scanne `temp_dir()` pour un socket `json2sql-*.sock` actif, supprime les orphelins rencontrés (variante non-Unix retourne toujours `None`)
+//! - fn `find_active_socket` — scanne `temp_dir()` pour un socket `json2sql-*.sock` actif, supprime les sockets orphelins et les fichiers résultat d'un autre worker (#122) (variante non-Unix retourne toujours `None`)
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -31,7 +31,7 @@ pub struct WorkerHandle {
     /// Read half of the Unix socket — pass to `SocketEventReader`.
     #[cfg(unix)]
     pub read_half: tokio::net::unix::OwnedReadHalf,
-    /// Write half of the Unix socket — for sending commands (e.g. `{"cmd":"cancel"}`).
+    /// Write half of the Unix socket — for sending a `WorkerCommand` (`WorkerCommand::to_line`).
     #[cfg(unix)]
     pub write_half: tokio::net::unix::OwnedWriteHalf,
 }
@@ -252,38 +252,39 @@ pub fn is_lockfile_free() -> bool {
 /// Scan `temp_dir()` for `json2sql-*.sock` files and return the path of the first one
 /// that accepts a connection (i.e. has an active worker).
 ///
-/// Orphan socket files (file exists but no worker listening) are deleted during the scan.
+/// Orphan socket files (file exists but no worker listening) are deleted during the scan, and so is every result file
+/// but the active worker's: only one worker runs at a time, and a result is read only through its live socket (#122).
 /// Returns `None` if no active worker socket is found.
 #[cfg(unix)]
 pub async fn find_active_socket() -> Option<std::path::PathBuf> {
-    let dir = std::env::temp_dir();
-    let Ok(entries) = std::fs::read_dir(&dir) else {
-        return None;
-    };
+    let entries = std::fs::read_dir(std::env::temp_dir()).ok()?;
 
-    // Scan ALL matching files: delete every orphan, return the first active socket.
-    // Scanning all (rather than returning early) ensures orphan cleanup is complete
-    // even when an active socket is found first.
+    let (sockets, results): (Vec<_>, Vec<_>) = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with("json2sql-"))
+        })
+        .filter(|p| p.extension().is_some_and(|e| e == "sock" || e == "json"))
+        .partition(|p| p.extension().is_some_and(|e| e == "sock"));
+
+    // Probe ALL sockets: delete every orphan, return the first active one.
     let mut active: Option<std::path::PathBuf> = None;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let name = path
-            .file_name()
-            .map_or_default(|n| n.to_string_lossy().into_owned());
-        if !name.starts_with("json2sql-") || path.extension().is_none_or(|e| e != "sock") {
-            continue;
+    for path in sockets {
+        if tokio::net::UnixStream::connect(&path).await.is_ok() {
+            active.get_or_insert(path);
+        } else {
+            // Orphan — delete so it doesn't accumulate in temp_dir.
+            let _ = std::fs::remove_file(&path);
         }
-        match tokio::net::UnixStream::connect(&path).await {
-            Ok(_) => {
-                if active.is_none() {
-                    active = Some(path);
-                }
-            }
-            Err(_) => {
-                // Orphan — delete so it doesn't accumulate in temp_dir.
-                let _ = std::fs::remove_file(&path);
-            }
-        }
+    }
+    let kept = active.as_deref().map(json2sql::ipc::result_path);
+    for path in results
+        .iter()
+        .filter(|p| Some(p.as_path()) != kept.as_deref())
+    {
+        let _ = std::fs::remove_file(path);
     }
     active
 }
@@ -550,6 +551,17 @@ mod tests {
 
         // The orphan file should have been deleted.
         assert!(!path.exists(), "orphan socket file should be cleaned up");
+    }
+
+    /// A result file whose worker no longer listens is never read again: swept at start-up (#122).
+    #[tokio::test]
+    async fn find_active_socket_deletes_orphan_result_file() {
+        let path = json2sql::ipc::result_path(&probed_sock("orphan-result"));
+        std::fs::write(&path, b"{}").expect("create orphan result");
+
+        let _ = find_active_socket().await;
+
+        assert!(!path.exists(), "orphan result file should be cleaned up");
     }
 
     #[test]

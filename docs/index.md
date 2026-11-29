@@ -53,7 +53,7 @@ fiche ou avancer `verified_at`. `tests/guides_consistency.rs` vérifie en CI que
 | [guides/ihm.md](guides/ihm.md) | Modifier l'IHM (état, écrans, persistance du projet, styles) : où intervenir, tableau des écrans, pièges silencieux (réglage sauvé jamais relu, état gardé d'un fichier à l'autre, sélection par index, classes CSS), checklists écran et réglage |
 | [guides/pass1.md](guides/pass1.md) | Modifier la Pass 1 (lecture du fichier, observation des types, échantillon) : où intervenir, tableau des types inférés, pièges silencieux (fusion parallèle, ordre des colonnes, nouveau type qui devient `TEXT`), checklists statistique et type inféré |
 | [guides/pass2.md](guides/pass2.md) | Modifier la Pass 2 (parcours du JSON, écriture des lignes, COPY) : où intervenir, pièges silencieux (ordre des colonnes, tables et sinks sautés, colonnes générées), tests sans base avec `CaptureSink` |
-| [guides/worker-ipc.md](guides/worker-ipc.md) | Modifier le worker de l'IHM ou son protocole (config sur stdin, socket, fichier résultat) : où intervenir, événements `ProgressEvent` et leur rôle, pièges silencieux (fin du flux à `Pass2Done`, commande d'annulation en dur, reprise), points d'extension |
+| [guides/worker-ipc.md](guides/worker-ipc.md) | Modifier le worker de l'IHM ou son protocole (config sur stdin, socket, fichier résultat) : où intervenir, événements `ProgressEvent` et leur rôle, pièges silencieux (fin du flux à `Pass2Done`, annulé distinct d'une erreur, fichiers temporaires, reprise), points d'extension |
 
 ---
 

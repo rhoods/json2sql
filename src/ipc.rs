@@ -4,12 +4,17 @@
 //! Fonctions :
 //! - struct `WorkerConfig` — config envoyée par l'IHM au worker via stdin (JSON, sans mot de passe PG).
 //! - fn `WorkerConfig::into_pass2_config` — projette la config IPC vers `Pass2Config` (le mot de passe PG est résolu séparément, via `J2S_PG_PASSWORD`).
+//! - enum `Command` — les commandes du socket (`cancel`), typées pour que l'IHM et le worker ne divergent pas (#119).
 //! - struct `WorkerCommand` — commande envoyée par l'IHM au worker sur le socket (une ligne JSON).
+//! - fn `WorkerCommand::to_line` — la ligne JSON à écrire sur le socket (#119).
+//! - enum `WorkerStatus` — succès, erreur ou annulation (#119).
 //! - struct `WorkerResult` — résultat final écrit atomiquement dans `result_file` avant fermeture du socket.
 //! - fn `new_socket_path` — génère un chemin de socket Unix temporaire unique (UUID v7).
+//! - fn `result_path` — le fichier résultat d'un socket : seule règle qui relie les deux noms (#122).
+//! - fn `test_worker_config` — la `WorkerConfig` des tests, unique (feature `test-support`, #123).
 //! - fn `lockfile_path` — chemin du lockfile empêchant plusieurs workers concurrents.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::io::reader::JsonFormat;
 use crate::pass2::Pass2Config;
@@ -64,17 +69,44 @@ impl WorkerConfig {
     }
 }
 
+/// A command of the socket, `{"cmd":"cancel"}` on the wire.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Command {
+    /// Stop the import; Pass 2 puts back the `PostgreSQL` settings it changed.
+    Cancel,
+}
+
 /// Command sent by the UI to the worker on the socket (one JSON line).
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct WorkerCommand {
-    pub cmd: String,
+    pub cmd: Command,
+}
+
+impl WorkerCommand {
+    /// The JSON line to write on the socket, `\n` included.
+    #[must_use]
+    pub fn to_line(&self) -> Vec<u8> {
+        let mut line = serde_json::to_vec(self).unwrap_or_default();
+        line.push(b'\n');
+        line
+    }
+}
+
+/// How the import ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkerStatus {
+    Success,
+    Error,
+    /// Stopped by the `cancel` command or by SIGTERM, not by a failure (#119).
+    Cancelled,
 }
 
 /// Final result written atomically to `result_file` before the socket is closed.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct WorkerResult {
-    /// `"success"`, `"error"`, or `"cancelled"`
-    pub status: String,
+    pub status: WorkerStatus,
     pub total_rows: u64,
     pub anomaly_count: u64,
     pub constraint_warning_count: u64,
@@ -86,6 +118,39 @@ pub struct WorkerResult {
 pub fn new_socket_path() -> PathBuf {
     let id = uuid::Uuid::now_v7();
     std::env::temp_dir().join(format!("json2sql-{id}.sock"))
+}
+
+/// The result file of the worker bound to `socket_path`: the UI finds the one from the other, so they are only
+/// ever derived here (#122).
+#[must_use]
+pub fn result_path(socket_path: &Path) -> PathBuf {
+    socket_path.with_extension("json")
+}
+
+/// The one `WorkerConfig` of the tests, every field set (#123): a test changes what it needs with `..`.
+#[cfg(any(test, feature = "test-support"))]
+#[must_use]
+pub fn test_worker_config(socket_path: PathBuf, result_file: PathBuf) -> WorkerConfig {
+    WorkerConfig {
+        source_file: PathBuf::from("/tmp/data.json"),
+        root_table: "root".to_string(),
+        pg_host: "localhost".to_string(),
+        pg_port: 5432,
+        pg_database: "mydb".to_string(),
+        pg_user: "user".to_string(),
+        pg_schema: "public".to_string(),
+        schemas: vec![],
+        drop_existing: false,
+        anomaly_dir: None,
+        pass2_parallel: 4,
+        import_limit: None,
+        verbose_logs: false,
+        hint_format: None,
+        skip_constraints: false,
+        tune_wal: false,
+        socket_path,
+        result_file,
+    }
 }
 
 /// Path to the exclusive lockfile preventing concurrent workers.
@@ -103,34 +168,11 @@ pub fn lockfile_path() -> PathBuf {
 mod tests {
     use super::*;
 
-    fn minimal_config(socket_path: PathBuf, result_file: PathBuf) -> WorkerConfig {
-        WorkerConfig {
-            source_file: PathBuf::from("/tmp/data.json"),
-            root_table: "root".to_string(),
-            pg_host: "localhost".to_string(),
-            pg_port: 5432,
-            pg_database: "mydb".to_string(),
-            pg_user: "user".to_string(),
-            pg_schema: "public".to_string(),
-            schemas: vec![],
-            drop_existing: false,
-            anomaly_dir: None,
-            pass2_parallel: 4,
-            import_limit: None,
-            verbose_logs: false,
-            hint_format: None,
-            skip_constraints: false,
-            tune_wal: false,
-            socket_path,
-            result_file,
-        }
-    }
-
     #[test]
     fn worker_config_serde_round_trip() {
         let socket = new_socket_path();
         let result = std::env::temp_dir().join("result.json");
-        let cfg = minimal_config(socket.clone(), result.clone());
+        let cfg = test_worker_config(socket.clone(), result.clone());
         let json = serde_json::to_string(&cfg).expect("serialize");
         let back: WorkerConfig = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(back.root_table, "root");
@@ -141,7 +183,7 @@ mod tests {
     #[test]
     fn worker_result_serde_round_trip() {
         let r = WorkerResult {
-            status: "success".to_string(),
+            status: WorkerStatus::Success,
             total_rows: 42,
             anomaly_count: 1,
             constraint_warning_count: 0,
@@ -149,18 +191,18 @@ mod tests {
         };
         let json = serde_json::to_string(&r).expect("serialize");
         let back: WorkerResult = serde_json::from_str(&json).expect("deserialize");
-        assert_eq!(back.status, "success");
+        assert_eq!(back.status, WorkerStatus::Success);
         assert_eq!(back.total_rows, 42);
     }
 
     #[test]
     fn worker_command_serde_round_trip() {
         let cmd = WorkerCommand {
-            cmd: "cancel".to_string(),
+            cmd: Command::Cancel,
         };
         let json = serde_json::to_string(&cmd).expect("serialize");
         let back: WorkerCommand = serde_json::from_str(&json).expect("deserialize");
-        assert_eq!(back.cmd, "cancel");
+        assert_eq!(back.cmd, Command::Cancel);
     }
 
     #[test]
@@ -181,14 +223,43 @@ mod tests {
             import_limit: Some(500),
             skip_constraints: true,
             tune_wal: false,
+            verbose_logs: true,
             pg_schema: "myschema".to_string(),
             root_table: "myroot".to_string(),
-            ..minimal_config(socket, result)
+            ..test_worker_config(socket, result)
         };
         let p2 = cfg.into_pass2_config();
         assert_eq!(p2.parallel, 8);
         assert_eq!(p2.limit, Some(500));
         assert!(p2.skip_constraints);
+        assert!(p2.verbose);
         assert_eq!(p2.pg_schema, "myschema");
+        assert_eq!(p2.root_table, "myroot");
+    }
+
+    /// The wire format stays the one older IHM and worker builds write (#119).
+    #[test]
+    fn command_and_status_keep_their_wire_names() {
+        let line = WorkerCommand {
+            cmd: Command::Cancel,
+        }
+        .to_line();
+        assert_eq!(line, b"{\"cmd\":\"cancel\"}\n");
+        for (status, name) in [
+            (WorkerStatus::Success, "\"success\""),
+            (WorkerStatus::Error, "\"error\""),
+            (WorkerStatus::Cancelled, "\"cancelled\""),
+        ] {
+            assert_eq!(serde_json::to_string(&status).unwrap(), name);
+        }
+    }
+
+    #[test]
+    fn result_path_sits_next_to_the_socket() {
+        let socket = std::path::Path::new("/tmp/json2sql-abc.sock");
+        assert_eq!(
+            result_path(socket),
+            std::path::Path::new("/tmp/json2sql-abc.json")
+        );
     }
 }

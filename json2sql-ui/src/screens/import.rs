@@ -12,7 +12,7 @@
 use dioxus::prelude::*;
 
 use json2sql::io::progress_event::ProgressEvent;
-use json2sql::ipc::{new_socket_path, WorkerConfig};
+use json2sql::ipc::{new_socket_path, result_path, Command, WorkerCommand, WorkerConfig};
 
 use crate::screens::{progress_pct, ProgressBar};
 use crate::state::{format_bytes, AppScreen, AppState};
@@ -60,8 +60,7 @@ pub fn ImportScreen(mut state: Signal<AppState>) -> Element {
         // Resume mode: connect to an existing worker socket found at startup or on remount.
         let resume_path = state.read().resume_socket.clone();
 
-        let (mut reader, mut write_half_opt, result_file) = if let Some(ref path) = resume_path {
-            let result_file = path.with_extension("json");
+        let (mut reader, mut write_half_opt, socket_path) = if let Some(ref path) = resume_path {
             // Reconnect to the already-running worker.
             let stream =
                 match connect_with_retry(path, 3, std::time::Duration::from_millis(100)).await {
@@ -76,7 +75,7 @@ pub fn ImportScreen(mut state: Signal<AppState>) -> Element {
                     }
                 };
             let (rh, wh) = stream.into_split();
-            (SocketEventReader::new(rh), Some(wh), result_file)
+            (SocketEventReader::new(rh), Some(wh), path.clone())
         } else {
             // Normal mode: spawn a new worker subprocess.
 
@@ -154,7 +153,7 @@ pub fn ImportScreen(mut state: Signal<AppState>) -> Element {
 
             // Build the WorkerConfig (password excluded — passed as env var).
             let socket_path = new_socket_path();
-            let result_file = socket_path.with_extension("json");
+            let result_file = result_path(&socket_path);
             let worker_cfg = WorkerConfig {
                 source_file,
                 root_table,
@@ -173,7 +172,7 @@ pub fn ImportScreen(mut state: Signal<AppState>) -> Element {
                 skip_constraints: skip_constraints_flag,
                 tune_wal,
                 socket_path,
-                result_file: result_file.clone(),
+                result_file,
             };
 
             // Lockfile check: refuse to spawn if another worker is already running
@@ -209,16 +208,16 @@ pub fn ImportScreen(mut state: Signal<AppState>) -> Element {
             (
                 SocketEventReader::new(handle.read_half),
                 Some(handle.write_half),
-                result_file,
+                worker_cfg.socket_path,
             )
         };
+        let result_file = result_path(&socket_path);
 
         // Throttle UI updates to ~5 Hz — reduces DOM patch frequency on large files.
         let mut interval = tokio::time::interval(std::time::Duration::from_millis(200));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut pending: Vec<ProgressEvent> = Vec::new();
         let mut finished = false;
-        let socket_path = result_file.with_extension("sock");
         // Lines consumed on the current socket history: skipped after a reconnect (full replay).
         let mut seen: usize = 0;
         let mut skip: usize = 0;
@@ -234,9 +233,8 @@ pub fn ImportScreen(mut state: Signal<AppState>) -> Element {
                     if msg == Ok(ImportMsg::Cancel) {
                         // Send cancel command to the worker (graceful stop).
                         if let Some(ref mut wh) = write_half_opt {
-                            let _ = tokio::io::AsyncWriteExt::write_all(
-                                wh, b"{\"cmd\":\"cancel\"}\n"
-                            ).await;
+                            let line = WorkerCommand { cmd: Command::Cancel }.to_line();
+                            let _ = tokio::io::AsyncWriteExt::write_all(wh, &line).await;
                         }
                         break;
                     }
@@ -315,6 +313,17 @@ pub fn ImportScreen(mut state: Signal<AppState>) -> Element {
                         .push_log("Worker disparu avant la fin de l'import".to_string());
                 }
             }
+        }
+
+        // The worker writes its result file last: once it is gone, the file is read or no longer needed (#122).
+        // shortcut: gives up after 10 s (a cancel that restores PostgreSQL settings can take longer); the next
+        // start of the IHM sweeps the file (`find_active_socket`).
+        for _ in 0..50 {
+            if state.read().worker_kill.has_exited() {
+                let _ = std::fs::remove_file(&result_file);
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         }
 
         // Keep the kill handle while the process lives, so Cancel still reaches it.

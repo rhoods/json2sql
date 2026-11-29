@@ -64,16 +64,17 @@ pub fn ResumeScreen(mut state: Signal<AppState>) -> Element {
                                 if let Ok(mut stream) =
                                     tokio::net::UnixStream::connect(&socket_path).await
                                 {
-                                    let _ = tokio::io::AsyncWriteExt::write_all(
-                                        &mut stream,
-                                        b"{\"cmd\":\"cancel\"}\n",
-                                    )
-                                    .await;
+                                    let line = json2sql::ipc::WorkerCommand {
+                                        cmd: json2sql::ipc::Command::Cancel,
+                                    }
+                                    .to_line();
+                                    let _ = tokio::io::AsyncWriteExt::write_all(&mut stream, &line)
+                                        .await;
                                 }
                                 // Remove the socket file (best effort).
                                 let _ = std::fs::remove_file(&socket_path);
                                 // Also remove the result file if present.
-                                let _ = std::fs::remove_file(socket_path.with_extension("json"));
+                                let _ = std::fs::remove_file(json2sql::ipc::result_path(&socket_path));
                             });
                         }
                         state.write().cancel();

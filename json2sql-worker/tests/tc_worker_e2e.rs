@@ -128,7 +128,7 @@ async fn worker_e2e_small_import_streams_events_and_writes_result() {
 
     // ── Build WorkerConfig ─────────────────────────────────────────────────
     let socket_path = new_socket_path();
-    let result_file = socket_path.with_extension("json");
+    let result_file = json2sql::ipc::result_path(&socket_path);
 
     let cfg = WorkerConfig {
         source_file: fixture.clone(),
@@ -140,15 +140,9 @@ async fn worker_e2e_small_import_streams_events_and_writes_result() {
         pg_schema: schema_name.clone(),
         schemas: pass1_result.schemas,
         drop_existing: true,
-        anomaly_dir: None,
         pass2_parallel: 1,
-        import_limit: None,
-        verbose_logs: false,
         hint_format: pass1_result.detected_format,
-        skip_constraints: false,
-        tune_wal: false,
-        socket_path: socket_path.clone(),
-        result_file: result_file.clone(),
+        ..json2sql::ipc::test_worker_config(socket_path.clone(), result_file.clone())
     };
     let cfg_json = serde_json::to_vec(&cfg).expect("serialize config");
 
@@ -210,6 +204,10 @@ async fn worker_e2e_small_import_streams_events_and_writes_result() {
         .expect("worker exit timeout")
         .expect("wait error");
     assert!(status.success(), "worker must exit 0, got: {status:?}");
+    assert!(
+        !socket_path.exists(),
+        "the worker removes its socket on exit (#122)"
+    );
 
     // ── Assert result file ────────────────────────────────────────────────
     let result_content =
@@ -218,7 +216,8 @@ async fn worker_e2e_small_import_streams_events_and_writes_result() {
         serde_json::from_str(&result_content).expect("result file must be valid JSON");
     eprintln!("  result: {result:?}");
     assert_eq!(
-        result.status, "success",
+        result.status,
+        json2sql::ipc::WorkerStatus::Success,
         "import must succeed — got: {result:?}\nevents received: {received:?}"
     );
     assert_eq!(result.total_rows, 3, "must import all 3 rows: {result:?}");
