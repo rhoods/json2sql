@@ -10,10 +10,12 @@
 //!
 //! Limits, on purpose: the path from the root to a table goes through objects only (an array on the way is
 //! refused, so no silent mis-sampling of array tables), and a column is one key path inside the table's
-//! object, which the caller derives from the schema.
+//! object, which the caller derives from the schema. The one exception is the sibling objects of a merged table
+//! (#238): a [`Step::Siblings`] takes every value of the object, or every object of an array value, each one a row.
 //!
 //! Fonctions :
 //! - struct `SampleSource` — où lire : fichier, table racine, nombre de lignes racine, bornes.
+//! - enum `Step` — un pas du chemin d'une ligne racine vers les objets d'une table : une clé, ou tous les objets sœurs d'une table fusionnée (#238).
 //! - struct `SampleTarget` — où sont les colonnes d'une table : chemin vers son objet et chemins des colonnes.
 //! - struct `TableSample` — présence et valeurs des colonnes d'une table, issues d'un seul passage.
 //! - fn `sample_tables` — présence et valeurs des colonnes de plusieurs tables, en un seul passage sur un échantillon à pas régulier.
@@ -26,7 +28,8 @@
 //! - fn `check` — refuse un nombre de lignes racine inconnu ou un budget nul.
 //! - fn `check_root` — refuse une table racine qui n'est pas une clé du fichier enveloppe.
 //! - fn `stride` — pas d'échantillonnage : une ligne sur `ceil(lignes / budget)`.
-//! - fn `object_at` — objet de la table dans une ligne racine en suivant le chemin ; erreur si un tableau s'y trouve.
+//! - fn `objects_at` — objets de la table dans une ligne racine en suivant le chemin (un par objet sœur sous un `Step::Siblings`) ; erreur si un tableau se trouve sous une clé.
+//! - fn `sibling_objects` — les objets sœurs sous une valeur : ses valeurs, et les objets de ses valeurs tableau (#238).
 //! - fn `array_on_path` — erreur « tableau non pris en charge » sur le chemin d'une table.
 //! - fn `value_at` — valeur d'une colonne dans l'objet de la table, en suivant son chemin de clés.
 //! - fn `is_present` — vrai sauf pour null, la chaîne vide, le tableau vide et l'objet vide.
@@ -60,10 +63,20 @@ pub struct SampleSource<'a> {
 
 /// Where the columns of one table are inside a root row.
 pub struct SampleTarget<'a> {
-    /// Keys to follow below a root row to reach the table's object (empty for the root table itself).
-    pub path: &'a [String],
+    /// Steps to follow below a root row to reach the table's objects (empty for the root table itself).
+    pub path: &'a [Step],
     /// One key path per column, from the table's object (two keys for a column flattened from a child).
     pub columns: &'a [Vec<String>],
+}
+
+/// One step from a root row toward the objects of a table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Step {
+    /// The value under this key.
+    Key(String),
+    /// Every sibling object of a merged table (#238): each value of the object, or each object of an array value
+    /// (siblings that are arrays of objects). Each one is a row of the table.
+    Siblings,
 }
 
 /// What one pass over the sample yields for a table: which columns are present, and what they hold.
@@ -111,12 +124,15 @@ pub struct StoredSample {
     pub sample: TableSample,
 }
 
-/// Adds `row`, a root row, to the sample of `target`; a row without the table's object adds nothing.
+/// Adds `row`, a root row, to the sample of `target`: one row per object of the table in it (several under a
+/// [`Step::Siblings`]); a row without the table's object adds nothing.
 ///
 /// # Errors
 /// An array where the path to the table expects an object.
 pub fn observe_row(sample: &mut TableSample, row: &Value, target: &SampleTarget<'_>) -> Result<()> {
-    if let Some(object) = object_at(row, target.path)? {
+    let mut objects = Vec::new();
+    objects_at(row, target.path, target.path, &mut objects)?;
+    for object in objects {
         sample
             .presence
             .push_row(cells(object, target.columns).map(|cell| cell.is_some_and(is_present)));
@@ -210,25 +226,54 @@ fn stride(rows: u64, budget: usize) -> u64 {
 
 /// The table's object inside a root row, following `path` through objects. `None` when the row has no object
 /// there (missing key, null, scalar): such a row has nothing to sample.
-fn object_at<'v>(row: &'v Value, path: &[String]) -> Result<Option<&'v Map<String, Value>>> {
-    let mut current = row;
-    for key in path {
-        if current.is_array() {
-            return Err(array_on_path(path));
+/// Pushes on `found` the objects at `rest` below `value`, `path` being the whole path (for the error).
+fn objects_at<'v>(
+    value: &'v Value,
+    rest: &[Step],
+    path: &[Step],
+    found: &mut Vec<&'v Map<String, Value>>,
+) -> Result<()> {
+    let Some((step, rest)) = rest.split_first() else {
+        return match value {
+            Value::Object(object) => {
+                found.push(object);
+                Ok(())
+            }
+            Value::Array(_) => Err(array_on_path(path)),
+            _ => Ok(()),
+        };
+    };
+    match step {
+        Step::Key(key) => {
+            if value.is_array() {
+                return Err(array_on_path(path));
+            }
+            value
+                .get(key.as_str())
+                .map_or(Ok(()), |next| objects_at(next, rest, path, found))
         }
-        match current.get(key.as_str()) {
-            Some(next) => current = next,
-            None => return Ok(None),
-        }
-    }
-    match current {
-        Value::Object(object) => Ok(Some(object)),
-        Value::Array(_) => Err(array_on_path(path)),
-        _ => Ok(None),
+        Step::Siblings => sibling_objects(value)
+            .into_iter()
+            .try_for_each(|item| objects_at(item, rest, path, found)),
     }
 }
 
-fn array_on_path(path: &[String]) -> J2sError {
+/// The sibling objects under `value`, each one a row of a merged table: its values, and the objects of its array
+/// values (siblings that are arrays of objects). Nothing when `value` is not an object.
+fn sibling_objects(value: &Value) -> Vec<&Value> {
+    let Value::Object(siblings) = value else {
+        return Vec::new();
+    };
+    siblings
+        .values()
+        .flat_map(|sibling| match sibling {
+            Value::Array(items) => items.iter().filter(|i| i.is_object()).collect(),
+            other => vec![other],
+        })
+        .collect()
+}
+
+fn array_on_path(path: &[Step]) -> J2sError {
     J2sError::InvalidInput(format!("unsupported: an array lies on the path to the table ({path:?}), only object paths are sampled"))
 }
 
@@ -299,8 +344,15 @@ mod tests {
             limit: None,
             budget,
         };
-        sample_tables(&source, &[SampleTarget { path, columns }])
-            .map(|mut samples| samples.remove(0).presence)
+        let path: Vec<Step> = path.iter().cloned().map(Step::Key).collect();
+        sample_tables(
+            &source,
+            &[SampleTarget {
+                path: &path,
+                columns,
+            }],
+        )
+        .map(|mut samples| samples.remove(0).presence)
     }
 
     /// A source over `input` with no limit and room for every row.
@@ -314,7 +366,11 @@ mod tests {
         }
     }
 
-    fn target<'a>(path: &'a [String], columns: &'a [Vec<String>]) -> SampleTarget<'a> {
+    fn steps(names: &[&str]) -> Vec<Step> {
+        names.iter().map(|n| Step::Key((*n).to_string())).collect()
+    }
+
+    fn target<'a>(path: &'a [Step], columns: &'a [Vec<String>]) -> SampleTarget<'a> {
         SampleTarget { path, columns }
     }
 
@@ -571,7 +627,7 @@ mod tests {
             json!({"id": 4, "props": {"a": 4}}),
         ]);
         let (root_columns, child_columns) = (keys(&["id"]), keys(&["a"]));
-        let child_path = strings(&["props"]);
+        let child_path = steps(&["props"]);
         let targets = [
             target(&[], &root_columns),
             target(&child_path, &child_columns),
@@ -591,8 +647,8 @@ mod tests {
     #[test]
     fn one_table_that_cannot_be_read_fails_the_pass() {
         let f = jsonl(&[json!({"id": 1, "items": [{"a": 1}], "props": {"a": 1}})]);
-        let (columns, items) = (keys(&["a"]), strings(&["items"]));
-        let props = strings(&["props"]);
+        let (columns, items) = (keys(&["a"]), steps(&["items"]));
+        let props = steps(&["props"]);
         let targets = [target(&props, &columns), target(&items, &columns)];
         let err = sample_tables(&source(f.path(), 1), &targets)
             .err()
@@ -636,5 +692,18 @@ mod tests {
             10
         )
         .is_err());
+    }
+
+    /// #238: under a `Siblings` step, each sibling object is a row, and each object of a sibling array too.
+    #[test]
+    fn every_sibling_object_is_a_row_of_a_merged_table() {
+        let row = json!({"n": {"a": {"x": 1}, "b": [{"x": 2}, {"x": null}, 5], "c": 3}});
+        let path = [Step::Key("n".to_string()), Step::Siblings];
+        let columns = keys(&["x"]);
+        let target = target(&path, &columns);
+        let mut sample = empty_sample(&target, 1);
+        observe_row(&mut sample, &row, &target).unwrap();
+        assert_eq!(sample.presence.rows(), 3);
+        assert_eq!(sample.presence.present_count(0), 2);
     }
 }

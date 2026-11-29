@@ -33,7 +33,7 @@ use json2sql::schema::grouping::proposal::{
     propose, ColumnName, DataSignals, Status, TableProposal,
 };
 use json2sql::schema::grouping::sample::{
-    sample_tables, SampleSource, SampleTarget, TableSample, DEFAULT_BUDGET,
+    sample_tables, SampleSource, SampleTarget, Step, TableSample, DEFAULT_BUDGET,
 };
 use json2sql::schema::grouping::shared::shared_value_pairs;
 use json2sql::schema::grouping::values::ValueProfile;
@@ -617,8 +617,9 @@ fn sample_of(ds: &Dataset, file: &Path) -> TableSample {
         limit: None,
         budget: DEFAULT_BUDGET,
     };
+    let path: Vec<Step> = ds.rows_path.iter().cloned().map(Step::Key).collect();
     let target = SampleTarget {
-        path: &ds.rows_path,
+        path: &path,
         columns: &columns,
     };
     sample_tables(&source, &[target]).unwrap().remove(0)

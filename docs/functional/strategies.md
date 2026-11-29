@@ -320,6 +320,8 @@ La table fusionnée peut à son tour être large et creuse : l'union des clés d
 la coupe alors comme une autre, en comptant chaque clé sur toutes les lignes fusionnées (#137) : les clés fréquentes
 restent des colonnes, à côté de `key`, les autres partent dans un compagnon `images_images_wide` (clé/valeur), rattaché
 à la ligne fusionnée de leur objet. Il en va de même pour les tables qui fusionnent les sous-objets des objets frères.
+Une table fusionnée prend aussi des groupes de colonnes (#238), comme une table ordinaire : sa colonne `key` reste sur
+la table, et les données qui confirment une fusion de familles se lisent sous chacun de ses objets.
 
 ---
 
