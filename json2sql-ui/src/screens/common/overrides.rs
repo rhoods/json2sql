@@ -7,6 +7,8 @@
 //! - fn `grouped_tables` — tables découpées en groupes de colonnes dans le schéma dérivé : le badge `groups`.
 //! - enum `GroupPreview` — aperçu des groupes de colonnes d'une table : tables de groupe et leurs colonnes, ou raison de leur absence.
 //! - struct `PreviewGroup` — une table de groupe d'un aperçu : nom, colonnes et colonnes candidates à confirmer.
+//! - fn `preview_of` — l'aperçu d'une proposition : ses groupes confirmés, sauf s'il n'y en a pas ou s'ils videraient la table.
+//! - fn `signals_off` — pourquoi les signaux de données d'une proposition sont éteints, s'ils le sont (#155).
 //! - fn `group_preview` — aperçu des groupes de colonnes d'une table, sur le schéma effectif, avec les noms qu'aura l'import.
 //! - fn `confirmed_groups` — groupes confirmés de la proposition d'une table, avec le nom de leur table.
 //! - fn `groups_of` — les tables de groupe d'une table déjà découpée dans le schéma, comme aperçu.
@@ -18,7 +20,7 @@
 //! - fn `rederive` — recalcule, hors du rendu, le schéma montré à partir de la Pass 1 gardée en mémoire et du TOML du
 //!   projet (#217 U2).
 use json2sql::schema::grouping::auto::name_proposals;
-use json2sql::schema::grouping::proposal::{Status, TableProposal};
+use json2sql::schema::grouping::proposal::{DataStatus, Status, TableProposal};
 use json2sql::schema::grouping::sample::StoredSample;
 use json2sql::schema::grouping::suggest::MIN_TABLE_COLUMNS;
 use json2sql::schema::naming::group_table_name;
@@ -146,8 +148,12 @@ pub struct PreviewGroup {
 /// What splitting a table into column groups would give.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GroupPreview {
-    /// Each group table, with its columns and its candidates.
-    Groups(Vec<PreviewGroup>),
+    /// Each group table, with its columns and its candidates; `names_only` says why the data signals are off when they
+    /// are (no Pass 1 sample, columns changed since Pass 1…): no fusion of families is then applied (#155).
+    Groups {
+        groups: Vec<PreviewGroup>,
+        names_only: Option<String>,
+    },
     /// Why the table gets no group.
     Unavailable(String),
 }
@@ -186,7 +192,10 @@ pub fn group_preview(
     let effective = build_effective_schemas(schemas);
     // a table already split (ticked, or groups of the TOML): its groups as the import will have them
     if let Some(groups) = groups_of(&effective, table) {
-        return GroupPreview::Groups(groups);
+        return GroupPreview::Groups {
+            groups,
+            names_only: None,
+        };
     }
     if let Some(why) = not_splittable(&effective, table) {
         return GroupPreview::Unavailable(why);
@@ -195,24 +204,39 @@ pub fn group_preview(
         Ok(proposals) => proposals,
         Err(e) => return GroupPreview::Unavailable(e.to_string()),
     };
-    let groups: Vec<PreviewGroup> = proposals
-        .iter()
-        .filter(|p| p.table == table)
-        .flat_map(|p| confirmed_groups(p, table))
-        .collect();
-    let moved: usize = groups.iter().map(|g| g.columns.len()).sum();
+    let Some(proposal) = proposals.iter().find(|p| p.table == table) else {
+        return GroupPreview::Unavailable("the column names give no group".to_string());
+    };
     let data_columns = effective
         .iter()
         .find(|s| s.name == table)
         .map_or(0, |t| t.data_columns().count());
+    preview_of(proposal, table, data_columns)
+}
+
+/// The preview of the proposal of `table`, which has `data_columns` data columns: its confirmed groups, unless they
+/// are none or would take every column.
+fn preview_of(proposal: &TableProposal, table: &str, data_columns: usize) -> GroupPreview {
+    let groups = confirmed_groups(proposal, table);
+    let moved: usize = groups.iter().map(|g| g.columns.len()).sum();
+    let names_only = signals_off(proposal);
     if groups.is_empty() {
-        GroupPreview::Unavailable("the column names give no group".to_string())
+        let why = names_only.map_or_else(String::new, |r| format!(" (no data signals: {r})"));
+        GroupPreview::Unavailable(format!("the column names give no group{why}"))
     } else if moved == data_columns {
         GroupPreview::Unavailable(
             "every data column would leave the table: it is not split".to_string(),
         )
     } else {
-        GroupPreview::Groups(groups)
+        GroupPreview::Groups { groups, names_only }
+    }
+}
+
+/// Why the data signals of a proposal are off, if they are: its groups then come from the names alone (#155).
+fn signals_off(proposal: &TableProposal) -> Option<String> {
+    match &proposal.data {
+        DataStatus::Off(reason) => Some(reason.clone()),
+        DataStatus::On { .. } => None,
     }
 }
 
@@ -416,7 +440,14 @@ mod tests {
     fn the_preview_lists_the_group_tables_or_says_why_there_are_none() {
         let schemas = vec![wide_table("a"), make_table("small", None)];
         match group_preview(&schemas, &[], "a") {
-            GroupPreview::Groups(groups) => {
+            GroupPreview::Groups { groups, names_only } => {
+                // #155: without a Pass 1 sample, the preview says the groups come from the names alone
+                assert!(
+                    names_only
+                        .as_deref()
+                        .is_some_and(|r| r.contains("no Pass 1 sample")),
+                    "{names_only:?}"
+                );
                 let tables: Vec<&str> = groups.iter().map(|g| g.table.as_str()).collect();
                 assert_eq!(tables, ["a_kiwi", "a_zulu"]);
                 assert_eq!(groups[0].columns.len(), 6);
@@ -435,7 +466,7 @@ mod tests {
             table,
         ) {
             GroupPreview::Unavailable(why) => why,
-            GroupPreview::Groups(g) => panic!("{g:?}"),
+            GroupPreview::Groups { groups, .. } => panic!("{groups:?}"),
         };
         assert!(why("small", &HashMap::new()).contains("20 data columns"));
         assert!(why(
@@ -453,7 +484,7 @@ mod tests {
     fn the_preview_of_a_split_table_shows_its_groups() {
         let derived = with_groups(&[wide_table("a")], &["a"]);
         match group_preview(&derived, &[], "a") {
-            GroupPreview::Groups(groups) => {
+            GroupPreview::Groups { groups, .. } => {
                 let tables: Vec<&str> = groups.iter().map(|g| g.table.as_str()).collect();
                 assert_eq!(tables, ["a_kiwi", "a_zulu"]);
             }

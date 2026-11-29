@@ -16,6 +16,7 @@
 //! Fonctions :
 //! - fn `name_proposals` — propositions par les noms des tables à découper, dans l'ordre de leurs noms.
 //! - fn `apply_name_groups` — applique les groupes confirmés par les noms aux tables à découper ; avertissements de l'application.
+//! - fn `unconfirmed_fusions` — l'avertissement d'une table dont les fusions restent à confirmer faute de signaux de données, avec la raison (#155).
 //! - fn `toml_group_tables` — tables du TOML avec une clé `column_groups` : groupes propres (ou `{}`), puis `"auto"`.
 //! - fn `apply_auto_groups` — groupes automatiques après le split, partagés par la CLI et l'IHM : réglage global, tables cochées, `"auto"` du TOML, jamais une table aux groupes propres (#217).
 //! - fn `confirmed_config` — la config `column_groups` des groupes confirmés d'une liste de propositions.
@@ -23,7 +24,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::proposal::{DataSignals, Status, TableProposal};
+use super::proposal::{DataSignals, DataStatus, Status, TableProposal};
 use super::sample::StoredSample;
 use super::suggest::{data_columns_by_name, eligible, proposal_for};
 use crate::error::Result;
@@ -87,7 +88,8 @@ fn signals_of(
 }
 
 /// Applies the confirmed groups of the tables of [`name_proposals`]; the warnings are those of
-/// [`apply_column_groups`] (a table whose groups would take every data column is not split).
+/// [`apply_column_groups`] (a table whose groups would take every data column is not split), after one per table whose
+/// fusions the data signals, off, could not confirm (#155).
 ///
 /// # Errors
 /// A table with more columns than the lexical grouping accepts.
@@ -97,7 +99,28 @@ pub fn apply_name_groups(
     wanted: impl Fn(&TableSchema) -> bool,
 ) -> Result<Vec<ConfigWarning>> {
     let proposals = name_proposals(schemas, samples, wanted)?;
-    apply_column_groups(schemas, &confirmed_config(&proposals))
+    let mut warnings: Vec<ConfigWarning> =
+        proposals.iter().filter_map(unconfirmed_fusions).collect();
+    warnings.extend(apply_column_groups(schemas, &confirmed_config(&proposals))?);
+    Ok(warnings)
+}
+
+/// The warning for a proposal whose fusions of families stay to confirm because its data signals are off (#155): the
+/// reason would otherwise be lost. `None` when the signals were on, or when there was no fusion to judge.
+fn unconfirmed_fusions(proposal: &TableProposal) -> Option<ConfigWarning> {
+    let DataStatus::Off(reason) = &proposal.data else {
+        return None;
+    };
+    let fusions = proposal
+        .groups
+        .iter()
+        .filter(|g| g.status == Status::ToConfirm)
+        .count();
+    (fusions > 0).then(|| ConfigWarning::ColumnGroupFusionUnconfirmed {
+        table: proposal.table.clone(),
+        fusions,
+        reason: reason.clone(),
+    })
 }
 
 /// The tables of `config` whose section has a `column_groups` key: those with their own groups (or `{}`, the opt-out),
@@ -287,7 +310,15 @@ mod tests {
             .collect();
         columns.extend(OTHER.iter().map(|n| (*n).to_string()));
         let mut schemas = vec![table("t", &columns)];
-        assert_eq!(apply(&mut schemas), [], "the fusion is not even tried");
+        let warnings = apply(&mut schemas);
+        // the fusion is not applied, and says why (#155)
+        assert!(
+            matches!(
+                &warnings[..],
+                [ConfigWarning::ColumnGroupFusionUnconfirmed { fusions: 1, .. }]
+            ),
+            "{warnings:?}"
+        );
         assert_eq!(
             names(&schemas),
             ["t", "t_nutriscore", "t_nutrition"],
@@ -360,12 +391,39 @@ mod tests {
         let mut stale = fused_sample(&fused_columns());
         stale.columns.pop();
         let mut schemas = vec![table("t", &fused_columns())];
-        apply_name_groups(&mut schemas, &[stale], |_| true).unwrap();
+        let warnings = apply_name_groups(&mut schemas, &[stale], |_| true).unwrap();
         assert_eq!(
             names(&schemas),
             ["t", "t_nutriscore", "t_nutrition"],
             "the names alone"
         );
+        // #155: the fusion left to confirm says why
+        assert_eq!(
+            warnings,
+            [ConfigWarning::ColumnGroupFusionUnconfirmed {
+                table: "t".to_string(),
+                fusions: 1,
+                reason: "the columns of the table changed since Pass 1".to_string(),
+            }]
+        );
+    }
+
+    /// #155: without a Pass 1 sample (an older snapshot), the fusion the names leave to confirm is reported with its
+    /// reason; a table with no fusion to judge is not.
+    #[test]
+    fn a_fusion_left_to_confirm_without_a_sample_is_reported() {
+        let mut schemas = vec![table("t", &fused_columns()), table("w", &wide_names())];
+        let messages: Vec<String> = apply(&mut schemas)
+            .iter()
+            .map(ConfigWarning::to_message)
+            .collect();
+        assert_eq!(messages.len(), 1, "{messages:?}");
+        assert!(
+            messages[0].contains("'t' is grouped by its names alone"),
+            "{}",
+            messages[0]
+        );
+        assert!(messages[0].contains("no Pass 1 sample"), "{}", messages[0]);
     }
 
     #[test]

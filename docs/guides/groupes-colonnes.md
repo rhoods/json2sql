@@ -65,6 +65,10 @@ symbols:
   - DataSignals
   - DataSignals::verdict
   - DataSignals::evidence
+  - Signal::ALL
+  - Signal::place
+  - TableSchema::column_keys
+  - unconfirmed_fusions
   - evidence_text
   - LexicalParams
   - LexicalParams::default
@@ -143,7 +147,7 @@ plusieurs familles n'est confirmé que si un **signal de données** (tableau ci-
 
 | Changement | Où | Le compilateur aide ? |
 |---|---|---|
-| Nouveau signal de données | `Signal`, `DataSignals::verdict`, `DataSignals::evidence`, `evidence_text` (§ 4) | en partie : pas pour la liste de `DataSignals::evidence` |
+| Nouveau signal de données | `Signal`, `Signal::ALL` et `Signal::place`, `DataSignals::verdict`, `evidence_text` (§ 4) | oui (#154) |
 | Seuils de la proposition | constantes en tête de `proposal.rs`, `LexicalParams::default`, `MIN_TABLE_COLUMNS` ; mesurer avec `tests/bench_column_groups.rs` (§ 4) | non |
 | Découpe des noms | `normalize` (`names.rs`) | non |
 | Sorties de `--suggest` | `to_toml`, `to_markdown` (`render.rs`) | non |
@@ -205,19 +209,20 @@ par `RowSampler` ; il est sauvé dans le snapshot (`SchemaSnapshot`, champ `samp
 - **Les colonnes d'une table sont prises triées par nom** (`data_columns_by_name`) : c'est l'ordre de l'échantillon
   (`StoredSample`, champ `columns`), des indices de `TableProposal` et des signaux. Une fonction qui parcourt
   `table.columns` à la place met les signaux d'une colonne sur une autre, **en silence**.
-- **Les signaux s'éteignent sans avertissement en CLI et dans l'IHM.** `signals_of` (`auto.rs`) rend une raison au
-  lieu de signaux quand la table n'a pas d'échantillon (vieux snapshot) ou que ses colonnes ont changé depuis la Pass 1
-  (un `flatten` du TOML) ; la table est alors groupée par ses noms seuls, donc aucune fusion n'est appliquée. Cette
-  raison n'est montrée nulle part (le rapport de `--suggest` donne la sienne, celle de sa propre relecture).
+- **Des signaux éteints groupent la table par ses noms seuls.** `signals_of` (`auto.rs`) rend une raison au lieu de
+  signaux quand la table n'a pas d'échantillon (vieux snapshot) ou que ses colonnes ont changé depuis la Pass 1 (un
+  `flatten` du TOML) ; aucune fusion n'est alors appliquée. La raison est dans `TableProposal::data`
+  (`DataStatus::Off`) : `unconfirmed_fusions` en fait l'avertissement `ColumnGroupFusionUnconfirmed` (CLI, bandeau de
+  l'IHM) quand une fusion restait à confirmer, et `group_preview` la donne dans l'aperçu (`names_only`), #155.
 - **Deux échantillons différents.** `--suggest` relit le fichier (`sample_tables`, pas régulier sur les lignes
   racine, `DEFAULT_BUDGET`) ; `--group-columns` et l'IHM lisent l'échantillon de la Pass 1. Le TOML proposé et les
   groupes appliqués peuvent donc confirmer des fusions différentes sur le même fichier.
-- **Lire une colonne comme la Pass 2.** `key_path` (`suggest.rs`) recopie la règle de `column_value` et
-  `push_data_col` (`insert.rs`) : par `flatten_sources` si la colonne vient d'un enfant aplati, sinon par son nom
-  d'origine. Changer l'une sans l'autre fait échantillonner une autre valeur que celle importée.
-- **La liste des signaux est écrite en dur.** `DataSignals::evidence` parcourt un tableau fixe des variantes de
-  `Signal`. Le compilateur signale `DataSignals::verdict` et `evidence_text` (des `match` sans cas par défaut), pas ce
-  tableau : un signal oublié là compile, et n'est jamais calculé.
+- **Lire une colonne comme la Pass 2.** `key_path` (`suggest.rs`) et `column_value` (`insert.rs`) lisent tous deux
+  `TableSchema::column_keys` (#153) : par `flatten_sources` si la colonne vient d'un enfant aplati, sinon par son nom
+  d'origine. L'échantillon lit donc la valeur que la Pass 2 importe.
+- **La liste des signaux est gardée par le compilateur.** `DataSignals::evidence` parcourt `Signal::ALL` ;
+  `Signal::place` est un `match` sans cas par défaut, et une assertion à la compilation vérifie que `ALL` suit ces
+  places dans l'ordre (#154).
 - **Ordre en CLI** (#200). `save_schema_snapshot`, puis le TOML, puis le split, puis `apply_group_columns` : un
   snapshot de la CLI ne contient aucun groupe. Un groupe du TOML voit toutes les clés, même celles que le split aurait
   envoyées en clé/valeur, et une table de groupe encore large et creuse passe à son tour par le split. Les groupes
@@ -262,7 +267,8 @@ Les endroits prévus sont listés au § 1. Trois changements demandent des étap
   vérifie) ;
 - [ ] son calcul dans `DataSignals` et son cas dans `DataSignals::verdict` (le compilateur le signale), en rendant
   `None` pour une paire qu'il ne sait pas juger ;
-- [ ] la variante dans le tableau de `DataSignals::evidence` (**le compilateur ne le voit pas**) ;
+- [ ] sa place dans `Signal::place` (le compilateur le signale) et la variante à cette place dans `Signal::ALL`, que
+  lit `DataSignals::evidence` (l'assertion à la compilation vérifie l'ordre) ;
 - [ ] son libellé dans `evidence_text` (le compilateur le signale) ;
 - [ ] si le signal demande une donnée que l'échantillon ne garde pas : voir « Changer l'échantillon stocké » ;
 - [ ] mesurer sur le banc, sans regarder les jeux `held_out` pour régler un seuil.
@@ -303,8 +309,7 @@ Vues en écrivant la fiche, pas tranchées.
 1. **Deux échantillonneurs** (#152). `--suggest` relit le fichier avec sa propre règle (`sample_tables`), alors que
    `--group-columns` et l'IHM utilisent l'échantillon de la Pass 1 : deux codes, et un TOML proposé qui peut confirmer
    d'autres fusions que celles appliquées.
-2. **La lecture d'une colonne est écrite deux fois** (#153) : `key_path` (`suggest.rs`) et `column_value` (`insert.rs`).
-3. **La liste des signaux est écrite en dur** (#154) dans `DataSignals::evidence` ; une constante de toutes les variantes,
-   vérifiée par un `match` sans cas par défaut, rendrait l'oubli visible au compilateur.
-4. **La raison des signaux éteints se perd** (#155) en CLI et dans l'IHM (`signals_of` de `auto.rs`) : un `flatten` du TOML
-   retire toutes les fusions sans que l'utilisateur le sache.
+2. ~~**La lecture d'une colonne est écrite deux fois**~~ Réglé par #153 : `TableSchema::column_keys`.
+3. ~~**La liste des signaux est écrite en dur**~~ Réglé par #154 : `Signal::ALL`, gardée par `Signal::place`.
+4. ~~**La raison des signaux éteints se perd**~~ Réglé par #155 : avertissement `ColumnGroupFusionUnconfirmed` (CLI,
+   IHM) et `names_only` dans l'aperçu de l'IHM.

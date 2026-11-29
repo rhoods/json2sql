@@ -282,6 +282,14 @@ pub enum ConfigWarning {
     ColumnGroupEmptiesParent {
         table: String,
     },
+    /// The automatic groups of the table have `fusions` fusions of families to confirm that its data signals could
+    /// not judge, because they are off for `reason` (no Pass 1 sample, columns changed since Pass 1…): the table is
+    /// grouped by its names alone, the fusions are not applied (#155).
+    ColumnGroupFusionUnconfirmed {
+        table: String,
+        fusions: usize,
+        reason: String,
+    },
     /// `flatten` keeps only the scalar fields of one object (#170): `reason` says what of the table it would lose (an
     /// array of objects, columns that are not its fields, tables of its own…). The table stays as it is.
     FlattenRefused {
@@ -342,6 +350,8 @@ impl ConfigWarning {
                 format!("schema-config: table '{table}' is {strategy}: only Columns and AutoSplit tables can be split, its column groups are ignored"),
             Self::ColumnGroupEmptiesParent { table } =>
                 format!("schema-config: the column groups of '{table}' would take all its data columns, they are ignored"),
+            Self::ColumnGroupFusionUnconfirmed { table, fusions, reason } =>
+                format!("schema-config: '{table}' is grouped by its names alone, {fusions} fusion(s) of families not applied: no data signals ({reason})"),
             Self::BothGrids { table } =>
                 format!("schema-config: table '{table}' has both 'suffix_columns' and 'prefix_columns' set — suffix_columns is applied, prefix_columns ignored"),
             Self::FlattenRefused { table, reason } =>

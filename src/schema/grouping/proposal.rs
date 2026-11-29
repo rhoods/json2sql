@@ -12,6 +12,8 @@
 //! Fonctions :
 //! - struct `ColumnName` — nom PG et nom d'origine d'une colonne.
 //! - enum `Signal` — signaux de données : présence, valeurs partagées, rang, forme.
+//! - const `Signal::ALL` — tous les signaux, dans l'ordre de `DataSignals::evidence`, gardée par `Signal::place` (#154).
+//! - fn `Signal::place` — la place d'un signal dans `ALL` (`match` sans cas par défaut : un nouveau signal ne compile pas sans elle).
 //! - enum `Evidence` — ce qui soutient un groupe : cohésion des noms, ou paires soutenues par un signal de données.
 //! - fn `Evidence::passes` — vrai quand un signal de données soutient assez de paires pour confirmer une fusion.
 //! - enum `Status` — groupe confirmé ou à confirmer.
@@ -105,6 +107,30 @@ pub enum Signal {
     Rank,
     Shape,
 }
+
+impl Signal {
+    /// Every signal, in the order `DataSignals::evidence` computes them (#154).
+    pub const ALL: [Self; 4] = [Self::Presence, Self::SharedValues, Self::Rank, Self::Shape];
+
+    /// The place of the signal in [`Self::ALL`]. A `match` with no default case: a new signal does not compile until
+    /// it gets the next place here and is added to `ALL`, which the assertion below checks in order.
+    const fn place(self) -> usize {
+        match self {
+            Self::Presence => 0,
+            Self::SharedValues => 1,
+            Self::Rank => 2,
+            Self::Shape => 3,
+        }
+    }
+}
+
+const _: () = {
+    let mut i = 0;
+    while i < Signal::ALL.len() {
+        assert!(Signal::ALL[i].place() == i, "Signal::ALL out of order");
+        i += 1;
+    }
+};
 
 /// What supports a group.
 #[derive(Debug, Clone, PartialEq)]
@@ -342,22 +368,17 @@ impl DataSignals {
 
     /// One piece of evidence per signal that can judge at least one of `pairs`.
     pub fn evidence(&self, pairs: &[(usize, usize)]) -> Vec<Evidence> {
-        [
-            Signal::Presence,
-            Signal::SharedValues,
-            Signal::Rank,
-            Signal::Shape,
-        ]
-        .into_iter()
-        .filter_map(|signal| {
-            let (backed, defined) = self.backing(signal, pairs);
-            (defined > 0).then_some(Evidence::Data {
-                signal,
-                backed,
-                defined,
+        Signal::ALL
+            .into_iter()
+            .filter_map(|signal| {
+                let (backed, defined) = self.backing(signal, pairs);
+                (defined > 0).then_some(Evidence::Data {
+                    signal,
+                    backed,
+                    defined,
+                })
             })
-        })
-        .collect()
+            .collect()
     }
 }
 
