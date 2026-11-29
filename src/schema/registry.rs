@@ -185,7 +185,18 @@ impl SchemaRegistry {
     /// they are all merged into one before calling `finalize()`.
     /// The `NamingRegistry` is NOT merged — it is recomputed by `finalize()`.
     pub fn merge(&mut self, other: Self) {
-        self.observer.merge(other.observer);
+        // No `..` (#111): settings are the same in every worker, naming and collisions come from `finalize()`.
+        let Self {
+            observer,
+            naming: _,
+            wide_column_threshold: _,
+            sibling_threshold: _,
+            sibling_jaccard: _,
+            stable_threshold: _,
+            disabled_strategies: _,
+            column_collisions: _,
+        } = other;
+        self.observer.merge(observer);
     }
 
     pub fn anomaly_iter(&self) -> impl Iterator<Item = (&str, &str, &TypeTracker)> {

@@ -112,8 +112,8 @@ fiche le décrit comme point d'entrée ; ce qui se passe après `finalize_before
 | Changement | Où | Le compilateur aide ? |
 |---|---|---|
 | Nouveau format de fichier | `JsonFormat`, `detect_format`, `JsonReader` (`reader.rs`) | oui pour les `match` sur `JsonFormat`, non pour la détection |
-| Nouvelle statistique par colonne | `TypeTracker` : `TypeTracker::observe`, `TypeTracker::merge`, puis `ColumnStats` (§ 4) | **non** pour la fusion |
-| Nouvelle donnée par table | `TableEntry`, `SchemaObserver::observe_root`, `TableEntry::merge` | **non** pour la fusion |
+| Nouvelle statistique par colonne | `TypeTracker` : `TypeTracker::observe`, `TypeTracker::merge`, puis `ColumnStats` (§ 4) | oui pour la fusion (#111) |
+| Nouvelle donnée par table | `TableEntry`, `SchemaObserver::observe_root`, `TableEntry::merge` | oui pour la fusion (#111) |
 | Nouveau type inféré | `InferredType`, `infer_string_type` / `infer_number_type`, `TypeTracker::to_pg_type` (§ 4) | **non** |
 | Nouveau seuil ou réglage | `RegistryConfig` ; rempli par la CLI (`run_pass1_workers`) et l'IHM (`AnalysisScreen`) | oui : construit en littéral partout |
 | Progression | `report_progress` (séquentiel) et `read_and_dispatch` (parallèle), événements `ProgressEvent` | non : deux copies |
@@ -170,9 +170,10 @@ Le worker de l'IHM (`json2sql-worker`) ne fait jamais de Pass 1 : il reçoit les
 
 ## 3. Invariants et pièges
 
-- **La fusion parallèle recopie les champs à la main.** `TypeTracker::merge` et `TableEntry::merge` additionnent les
-  compteurs un par un. Un champ ajouté à l'une de ces structures compile, mais il est perdu (ou gardé d'un seul thread)
-  dès que `--workers` dépasse 1. Les tests séquentiels restent verts.
+- **La fusion parallèle nomme chaque champ.** `TypeTracker::merge`, `TableEntry::merge`, `SchemaObserver::merge` et
+  `SchemaRegistry::merge` commencent par déstructurer `other` sans `..` : un champ ajouté ne compile pas tant qu'il
+  n'y est pas fusionné ou écarté (`champ: _`) avec sa raison (#111). Écarté à tort, il reste perdu dès que
+  `--workers` dépasse 1. Le test `merge_equals_one_tracker_over_all_values` compare deux trackers fusionnés à un seul.
 - **Un nouveau type inféré devient `TEXT` en silence.** `TypeTracker::to_pg_type` est une suite de `if` qui finit par
   `PgType::Text`, pas un `match` sans cas par défaut. `widen_pg_types` (élargissement de deux `PgType`) a un `_ =>`
   vers `Text`. L'assertion `const` de `type_tracker.rs` vérifie `ALL` contre `COUNT`, mais ne voit pas une variante
@@ -231,7 +232,7 @@ pas ; ce sont les recettes de #96 « Ajouter un signal ou une statistique en Pas
 - [ ] le champ dans `TypeTracker`, initialisé dans son constructeur (le compilateur le signale) ;
 - [ ] sa mise à jour dans `TypeTracker::observe` ; décider si les colonnes tableau (`array_columns`, un compte par
   élément et non par ligne) l'alimentent ;
-- [ ] sa fusion dans `TypeTracker::merge`, dans un calcul qui ne dépend pas de l'ordre (somme, maximum) ;
+- [ ] sa fusion dans `TypeTracker::merge` (le compilateur le signale), dans un calcul qui ne dépend pas de l'ordre (somme, maximum) ;
 - [ ] un test qui compare `run` et `run_parallel` sur cette statistique ;
 - [ ] `observe` est appelé pour chaque champ de chaque ligne : pas d'allocation, et une limite à tout ensemble de
   valeurs distinctes ;
@@ -277,13 +278,11 @@ Vues en écrivant la fiche, pas tranchées.
 1. **Trois boucles de lecture.** `scan_json_rows`, `read_and_dispatch` et la boucle de `run_inspect` répètent la
    vérification de l'objet racine, l'échantillon et la progression (dont une constante de pas de progression définie
    deux fois). La progression parallèle compte les lignes envoyées, pas observées.
-2. **Fusion sans garde.** `TypeTracker::merge` et `TableEntry::merge` pourraient commencer par déstructurer `other`
-   sans `..` : un champ ajouté deviendrait une erreur de compilation.
-3. **Réglages recopiés.** `RegistryConfig` est recopié dans les champs de `SchemaRegistry`, puis passé à
+2. **Réglages recopiés.** `RegistryConfig` est recopié dans les champs de `SchemaRegistry`, puis passé à
    `SchemaFinalizer` en sept arguments par position, dont trois `f64` voisins qu'on peut intervertir sans erreur.
    Les défauts existent en quatre endroits (§ 3).
-4. **`registry.rs` est surtout des tests du finaliseur** : environ 160 lignes de code pour 1 400 de tests, qui visent
+3. **`registry.rs` est surtout des tests du finaliseur** : environ 160 lignes de code pour 1 400 de tests, qui visent
    la finalisation, les tables sœurs et les stratégies plutôt que la façade.
-5. **Docs décalées.** architecture.md cite un `SchemaReporter` qui n'existe pas ; l'en-tête de `runner.rs` parle de
+4. **Docs décalées.** architecture.md cite un `SchemaReporter` qui n'existe pas ; l'en-tête de `runner.rs` parle de
    tourniquet (le canal est partagé) ; le commentaire de l'assertion `const` de `type_tracker.rs` promet plus qu'elle
    ne vérifie ; `stats.rs` se dit réservé à `inspect`, alors que seule la Pass 1 complète calcule les stats.
