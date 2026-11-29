@@ -205,8 +205,9 @@ Le worker de l'IHM (`json2sql-worker`) ne fait jamais de Pass 1 : il reçoit les
 - **`ColumnStats` est écrit dans le snapshot sans `#[serde(default)]`.** Un champ ajouté sans ce défaut rend illisibles
   les snapshots déjà enregistrés. Les noms des variantes d'`InferredType` y sont aussi écrits (histogramme de
   `make_stat`, en `{:?}`) : renommer une variante change le contenu des snapshots.
-- **`Pass1Result` est recopié champ par champ** : `save_schema_snapshot`, `restore_from_snapshot` et la reprise dans
-  `AnalysisScreen` (IHM). Un champ ajouté compile et n'est ni sauvé, ni restauré, ni montré.
+- **`Pass1Result` est recopié champ par champ** dans `save_schema_snapshot` et la reprise dans `AnalysisScreen` (IHM) :
+  un champ ajouté à `Pass1Result` compile et n'y est ni sauvé ni montré. `restore_from_snapshot` le construit en
+  littéral et déstructure le snapshot sans `..` (#133) : là, le compilateur signale le champ.
 - **Deux jeux de défauts, et pas le même rôle.** Les défauts de la CLI et de l'IHM sont les mêmes : les constantes
   `RegistryConfig::DEFAULT_*` (tables larges 15, tables sœurs 2, Jaccard 0,8, stable 0,10, texte 256), lues par les
   options de la CLI et par `RegistryConfig::standard`, que l'IHM appelle (#112). `RegistryConfig::default`, lui,

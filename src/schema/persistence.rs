@@ -12,8 +12,6 @@
 //! - fn `SourceFingerprint::differs_from` — le message à afficher si un fichier n'a plus cette empreinte.
 //! - fn `modified_secs` — la date de modification d'un fichier en secondes depuis l'époque Unix.
 //! - fn `write_snapshot` — sérialise et écrit sur disque (écriture atomique via `.tmp` + rename si demandé).
-//! - fn `save` — construit un `SchemaSnapshot` sans overrides et l'écrit (non atomique).
-//! - fn `save_with_overrides` — idem, avec les overrides de stratégie utilisateur (écriture atomique).
 //! - fn `parse_snapshot` — désérialise un snapshot ; une table de jonction `ScalarArray` d'avant #84, ou une
 //!   stratégie `NormalizeDynamicKeys` / `JsonbFlatten` d'avant #200, donne un message dédié (relancer la Pass 1)
 //!   au lieu de l'erreur serde brute.
@@ -39,6 +37,9 @@ pub const SCHEMA_FORMAT_VERSION: u32 = 2;
 /// v3: a table was split into column groups (#78). Written only for such a schema, so that older programs refuse
 /// the file instead of reading a parent without its moved columns and group tables that are never filled.
 pub const COLUMN_GROUPS_FORMAT_VERSION: u32 = 3;
+
+/// The versions `load` reads: every version `format_version` can write (#133).
+pub const SUPPORTED_VERSIONS: [u32; 2] = [SCHEMA_FORMAT_VERSION, COLUMN_GROUPS_FORMAT_VERSION];
 
 /// The format version to write for `schemas`: [`SCHEMA_FORMAT_VERSION`] unless a table has column groups.
 #[must_use]
@@ -137,7 +138,8 @@ fn modified_secs(meta: &std::fs::Metadata) -> Option<u64> {
     )
 }
 
-/// Serialize and write a snapshot to disk (atomic for `save_with_overrides`, direct for `save`).
+/// Serialize and write a snapshot to disk, through a `.tmp` file and a rename when `atomic`. The only writer: callers
+/// build the `SchemaSnapshot` literal, so a new field does not compile until each says what it writes (#133).
 pub fn write_snapshot(snapshot: &SchemaSnapshot, path: &Path, atomic: bool) -> Result<()> {
     let json = serde_json::to_string_pretty(snapshot)
         .map_err(|e| J2sError::InvalidInput(format!("Schema serialization failed: {e}")))?;
@@ -149,69 +151,6 @@ pub fn write_snapshot(snapshot: &SchemaSnapshot, path: &Path, atomic: bool) -> R
         std::fs::write(path, json).map_err(J2sError::Io)?;
     }
     Ok(())
-}
-
-/// Save a Pass 1 result to a JSON file. `detected_format` must be the format
-/// returned by `JsonReader::open` during pass1 — it is always known after a fresh run.
-#[allow(dead_code)]
-#[allow(clippy::too_many_arguments)] // each param is a distinct snapshot field, mirrors SchemaSnapshot's own shape
-pub fn save(
-    schemas: &[TableSchema],
-    total_rows: u64,
-    truncated_names: &[TruncatedName],
-    column_collisions: &[ColumnCollision],
-    stats: &[ColumnStats],
-    overflow_warnings: &[OverflowWarning],
-    detected_format: JsonFormat,
-    path: &Path,
-) -> Result<()> {
-    let snapshot = SchemaSnapshot {
-        version: format_version(schemas),
-        total_rows,
-        schemas: schemas.to_vec(),
-        truncated_names: truncated_names.to_vec(),
-        column_collisions: column_collisions.to_vec(),
-        stats: stats.to_vec(),
-        strategy_overrides: std::collections::HashMap::new(),
-        overflow_warnings: overflow_warnings.to_vec(),
-        detected_format: Some(detected_format),
-        group_columns: Vec::new(),
-        samples: Vec::new(),
-        source: None,
-    };
-    write_snapshot(&snapshot, path, false)
-}
-
-/// Save a schema snapshot including user strategy overrides.
-/// `detected_format` must be the format detected during pass1 — always known at IHM save time.
-#[allow(dead_code)]
-#[allow(clippy::too_many_arguments)] // each param is a distinct snapshot field, mirrors SchemaSnapshot's own shape
-pub fn save_with_overrides(
-    schemas: &[TableSchema],
-    total_rows: u64,
-    truncated_names: &[TruncatedName],
-    column_collisions: &[ColumnCollision],
-    stats: &[ColumnStats],
-    overflow_warnings: &[OverflowWarning],
-    strategy_overrides: &std::collections::HashMap<String, UserOverride>,
-    detected_format: JsonFormat,
-    path: &Path,
-) -> Result<()> {
-    let snapshot = SchemaSnapshot {
-        version: format_version(schemas),
-        total_rows,
-        schemas: schemas.to_vec(),
-        truncated_names: truncated_names.to_vec(),
-        column_collisions: column_collisions.to_vec(),
-        stats: stats.to_vec(),
-        strategy_overrides: strategy_overrides.clone(),
-        overflow_warnings: overflow_warnings.to_vec(),
-        detected_format: Some(detected_format),
-        group_columns: Vec::new(),
-        samples: Vec::new(),
-        source: None,
-    };
-    write_snapshot(&snapshot, path, true)
 }
 
 /// Deserialize a snapshot. One made before #84 can hold junction tables for arrays of scalars
@@ -242,8 +181,7 @@ fn parse_snapshot(data: &[u8]) -> Result<SchemaSnapshot> {
 pub fn load(path: &Path) -> Result<SchemaSnapshot> {
     let data = std::fs::read(path).map_err(J2sError::Io)?;
     let mut snapshot = parse_snapshot(&data)?;
-    if snapshot.version != SCHEMA_FORMAT_VERSION && snapshot.version != COLUMN_GROUPS_FORMAT_VERSION
-    {
+    if !SUPPORTED_VERSIONS.contains(&snapshot.version) {
         if snapshot.version == 1 {
             return Err(J2sError::InvalidInput(
                 "Schema snapshot v1 is no longer supported — table names used a wider budget \
@@ -253,8 +191,8 @@ pub fn load(path: &Path) -> Result<SchemaSnapshot> {
             ));
         }
         return Err(J2sError::InvalidInput(format!(
-            "Schema snapshot version {} is not supported (expected {} or {})",
-            snapshot.version, SCHEMA_FORMAT_VERSION, COLUMN_GROUPS_FORMAT_VERSION
+            "Schema snapshot version {} is not supported (expected one of {SUPPORTED_VERSIONS:?})",
+            snapshot.version
         )));
     }
     // Migrate legacy root-level strategy_overrides → ui_override per TableSchema.
@@ -277,6 +215,68 @@ mod tests {
     use super::*;
     use crate::io::reader::JsonFormat;
     use std::collections::HashMap;
+
+    // The two writers of the tests: the program writes its snapshots as `SchemaSnapshot` literals (#133).
+    /// Save a Pass 1 result to a JSON file. `detected_format` must be the format
+    /// returned by `JsonReader::open` during pass1 — it is always known after a fresh run.
+    #[allow(clippy::too_many_arguments)] // each param is a distinct snapshot field, mirrors SchemaSnapshot's own shape
+    fn save(
+        schemas: &[TableSchema],
+        total_rows: u64,
+        truncated_names: &[TruncatedName],
+        column_collisions: &[ColumnCollision],
+        stats: &[ColumnStats],
+        overflow_warnings: &[OverflowWarning],
+        detected_format: JsonFormat,
+        path: &Path,
+    ) -> Result<()> {
+        let snapshot = SchemaSnapshot {
+            version: format_version(schemas),
+            total_rows,
+            schemas: schemas.to_vec(),
+            truncated_names: truncated_names.to_vec(),
+            column_collisions: column_collisions.to_vec(),
+            stats: stats.to_vec(),
+            strategy_overrides: std::collections::HashMap::new(),
+            overflow_warnings: overflow_warnings.to_vec(),
+            detected_format: Some(detected_format),
+            group_columns: Vec::new(),
+            samples: Vec::new(),
+            source: None,
+        };
+        write_snapshot(&snapshot, path, false)
+    }
+
+    /// Save a schema snapshot including user strategy overrides.
+    /// `detected_format` must be the format detected during pass1 — always known at IHM save time.
+    #[allow(clippy::too_many_arguments)] // each param is a distinct snapshot field, mirrors SchemaSnapshot's own shape
+    fn save_with_overrides(
+        schemas: &[TableSchema],
+        total_rows: u64,
+        truncated_names: &[TruncatedName],
+        column_collisions: &[ColumnCollision],
+        stats: &[ColumnStats],
+        overflow_warnings: &[OverflowWarning],
+        strategy_overrides: &std::collections::HashMap<String, UserOverride>,
+        detected_format: JsonFormat,
+        path: &Path,
+    ) -> Result<()> {
+        let snapshot = SchemaSnapshot {
+            version: format_version(schemas),
+            total_rows,
+            schemas: schemas.to_vec(),
+            truncated_names: truncated_names.to_vec(),
+            column_collisions: column_collisions.to_vec(),
+            stats: stats.to_vec(),
+            strategy_overrides: strategy_overrides.clone(),
+            overflow_warnings: overflow_warnings.to_vec(),
+            detected_format: Some(detected_format),
+            group_columns: Vec::new(),
+            samples: Vec::new(),
+            source: None,
+        };
+        write_snapshot(&snapshot, path, true)
+    }
 
     fn empty_snapshot() -> SchemaSnapshot {
         SchemaSnapshot {

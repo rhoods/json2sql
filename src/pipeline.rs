@@ -347,35 +347,48 @@ fn warn_if_other_source(
     }
 }
 
+#[allow(clippy::too_many_lines)] // one line per snapshot field, named on purpose (#133)
 fn restore_from_snapshot(schema_path: &Path, source: Option<&Path>) -> Result<Pass1Result> {
     eprintln!(
         "Loading schema snapshot from '{}'...",
         schema_path.display()
     );
-    let snap = crate::schema::persistence::load(schema_path)?;
-    warn_if_other_source(snap.source.as_ref(), source);
-    let mut schemas = snap.schemas;
-    let skip_cascade_warnings = if snap.strategy_overrides.is_empty() {
+    // No `..`: a field added to the snapshot does not compile until it is read here or set aside (#133).
+    let crate::schema::persistence::SchemaSnapshot {
+        version: _, // checked by `load`
+        total_rows,
+        mut schemas,
+        truncated_names,
+        column_collisions,
+        stats,
+        strategy_overrides,
+        overflow_warnings,
+        detected_format,
+        group_columns,
+        samples,
+        source: snapshot_source,
+    } = crate::schema::persistence::load(schema_path)?;
+    warn_if_other_source(snapshot_source.as_ref(), source);
+    let skip_cascade_warnings = if strategy_overrides.is_empty() {
         Vec::new()
     } else {
-        crate::schema::config::apply_user_overrides(&mut schemas, &snap.strategy_overrides)
+        crate::schema::config::apply_user_overrides(&mut schemas, &strategy_overrides)
     };
     eprintln!(
-        "Snapshot loaded: {} tables, {} rows originally scanned.",
-        schemas.len(),
-        snap.total_rows
+        "Snapshot loaded: {} tables, {total_rows} rows originally scanned.",
+        schemas.len()
     );
     Ok(Pass1Result {
         schemas,
-        total_rows: snap.total_rows,
-        stats: snap.stats,
-        truncated_names: snap.truncated_names,
-        column_collisions: snap.column_collisions,
-        overflow_warnings: snap.overflow_warnings,
+        total_rows,
+        stats,
+        truncated_names,
+        column_collisions,
+        overflow_warnings,
         skip_cascade_warnings,
-        detected_format: snap.detected_format,
-        group_columns: snap.group_columns,
-        samples: snap.samples,
+        detected_format,
+        group_columns,
+        samples,
     })
 }
 

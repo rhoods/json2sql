@@ -326,8 +326,8 @@ Vues en écrivant la fiche, pas tranchées.
    plus la Pass 1 (seul « Start Analysis » la remet à zéro, `AppState::start_analysis`), et `resume_socket` est vidé
    avec le worker à la fin de l'import (`AppState::worker_exited`). « Cancel » pendant l'import revient à Preview sans effacer le schéma (`AppState::cancel_import`, #70).
 3. ~~**`SchemaState::clear` recopie `Default` champ par champ.**~~ Il repart de `Default` depuis #217.
-   `AppState::load_snapshot` ne relit pas `overflow_warnings`, pourtant écrit dans le snapshot : les avertissements
-   de débordement d'un snapshot déjà coupé disparaissent au rechargement (le split au chargement donne les siens).
+   `AppState::load_snapshot` nomme chaque champ du snapshot (#133) ; il écarte `overflow_warnings`, que le split de
+   `derive` recalcule.
 4. ~~**Un champ jamais écrit.**~~ `config_warnings` de `SchemaState` est rempli depuis #217 par le TOML du projet
    (Pass 1 ou Load) : la bannière de Strategy l'affiche. (`absorbed_names` est désormais calculé, #130.)
 5. **Hooks après un `return` anticipé** dans `PreviewScreen` (§ 3).

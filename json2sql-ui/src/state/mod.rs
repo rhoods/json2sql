@@ -601,29 +601,43 @@ pub struct AppState {
 
 impl AppState {
     /// Populate `AppState` from a loaded `SchemaSnapshot`.
+    #[allow(clippy::too_many_lines)] // one line per snapshot field, named on purpose (#133)
     pub fn load_snapshot(&mut self, snapshot: json2sql::schema::persistence::SchemaSnapshot) {
         // The snapshot holds the Pass 1 alone: loading it again drops the choices not saved (#217)
         self.discard_toml_edits();
-        let source = snapshot.source.clone();
+        // No `..`: a field added to the snapshot does not compile until it is read here or set aside (#133).
+        let json2sql::schema::persistence::SchemaSnapshot {
+            version: _, // checked by `persistence::load`
+            total_rows,
+            schemas,
+            truncated_names,
+            column_collisions,
+            stats,
+            strategy_overrides,
+            overflow_warnings: _, // computed again by the split of `derive`, at every recompute
+            detected_format,
+            group_columns,
+            samples,
+            source,
+        } = snapshot;
         // Dedup defensively: snapshots saved before the finalizer fix may contain
         // duplicate table names → add_constraints() would fail with 42P16.
         let mut seen = std::collections::HashSet::new();
-        let schemas = snapshot
-            .schemas
+        let schemas = schemas
             .into_iter()
             .filter(|s| seen.insert(s.name.clone()))
             .collect();
-        self.schema.set_pass1(schemas, snapshot.stats);
-        self.take_choices(&snapshot.strategy_overrides, &snapshot.group_columns);
+        self.schema.set_pass1(schemas, stats);
+        self.take_choices(&strategy_overrides, &group_columns);
         self.schema.snapshot_warning = already_split(&self.schema.pass1_schemas);
-        self.schema.truncated_names = snapshot.truncated_names;
-        self.schema.column_collisions = snapshot.column_collisions;
+        self.schema.truncated_names = truncated_names;
+        self.schema.column_collisions = column_collisions;
         self.check_source(source.as_ref());
-        self.schema.pass1_samples = snapshot.samples.into();
-        self.schema.pass1_progress.rows_scanned = snapshot.total_rows;
+        self.schema.pass1_samples = samples.into();
+        self.schema.pass1_progress.rows_scanned = total_rows;
         self.schema.pass1_progress.done = true;
         self.schema.schema_snapshot_loaded = true;
-        self.schema.detected_format = snapshot.detected_format;
+        self.schema.detected_format = detected_format;
     }
 
     /// The project is saved at `toml` as `doc`; `pass1`: the file the Pass 1 was written to, when it was (#217).
@@ -1151,20 +1165,25 @@ mod tests {
         assert!(!s.recomputing(), "a failed recompute no longer runs");
     }
 
-    /// `r` saved as a snapshot (`persistence::save`, as `--schema-output` does).
+    /// `r` saved as a snapshot, as `--schema-output` does.
     fn snapshot_of(r: &json2sql::pass1::runner::Pass1Result) -> TempFile {
         let file = TempFile::with("snapshot.json", "");
-        json2sql::schema::persistence::save(
-            &r.schemas,
-            r.total_rows,
-            &r.truncated_names,
-            &r.column_collisions,
-            &r.stats,
-            &r.overflow_warnings,
-            r.detected_format.clone().expect("a format"),
-            &file.0,
-        )
-        .expect("save the snapshot");
+        let snapshot = json2sql::schema::persistence::SchemaSnapshot {
+            version: json2sql::schema::persistence::format_version(&r.schemas),
+            total_rows: r.total_rows,
+            schemas: r.schemas.clone(),
+            truncated_names: r.truncated_names.clone(),
+            column_collisions: r.column_collisions.clone(),
+            stats: r.stats.clone(),
+            strategy_overrides: HashMap::new(),
+            overflow_warnings: r.overflow_warnings.clone(),
+            detected_format: r.detected_format.clone(),
+            group_columns: Vec::new(),
+            samples: Vec::new(),
+            source: None,
+        };
+        json2sql::schema::persistence::write_snapshot(&snapshot, &file.0, false)
+            .expect("save the snapshot");
         file
     }
 
