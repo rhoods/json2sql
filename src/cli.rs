@@ -165,6 +165,12 @@ pub struct Cli {
     #[arg(long, default_value_t = RegistryConfig::DEFAULT_STABLE_THRESHOLD, value_name = "F")]
     pub stable_threshold: f64,
 
+    /// Fraction of rows a key must appear in for the automatic column groups to take it (#238): above it, the keys of
+    /// a wide table can join a thematic group table; below it, they go to the key/value companion. Greater than 0 and
+    /// at most --stable-threshold.
+    #[arg(long, default_value_t = RegistryConfig::DEFAULT_GROUP_FLOOR, value_name = "F")]
+    pub group_floor: f64,
+
     /// Number of worker threads for parallel Pass 1 schema inference (default: 1, sequential).
     /// Values > 1 distribute schema inference across N threads; useful for large files on multi-core machines.
     #[arg(long, default_value_t = 1, value_name = "N")]
@@ -200,11 +206,17 @@ pub struct Cli {
     #[arg(long, value_name = "FILE", conflicts_with = "dry_run")]
     pub suggest: Option<PathBuf>,
 
-    /// Split every wide table (`Columns` or `AutoSplit`, at least 20 data columns) into 1:1 tables of the column groups
-    /// its names confirm, after the schema snapshot is saved. Off by default; a `column_groups` key in the
-    /// --schema-config section of a table wins (`column_groups = {}` keeps the table whole).
-    #[arg(long, default_value_t = false, conflicts_with = "suggest")]
+    /// Accepted for scripts written before #238, when the column groups were off by default: they are now on, see
+    /// --no-group-columns.
+    #[arg(long, default_value_t = false, conflicts_with_all = ["suggest", "no_group_columns"])]
     pub group_columns: bool,
+
+    /// Do not split the wide tables into 1:1 tables of column groups (#238). By default, every wide table (`Columns`,
+    /// `AutoSplit` or a merged table, at least 20 data columns) gets the groups its names and the Pass 1 sample confirm,
+    /// over its keys above --group-floor, before the split cuts what is left. A `column_groups` key in the
+    /// --schema-config section of a table wins (`column_groups = {}` keeps the table whole).
+    #[arg(long, default_value_t = false)]
+    pub no_group_columns: bool,
 
     /// With --suggest: folder of a static embedding model (`Model2Vec`, `WordPiece` tokenizer, for example
     /// `potion-base-8M`) used to suggest the two nearest groups for each column left in a table. Never downloaded.
@@ -383,17 +395,17 @@ mod tests {
     }
 
     #[test]
-    fn test_group_columns_is_off_by_default_and_parses() {
-        assert!(
-            !Cli::try_parse_from(["json2sql", "--input", "data.json"])
-                .unwrap()
-                .group_columns
-        );
-        assert!(
-            Cli::try_parse_from(["json2sql", "--input", "data.json", "--group-columns"])
-                .unwrap()
-                .group_columns
-        );
+    fn test_group_columns_are_on_unless_no_group_columns() {
+        // #238: on by default; --group-columns is still accepted, --no-group-columns turns them off
+        let cli = |args: &[&str]| {
+            let mut all = vec!["json2sql", "--input", "data.json"];
+            all.extend(args);
+            Cli::try_parse_from(all)
+        };
+        assert!(!cli(&[]).unwrap().no_group_columns);
+        assert!(cli(&["--group-columns"]).is_ok());
+        assert!(cli(&["--no-group-columns"]).unwrap().no_group_columns);
+        assert!(cli(&["--group-columns", "--no-group-columns"]).is_err());
     }
 
     #[test]

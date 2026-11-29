@@ -16,6 +16,7 @@ files:
   - docs/technical/schema-inference.md
   - tests/integration_schema.rs
 symbols:
+  - group_view
   - run_pipeline
   - load_or_infer_schema
   - restore_from_snapshot
@@ -104,7 +105,8 @@ de colonnes, #91). Elle ne décide rien elle-même : à la fin, `SchemaRegistry:
 la finalisation (`SchemaFinalizer` : noms, tables sœurs), qui produit les `TableSchema` **avant le split des tables
 larges** (#200). `run` et `run_parallel` coupent ensuite les tables larges (`split_wide_tables`) ; la CLI et l'IHM (#217) appellent
 `run_before_split` / `run_parallel_before_split` et ne coupent qu'après le TOML (et, en CLI, le snapshot). Les échantillons sont pris
-sur une copie coupée (`SchemaRegistry::split_view`) : les groupes automatiques qui les lisent viennent après le split.
+sur la vue des groupes (`SchemaRegistry::split_view`, `group_view`) : chaque table que le split couperait garde ses
+clés au-dessus du plancher `group_floor`, celles que les groupes automatiques peuvent prendre avant le split (#238).
 
 `registry.rs` est la **frontière** : `SchemaRegistry` réunit l'observation (`SchemaObserver`) et la finalisation. Cette
 fiche le décrit comme point d'entrée ; ce qui se passe après `finalize_before_split` relève de la finalisation.

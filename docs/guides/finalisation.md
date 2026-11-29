@@ -16,6 +16,7 @@ files:
   - tests/tc_sibling_collapse.rs
   - tests/tc_wide_table.rs
 symbols:
+  - group_view
   - GridSide::base_of
   - SchemaRegistry::finalize_before_split
   - split_wide_tables
@@ -115,8 +116,8 @@ de chaque table. Elle rend aussi les collisions de noms de colonnes (`ColumnColl
 la garde des 1 600 colonnes (`OverflowWarning`). Elle se fait en deux temps (#200) : `SchemaFinalizer::run` construit
 les tables et fusionne les tables sœurs (phases 1 et 2) ; `SchemaFinalizer::split` coupe les tables larges puis
 applique la garde (phases 3 et 4). Entre les deux, la CLI sauve le snapshot, applique le TOML et ses groupes de
-colonnes : ils voient ainsi toutes les clés d'une table large (les groupes de `--group-columns` viennent après le
-split). `split_wide_tables` lance le second temps ; il lit les
+colonnes, puis les groupes automatiques (#238) : ceux du TOML voient toutes les clés d'une table large, les automatiques
+celles au-dessus du plancher `group_floor` (`group_view`). `split_wide_tables` lance le second temps ; il lit les
 clés de chaque table dans les statistiques de la Pass 1 (`ColumnStats`), que le snapshot garde. `TableSchema`, défini
 dans `table_schema.rs`, est le modèle que lisent ensuite les overrides, le DDL, la Pass 2 et l'IHM.
 
@@ -169,19 +170,24 @@ SchemaRegistry::finalize_before_split (voir pass1.md)
    └─ doublons de nom retirés, tri par profondeur puis chemin JSON
 → (Vec<TableSchema>, Vec<ColumnCollision>)
 
-   (CLI : snapshot, puis TOML et ses groupes de colonnes, voir pipeline.rs ; --group-columns après le split)
+   (CLI : snapshot, puis TOML et ses groupes de colonnes, puis groupes automatiques : split_with_groups, #238)
 
 split_wide_tables(schemas, stats: ColumnStats de la Pass 1, RegistryConfig)
 └─ SchemaFinalizer::split
    ├─ phase 3  apply_wide_table_strategies : par table encore Columns, ou fusionnée (SiblingCollapse) pas
    │           encore coupée, sans stratégie du TOML ni de l'IHM, et qui a des statistiques (à son nom, ou
    │           à ceux de ses tables merged_from, additionnées)
-   │           apply_wide_strategy → AutoSplit (racine, table fusionnée) ou apply_non_autosplit_strategy
+   │           apply_wide_strategy → AutoSplit (racine, table fusionnée, table de groupe ou reste d'une
+   │           table groupée, #238) ou apply_non_autosplit_strategy
    │           (apply_pivot_split si un seul type, sinon AutoSplit ; jamais de grille de suffixes,
    │           seulement proposée par --suggest, #200) ;
    │           compagnons _wide / _pivot ajoutés à la fin, dans l'ordre des tables
    └─ phase 4  apply_column_limit_guard (si apply_pg_guard), puis exclude_absorbed_children
 → Vec<OverflowWarning>
+
+group_view(schemas, stats, RegistryConfig) : la même phase 3, sans garde ni journal, qui décide chaque stratégie au
+vrai seuil (stable_threshold) mais garde dans chaque table coupée ses clés au-dessus de group_floor
+(SchemaFinalizer::keep_threshold) : la vue des groupes automatiques (#238)
 ```
 
 Les overrides TOML, appliqués entre les deux temps, passent aussi par `exclude_absorbed_children` (`apply_overrides_complete`).

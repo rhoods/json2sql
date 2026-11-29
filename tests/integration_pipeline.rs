@@ -34,6 +34,7 @@ fn base_config(root: &str, input: &str) -> PipelineConfig {
         sibling_threshold: 2,
         sibling_jaccard: 0.5,
         stable_threshold: 0.10,
+        group_floor: 0.01,
         num_workers: 1,
         disabled_strategies: HashSet::new(),
         parallel: 1,

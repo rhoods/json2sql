@@ -1,6 +1,6 @@
 ---
 type: carte
-sujet: Groupes de colonnes, proposition (--suggest) et application (TOML, --group-columns, IHM)
+sujet: Groupes de colonnes, proposition (--suggest) et application (TOML, groupes automatiques par défaut, IHM)
 verified_at: 7e65096
 files:
   - src/schema/grouping/
@@ -106,8 +106,12 @@ symbols:
   - post_process_schema
   - apply_schema_config
   - save_schema_snapshot
-  - apply_group_columns
-  - apply_auto_groups
+  - split_with_group_columns
+  - split_with_groups
+  - group_view
+  - drop_column_less_groups
+  - rare_keys
+  - written_as_column
   - toml_group_tables
   - is_auto
   - apply_overrides_complete
@@ -140,9 +144,9 @@ Un groupe de colonnes est une **couche posée sur le schéma de la Pass 1** : il
 fait deux choses :
 
 - **proposer** (`--suggest`, #78) : un TOML `column_groups` et un rapport, sans toucher la base ;
-- **appliquer** : `apply_column_groups` lit un TOML `column_groups` ; `apply_name_groups` applique les groupes
-  confirmés que la zone propose elle-même (`--group-columns`, case « Column groups » de l'IHM, #91), en passant par
-  le même `apply_column_groups`.
+- **appliquer** : `apply_column_groups` lit un TOML `column_groups` ; `split_with_groups` applique les groupes
+  confirmés que la zone propose elle-même, actifs par défaut depuis #238 (`--no-group-columns`, case « Column
+  groups » de l'IHM pour les couper, #91), en passant par le même `apply_column_groups`, **avant** le split.
 
 Une proposition part des **noms** : `normalize` réduit chaque nom à ses mots de thème, `lexical_groups` regroupe ces
 radicaux. Un groupe d'une seule famille de préfixe est confirmé par les noms seuls ; un groupe qui **fusionne**
@@ -162,7 +166,7 @@ plusieurs familles n'est confirmé que si un **signal de données** (tableau ci-
 | Nom des tables de groupe | `group_table_name` (`naming.rs`), `avoid_taken_names` | non |
 | Tables proposées | `eligible`, puis les filtres de `suggest` et de `name_proposals` (§ 3) | non |
 | Échantillon | Pass 1 : `samples_of_rows` ; `--suggest` : `sample_tables` ; stocké : `StoredSample` (§ 4) | non pour le snapshot |
-| IHM | cases de Strategy → `set_table_groups` (TOML du projet) ; `derive` → `apply_auto_groups` ; `display_schemas`, `grouped_tables`, `group_preview` (`overrides.rs`) | non |
+| IHM | cases de Strategy → `set_table_groups` (TOML du projet) ; `derive` → `split_with_groups` ; `display_schemas`, `grouped_tables`, `group_preview` (`overrides.rs`) | non |
 | Écriture en Pass 2 | `write_group_rows` (`insert.rs`) | non |
 | Stratégie qui accepte ou non les groupes | `TableSchema::takes_column_groups`, voir [ajouter-une-strategie.md](ajouter-une-strategie.md) | non |
 
@@ -184,17 +188,20 @@ le rapport où iraient les colonnes restées dans la table, sans rien confirmer 
 CLI : post_process_schema (pipeline.rs)
   ├─ save_schema_snapshot                       ← avant le TOML : ni groupes du TOML, ni groupes automatiques
   ├─ apply_schema_config → apply_overrides_complete → apply_column_groups (TOML), reindex_stats
-  ├─ split (pass1::runner)                      ← les groupes du TOML passent avant, ceux de --group-columns après
-  └─ apply_group_columns → apply_auto_groups (auto.rs, la même règle pour l'IHM, dans derive, #217) :
-     --group-columns (IHM : la case de Setup), tables cochées dans un ancien snapshot de l'IHM, ou column_groups =
-     "auto" (is_auto, 217b) ; sauf tables dont le TOML a leurs propres column_groups ou {} (toml_group_tables)
-       └─ apply_name_groups (auto.rs)
-            ├─ name_proposals : tables eligible, pas déjà découpées, triées par nom
-            │    └─ proposal_for(table, signals_of(table, échantillon Pass 1))
-            │         └─ propose : normalize → lexical_groups → familles → DataSignals → statut
-            │            puis avoid_taken_names
-            └─ confirmed_config → apply_column_groups
-       └─ reindex_stats
+  └─ split_with_group_columns → split_with_groups (auto.rs, la même règle pour l'IHM, dans derive, #217, #238) :
+     par défaut (sauf --no-group-columns ; IHM : la case de Setup), tables cochées dans un ancien snapshot de l'IHM,
+     ou column_groups = "auto" (is_auto, 217b) ; sauf tables dont le TOML a leurs propres column_groups ou {}
+     (toml_group_tables)
+       ├─ group_view (registry.rs) : le split au vrai seuil (un pivot reste un pivot), chaque table coupée gardant
+       │  ses clés au-dessus de group_floor (keep_threshold) : la vue qu'a échantillonnée la Pass 1
+       ├─ name_proposals sur la vue : tables eligible, pas déjà découpées, au plus MAX_COLUMNS clés
+       │  (sinon ColumnGroupTooManyKeys), triées par nom
+       │    └─ proposal_for(table, signals_of(table, échantillon Pass 1))
+       │         └─ propose : normalize → lexical_groups → familles → DataSignals → statut, puis avoid_taken_names
+       ├─ drop_column_less_groups : retire un groupe large sans clé stable (il ne serait qu'un _wide)
+       ├─ confirmed_config → apply_column_groups sur le schéma d'avant le split, puis reindex_stats
+       └─ split_wide_tables : le reste de chaque table et chaque table de groupe encore large et creuse, par
+          fréquence seulement, chacun avec son _wide (Pass 2 : write_group_rows, rare_keys)
 
 --suggest : suggest_groups → finalized_schema (sans le split : toutes les clés) → suggest (suggest.rs)
   ├─ data_signals : relit le fichier (sample_tables, DEFAULT_BUDGET lignes à pas régulier)
@@ -240,13 +247,21 @@ par `RowSampler` ; il est sauvé dans le snapshot (`SchemaSnapshot`, champ `samp
 - **La liste des signaux est gardée par le compilateur.** `DataSignals::evidence` parcourt `Signal::ALL` ;
   `Signal::place` est un `match` sans cas par défaut, et une assertion à la compilation vérifie que `ALL` suit ces
   places dans l'ordre (#154).
-- **Ordre en CLI** (#200). `save_schema_snapshot`, puis le TOML, puis le split, puis `apply_group_columns` : un
-  snapshot de la CLI ne contient aucun groupe. Un groupe du TOML voit toutes les clés, même celles que le split aurait
-  envoyées en clé/valeur, et une table de groupe encore large et creuse passe à son tour par le split. Les groupes
-  automatiques, eux, ne voient que ce que le split a laissé ; leurs échantillons sont pris sur une copie coupée. Une clé `column_groups` dans la section TOML d'une table, **même vide**, coupe les
-  groupes automatiques pour cette table.
+- **Ordre en CLI** (#200, #238). `save_schema_snapshot`, puis le TOML, puis `split_with_group_columns` (groupes
+  automatiques, puis split) : un snapshot de la CLI ne contient aucun groupe. Un groupe du TOML voit toutes les clés ;
+  les groupes automatiques, celles au-dessus de `group_floor` (`group_view`, la vue qu'échantillonne la Pass 1). Le
+  split coupe ensuite par fréquence le reste de la table et chaque table de groupe encore large et creuse, chacun avec
+  son `_wide`. Une clé `column_groups` dans la section TOML d'une table, **même vide**, coupe les groupes
+  automatiques pour cette table.
+- **Deux `_wide` ne prennent jamais la même clé** (#238). Le `_wide` d'un groupe ne prend que ses clés rares
+  (`rare_keys` : les `medium_keys` de son `AutoSplit`) ; celui de la table laisse les colonnes et les clés rares de
+  ses groupes (`written_as_column`) et prend tout le reste, même une clé que la Pass 1 n'a pas vue. La ligne d'un
+  groupe est écrite dès qu'une de ses colonnes ou de ses clés rares a une valeur : ses lignes `_wide` pointent vers
+  elle (la clé étrangère est validée à la fin de l'import).
+- **Un snapshot d'avant #238** a ses échantillons pris sur les clés stables : les colonnes ne correspondent plus à la
+  vue, ses tables se groupent par les noms seuls (avertissement #155).
 - **Les groupes automatiques sont recalculés à chaque chargement.** Changer un seuil, `normalize` ou un signal change
-  en silence ce qu'importe un snapshot existant (cases cochées, `--group-columns`). Un TOML déjà produit par
+  en silence ce qu'importe un snapshot existant (groupes par défaut, cases cochées). Un TOML déjà produit par
   `--suggest` reste, lui, figé.
 - **Le même TOML doit donner le même schéma.** `SchemaConfig` range ses tables dans une `HashMap` ;
   `apply_column_groups` les trie par nom avant d'appliquer, et applique les groupes d'une table dans l'ordre de leurs

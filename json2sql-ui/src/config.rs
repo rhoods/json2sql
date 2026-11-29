@@ -8,6 +8,7 @@
 //! - fn `ProjectConfig::default` — les défauts de `ProjectState`, projetés (une seule source, #139)
 //! - fn `ProjectConfig::from_project` — projette `ProjectState` vers la struct sérialisable (sans password)
 //! - fn `ProjectConfig::apply_to` — réinjecte la config chargée dans `ProjectState` (password préservé, noms de stratégie invalides ignorés silencieusement) ; déstructure `self`, si bien qu'un champ oublié ne compile pas (#139)
+//! - fn `groups_by_default` — les groupes de colonnes sont actifs sauf si le fichier les coupe (#238).
 //! - fn `config_path` — chemin `~/.config/json2sql/last_project.toml` (via `directories_next`)
 //! - fn `load` — charge et parse le TOML, `None` si absent/invalide (raison sur stderr) ; un champ absent prend son défaut (#139)
 //! - fn `try_save` — sauvegarde best-effort (erreurs ignorées, ne doit jamais casser l'IHM)
@@ -55,8 +56,9 @@ pub struct ProjectConfig {
     /// Pass 2: raise `max_wal_size` during the import (`--tune-wal`).
     #[serde(default)]
     pub tune_wal: bool,
-    /// Column groups by names on every table that can be split (#91, `--group-columns`), off by default.
-    #[serde(default)]
+    /// Column groups on every table that can be split (#91), on by default since #238, as in the CLI; a file saved
+    /// before (no key) gets them too.
+    #[serde(default = "groups_by_default")]
     pub group_columns: bool,
     /// Pass 2 verbose logs (RAM tick, DISPATCH every 10k rows), saved since #139.
     pub verbose_logs: bool,
@@ -145,6 +147,11 @@ impl ProjectConfig {
 // ---------------------------------------------------------------------------
 // I/O helpers
 // ---------------------------------------------------------------------------
+
+/// The column groups are on unless the file turns them off (#238).
+const fn groups_by_default() -> bool {
+    true
+}
 
 pub fn config_path() -> Option<PathBuf> {
     directories_next::ProjectDirs::from("", "", "json2sql")
@@ -379,10 +386,10 @@ mod tests {
     }
 
     #[test]
-    fn group_columns_round_trips_toml_and_is_off_for_an_older_file() {
-        // #91: the column-groups strategy is off by default
+    fn group_columns_round_trips_toml_and_is_on_for_an_older_file() {
+        // #238: the column groups are on by default, as in the CLI
         let p = ProjectState {
-            group_columns: true,
+            group_columns: false,
             ..Default::default()
         };
         let parsed: ProjectConfig =
@@ -390,14 +397,14 @@ mod tests {
                 .expect("deserialize");
         let mut p2 = ProjectState::default();
         parsed.apply_to(&mut p2);
-        assert!(p2.group_columns);
+        assert!(!p2.group_columns, "turned off, it stays off");
         let old = "pg_host = \"localhost\"\npg_port = 5432\npg_database = \"\"\npg_username = \"\"\npg_schema = \"public\"\ndrop_existing = false\nworkers = 1\npass2_parallel = 4\n";
         assert!(
-            !toml::from_str::<ProjectConfig>(old)
+            toml::from_str::<ProjectConfig>(old)
                 .expect("an older file loads")
                 .group_columns
         );
-        assert!(!ProjectState::default().group_columns);
+        assert!(ProjectState::default().group_columns);
     }
 
     #[test]

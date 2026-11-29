@@ -2107,3 +2107,99 @@ async fn test_merged_table_takes_column_groups() {
     })
     .await;
 }
+
+// ---------------------------------------------------------------------------
+// #238 : les groupes de colonnes passent avant le split. Fixture : 200 lignes ; `vit_a`, `vit_b` partout,
+// une de 18 autres `vit_*` par ligne (≈ 5,5 %, au-dessus du plancher de 1 %, sous le seuil stable de 10 %),
+// et une clé `x_*` vue une seule fois par ligne (0,5 %, sous le plancher).
+// Attendu : le groupe `vit` (20 colonnes, large) garde `vit_a`, `vit_b` et envoie ses 18 clés rares dans son
+// propre `_wide` ; les `x_*` vont dans le `_wide` de la racine ; aucune clé dans deux `_wide` ; FK validées.
+// ---------------------------------------------------------------------------
+#[tokio::test]
+async fn test_column_groups_come_before_the_split() {
+    common::with_schema_url(|client, schema, url| async move {
+        let path = common::fixture("groups_before_split.jsonl");
+        let p1_config = pass1::runner::Pass1Config {
+            root_table: "t".to_string(),
+            registry: RegistryConfig::standard(std::collections::HashSet::new()),
+            num_workers: None,
+        };
+        let mut p1 = pass1::runner::run_before_split(&path, &p1_config, None).unwrap();
+        let (_, warnings) = json2sql::schema::grouping::auto::split_with_groups(
+            &mut p1.schemas,
+            &mut p1.stats,
+            &p1.samples,
+            None,
+            &p1_config.registry,
+            (true, &[]),
+        );
+        assert_eq!(warnings, []);
+        let shape: Vec<(String, Vec<String>)> = p1
+            .schemas
+            .iter()
+            .map(|s| {
+                let cols = s.data_columns().map(|c| c.original_name.clone()).collect();
+                (s.name.clone(), cols)
+            })
+            .collect();
+        let expect = |name: &str, cols: &[&str]| {
+            (
+                name.to_string(),
+                cols.iter().map(|c| (*c).to_string()).collect::<Vec<_>>(),
+            )
+        };
+        assert_eq!(
+            shape,
+            [
+                expect("t", &["id", "name"]),
+                expect("t_vit", &["vit_a", "vit_b"]),
+                expect("t_wide", &["key", "value"]),
+                expect("t_vit_wide", &["key", "value"]),
+            ]
+        );
+
+        let schemas = p1.schemas;
+        db::ddl::create_tables_no_constraints(&client, &schemas, &schema, false, None)
+            .await
+            .unwrap();
+        let p2 = pass2::runner::run(
+            &path,
+            &schemas,
+            &client,
+            &url,
+            &common::pass2_config("t", &schema),
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(p2.anomaly_collector.total_anomalies(), 0);
+        assert!(
+            p2.constraint_warnings.is_empty(),
+            "{:?}",
+            p2.constraint_warnings
+        );
+        for table in ["t", "t_vit", "t_wide", "t_vit_wide"] {
+            assert_eq!(
+                common::row_count(&client, &schema, table).await,
+                200,
+                "{table}"
+            );
+        }
+        let count = |sql: String| {
+            let client = &client;
+            async move { client.query_one(&sql, &[]).await.unwrap().get::<_, i64>(0) }
+        };
+        let both = count(format!(
+            "SELECT count(*) FROM \"{schema}\".\"t_wide\" p JOIN \"{schema}\".\"t_vit_wide\" g \
+             ON p.j2s_t_id = g.j2s_t_vit_id AND p.key = g.key"
+        ))
+        .await;
+        assert_eq!(both, 0, "a key in two _wide tables");
+        let vit_in_root = count(format!(
+            "SELECT count(*) FROM \"{schema}\".\"t_wide\" WHERE key LIKE 'vit_%'"
+        ))
+        .await;
+        assert_eq!(vit_in_root, 0);
+    })
+    .await;
+}
