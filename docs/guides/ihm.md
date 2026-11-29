@@ -110,8 +110,7 @@ symbols:
 # IHM : état, écrans, composants
 
 Carte de `json2sql-ui`, pour savoir où intervenir et ce qui casse sans erreur de compilation. Les écrans, les
-composants et les règles de rangement sont décrits dans [docs/ui/architecture.md](../ui/architecture.md) (en partie
-décalé, § 6) ; les couleurs et les classes CSS dans [docs/ui/design-system.md](../ui/design-system.md). Le dialogue
+composants et les règles de rangement sont décrits dans [docs/ui/architecture.md](../ui/architecture.md) ; les couleurs et les classes CSS dans [docs/ui/design-system.md](../ui/design-system.md). Le dialogue
 avec le worker (commande d'annulation, reconnexion, fichier résultat, écran Resume) a sa propre carte, worker et IPC
 (#106) : cette fiche n'en garde que ce qui touche l'état de l'IHM.
 
@@ -333,9 +332,7 @@ Vues en écrivant la fiche, pas tranchées.
    (Pass 1 ou Load) : la bannière de Strategy l'affiche. (`absorbed_names` est désormais calculé, #130.)
 5. **Hooks après un `return` anticipé** dans `PreviewScreen` (§ 3).
 6. **Les tests de l'IHM ne tournaient pas en CI** (§ 3). (Le job « Coverage » les lance désormais, #144.)
-7. **docs/ui/architecture.md décalé** : il décrit `state.rs`, `strategy_configurator.rs`, un enum `WideStrategy`,
-   une fonction `theme::css()` et le sélecteur de répertoire temporaire, qui n'existent plus ; `UserOverride` y est
-   absent.
+7. ~~**docs/ui/architecture.md décalé**~~ Réglé par #145 : fichiers, écrans (Resume compris) et symboles actuels.
 
 Déjà suivi ailleurs : les seuils de la Pass 1 (#112) ; les boutons et interrupteurs écrits un par un, la notice
 « CLI only » et l'ergonomie générale (#94).

@@ -123,8 +123,12 @@ La DDL est séparée en deux temps : **création de tables sans contraintes** (a
 - **`create_tables_no_constraints()`** : crée toutes les tables sans PK ni FK (`IF NOT EXISTS`). Si `drop_existing = true`, supprime d'abord en CASCADE. À appeler avant `pass2::runner::run()`.
 - **`generate_create_table_no_constraints()`** : génère le SQL `CREATE TABLE IF NOT EXISTS` sans contraintes pour un schéma.
 - **`generate_add_pk_sql()`** : génère l'`ALTER TABLE … ADD CONSTRAINT … PRIMARY KEY` pour un schéma.
-- **`generate_add_fk_sql()`** : génère l'`ALTER TABLE … ADD CONSTRAINT … FOREIGN KEY` pour un schéma enfant. Retourne `None` pour les tables racines.
-- **`add_constraints()`** : ajoute d'abord les PK (fatal en cas d'erreur — collision UUID = bug), puis les FK (échecs → `ConstraintWarning`). Appelé en fin de Pass 2, après le chargement complet (sauté avec `--no-constraints`).
+- **`generate_add_fk_sql()`** : génère l'`ALTER TABLE … ADD CONSTRAINT … FOREIGN KEY … NOT VALID` pour un schéma enfant (instantané, les lignes ne sont pas encore vérifiées). Retourne `None` pour les tables racines.
+- **`generate_validate_fk_sql()`** : génère l'`ALTER TABLE … VALIDATE CONSTRAINT` qui vérifie ensuite les lignes de la FK (#68). Ne prend qu'un verrou léger sur le parent : les validations vers un même parent tournent en même temps.
+- **`drop_parent_fks()`** : avant le chargement, retire les FK enfant → parent laissées par un import précédent, qui refuseraient un enfant écrit avant son parent (#146).
+- **`set_tables_autovacuum()`** : coupe ou rétablit l'autovacuum de toutes les tables, en parallèle (#65).
+- **`vacuum_analyze_tables()`** : `VACUUM (ANALYZE)` de toutes les tables en parallèle, après le chargement et avant les contraintes (#68).
+- **`add_constraints()`** : pose les PK manquantes (fatal en cas d'erreur — collision UUID = bug ; une table qui en a déjà une est sautée), puis toutes les FK en `NOT VALID`, puis leurs `VALIDATE` en parallèle (échec → `ConstraintWarning` et la FK est retirée). Appelé en fin de Pass 2, après le chargement complet (sauté avec `--no-constraints`).
 - **`ConstraintWarning`** : clé étrangère non appliquée après le chargement (table, message). Une clé primaire qui échoue est une erreur, pas un warning (#150).
 - **`generate_ddl_preview()`** : les requêtes exécutées pour une table, dans l'ordre (`CREATE`, PK, FK `NOT VALID`, `VALIDATE`), pour l'aperçu de l'IHM ; le `--dry-run` affiche les mêmes pour toutes les tables (#148).
 - **`quote_ident()`** : échappe les identifiants PostgreSQL avec guillemets doubles.
@@ -277,7 +281,7 @@ pub async fn run(
 - En cas d'erreur PG, il lève `error_flag` (les workers s'arrêtent), émet `Pass2Error` et annule les autres COPY ; c'est son erreur — qui contient la table et le message PG — qui est remontée, pas l'erreur générique des workers.
 
 **Réglages PG autour du chargement** (#65, `db/pg_tuning.rs`) :
-- l'autovacuum est coupé sur toutes les tables pendant le chargement (`ALTER TABLE … SET (autovacuum_enabled = false)`, sans réécriture), puis rétabli avec un `ANALYZE` avant les contraintes. Il est aussi rétabli, sans `ANALYZE`, si l'import échoue. Sa réactivation est enregistrée dans le même marqueur que `max_wal_size` (voir ci-dessous), indexée par cible de connexion et schéma, sans mot de passe ;
+- l'autovacuum est coupé sur toutes les tables pendant le chargement (`ALTER TABLE … SET (autovacuum_enabled = false)`, sans réécriture), puis rétabli **après** les contraintes (`put_back_autovacuum`), qu'elles réussissent ou non. Avant les contraintes, un `VACUUM (ANALYZE)` séparé (`vacuum_analyze_tables`) laisse les tables prêtes : l'autovacuum n'a plus rien à y faire en revenant. Il est aussi rétabli si l'import échoue. Sa réactivation est enregistrée dans le même marqueur que `max_wal_size` (voir ci-dessous), indexée par cible de connexion et schéma, sans mot de passe ;
 - `--tune-wal` (opt-in) relève `max_wal_size` à 16 GB pour la durée de la Pass 2 (`ALTER SYSTEM` + `pg_reload_conf()`), puis remet l'ancienne valeur, même en cas d'échec. Il faut un rôle superuser ; sinon, un warning et aucun changement. Le retour arrière est garanti de deux façons :
   - **marqueur persistant** : la commande de retour arrière est écrite dans `$XDG_STATE_HOME/json2sql/pg_tuning_restore.json` (par défaut `~/.local/state`), indexée par serveur (`data_directory:port`), **avant** de modifier le serveur. Les mises à jour se font sous verrou de fichier. Chaque Pass 2 commence par appliquer tous les retours arrière en attente (`max_wal_size` et autovacuum), ce qui couvre `kill -9`, un crash ou une coupure de courant ;
   - **interruption propre** : `run_interruptible` arrête la Pass 2 sur le Cancel du worker, SIGTERM/SIGINT/SIGHUP (worker ; SIGHUP = fermeture du terminal de lancement) ou Ctrl-C (CLI), puis remet `max_wal_size` et l'autovacuum avant de sortir. Le bouton Cancel de l'UI envoie SIGTERM et ne fait un SIGKILL qu'après 2 min ;
@@ -388,19 +392,15 @@ Application des stratégies de stockage wide sur les `TableSchema`.
 - **`build_union_columns()`** : union des colonnes de plusieurs tables sœurs (plus large type par colonne)
 - **`classify_key_shape()`** / **`suggest_wide_strategy()`** : forme des clés (sert encore à la cascade) ; homogénéité des types des valeurs, qui décide du split d'une table enfant (un seul type → `Pivot`, sinon `AutoSplit`)
 
-### `reporter.rs`
+### `inspector.rs`
 
-Lecture des résultats d'observation après finalisation.
-
-- **`collect_stats()`** : collecte les statistiques de colonnes (`ColumnStats`) depuis l'observer
-- **`anomaly_iter()`** : itérateur sur les anomalies de type détectées
-- **`truncated_names()`** / **`column_collisions()`** : noms tronqués et collisions de colonnes
+- **`collect_stats()`** : construit les statistiques de colonnes (`ColumnStats`) depuis l'observer, après chaque Pass 1 complète : le split des tables larges y lit ses clés, le snapshot et `--schema-report` les gardent
 
 ### `registry.rs`
 
-Façade publique (~100 lignes de code prod) qui délègue à `SchemaObserver`, `SchemaFinalizer` et `SchemaReporter`.
+Façade publique (~200 lignes de code prod) qui délègue à `SchemaObserver` (observation), `SchemaFinalizer` (finalisation) et `inspector` (statistiques).
 
-- **`SchemaRegistry`** : agrège observer + finalizer + reporter. Expose `observe_root()`, `merge()`, `finalize()`, `collect_stats()`, `anomaly_iter()`, `truncated_names()`, `column_collisions()`
+- **`SchemaRegistry`** : agrège observer + finalizer et garde le `RegistryConfig` (#112). Expose `observe_root()`, `observe_row()`, `merge()`, `finalize()`, `finalize_before_split()`, `split_view()`, `collect_stats()`, `anomaly_iter()`, `truncated_names()`, `column_collisions()` ; `split_wide_tables()` coupe les tables larges après le TOML et les groupes
 - Conservé pour la compatibilité de l'API publique — ne contient plus de logique métier
 
 ### `naming.rs`

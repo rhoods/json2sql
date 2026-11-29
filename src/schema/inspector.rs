@@ -1,7 +1,7 @@
-//! Converts a [`SchemaObserver`] into per-column [`ColumnStats`] for the inspect report.
+//! Converts a [`SchemaObserver`] into per-column [`ColumnStats`].
 //!
-//! Called only in inspect mode (Pass 1 with `--inspect`); not part of the normal import
-//! pipeline. The public entry point is [`collect_stats`].
+//! Called after the finalization of every Pass 1 (`SchemaRegistry::collect_stats`): the split of the wide tables
+//! reads its keys there. The public entry point is [`collect_stats`].
 //!
 //! Fonctions :
 //! - fn `make_stat` — assemble un `ColumnStats` à partir d'un `TypeTracker`.

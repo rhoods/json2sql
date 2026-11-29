@@ -141,7 +141,7 @@ Ce que chaque avertissement laisse de côté. Tous sont des avertissements : rie
 |---|---|---|
 | `UnknownTable` | une section `[t]` dont le nom n'est pas une table du schéma (nom PostgreSQL, tronqué) | toute la section |
 | `UnknownColumn` | une clé non réservée qui n'est pas une colonne | cette clé |
-| `UnknownType` | une chaîne que `parse_pg_type` ne reconnaît pas (dont `JSONB`) | ce type |
+| `UnknownType` | une chaîne que `parse_pg_type` ne reconnaît pas (dont `JSONB`), ou une valeur qui n'est pas une chaîne (`age = 5`, une section `[t.columns]`, #131) | ce type |
 | `UnknownStrategy` | une valeur de `strategy` inconnue, dont `ignore` | la stratégie |
 | `RemovedStrategy` | `strategy = "normalize_dynamic_keys"`, retirée (#200) : la fusion `sibling` automatique fait le même travail | la stratégie |
 | `UnknownGroupStrategy` | `[group.g]` avec une autre stratégie que `keyed_pivot` | le groupe |
@@ -274,17 +274,16 @@ IHM : Pass 1 (AnalysisScreen : run_before_split) ou Load (setup.rs : persistence
   `t_n` et son enfant `t_n_sub` donne le même résultat dans les deux ordres du TOML (`t_n_sub` dans `t_n`, `t_n`
   refusée). **Limite** : une table refusée a déjà rendu ses groupes de colonnes (`dissolve_column_groups` passe avant),
   sans perte. L'IHM ne propose pas `Flatten`.
-- **Des clés TOML ignorées sans avertissement.** Les types forcés se mettent à plat dans `[table]` (`age = "BIGINT"`,
-  comme `tests/fixtures/`). La forme `[table.columns]` des deux docs donne une clé `columns` dont la valeur est une
-  table : `apply_column_type_overrides` saute toute valeur qui n'est pas une chaîne. Vérifié : aucun override, aucun
-  avertissement. De même `age = 5`, un `max_depth` hors de 0..255 (remplacé par 1), un `suffix_columns` sans chaîne.
+- **Les types forcés se mettent à plat dans `[table]`** (`age = "BIGINT"`, comme `tests/fixtures/`). Une section
+  `[table.columns]` donne une clé `columns` dont la valeur est une table : `apply_column_type_overrides` la signale en
+  `UnknownType`, comme `age = 5`, sans rien changer (#131). Restent ignorés sans avertissement : un `max_depth` hors
+  de 0..255 (remplacé par 1), un `suffix_columns` sans chaîne.
 - **Des noms réservés.** `strategy`, `suffix_columns`, `prefix_columns`, `id_column`, `prefix`, `max_depth` et
   `column_groups` sont des clés de la table : une colonne qui porte un de ces noms ne peut pas être typée. Une table nommée `group` ne peut pas
   être configurée : `[group]` est lu comme les groupes de fusion (erreur de lecture du TOML, vérifié). De même
   `snapshot` (217b), lu comme le chemin du snapshot.
-- **Les docs annonçaient ce que le TOML refuse.** `strategy = "ignore"` donne `UnknownStrategy` (vérifié) ; Skip
-  s'écrit `skip` dans le TOML depuis 217b. usage.md et schema-inference.md ne citent plus `ignore` depuis #200 ; usage.md ne décrit
-  pas les clés `prefix`, `max_depth` et `id_column` de `flatten` (#131).
+- **`strategy = "ignore"` n'existe pas** : il donne `UnknownStrategy` (vérifié). Skip s'écrit `skip` dans le TOML
+  depuis 217b.
 - **Les noms de stratégie du TOML sont lus une fois** (#132, #200) : `TomlStrategy::parse`, puis `rebuilds_columns`,
   `conflicting_strategy_override`, `already_overridden` (par `user_override`) et `apply_strategy_override` décident
   par un `match` sans cas par défaut. Une valeur ajoutée à `TomlStrategy` ne compile pas tant que ces règles ne disent
@@ -364,6 +363,5 @@ Vues en écrivant la fiche, pas tranchées.
 4. **Code sans effet** : `save` et `save_with_overrides` ne servent qu'aux tests (#133) ; `config_warnings` de l'état de
    l'IHM n'est jamais rempli, sa bannière ne s'affiche jamais ; `Flatten` n'est jamais posé
    comme `UserOverride` (odeur 6 de #96 ; `JsonbFlatten` supprimé, #200).
-5. **Docs décalées** (odeur 7 de #96, élargie ; #131) : `[table.columns]` dans usage.md et schema-inference.md (`ignore` retiré, #200) ;
-   clés absentes d'usage.md ; l'en-tête de `config.rs` parle d'« erreur » pour une table ou une colonne inconnue (ce
-   sont des avertissements).
+5. ~~**Docs décalées**~~ Réglé par #131 : la forme plate dans usage.md et schema-inference.md, les clés de `flatten`
+   et les noms réservés dans usage.md, l'en-tête de `config.rs` ; une valeur non chaîne est signalée.

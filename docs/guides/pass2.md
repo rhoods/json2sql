@@ -263,4 +263,4 @@ Vues en écrivant la fiche, pas tranchées.
    séparément. `insert_array`, `insert_jsonb_object`, `dispatch_child_routes` et `route_independent_child` reçoivent
    les deux morceaux et reconstruisent un `InsertCtx` pour appeler `insert_child_object` ou `recurse_children`.
 3. **architecture.md décalé hors Pass 2** : corrigé, la partie `src/schema/` décrit `InferredStrategy` (relu pour
-   #200). `schema-inference.md` § 7 parle encore d'une stratégie `KeyedPivot` (aujourd'hui `SiblingCollapse`, #138).
+   #200), et `schema-inference.md` § 7 décrit `SiblingCollapse` (#138).

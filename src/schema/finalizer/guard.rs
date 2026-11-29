@@ -21,8 +21,8 @@ pub struct OverflowWarning {
 
 /// Convert any table with more than [`PG_MAX_COLUMNS`] data columns to `InferredStrategy::Jsonb`.
 ///
-/// Only the table's own columns are affected; child tables are preserved in the schema
-/// and continue to function normally with their parent FK intact.
+/// `Jsonb` absorbs the children of the table: `exclude_absorbed_children`, run right after,
+/// removes them from the schema (their data is inside the JSONB column).
 ///
 /// Must be called after `finalize()` (schemas in topological order). Each table is
 /// evaluated independently — a child can be converted without its parent being converted.

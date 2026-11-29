@@ -39,7 +39,7 @@
 //! - fn `run_parallel` — `run_parallel_before_split`, puis le split des tables larges.
 //! - fn `run_parallel_before_split` — orchestre lecteur + workers + merge (sans le split).
 //! - fn `spawn_worker_threads` — lance les threads consommant le channel MPMC.
-//! - fn `read_and_dispatch` — thread lecteur, distribue les objets bruts round-robin.
+//! - fn `read_and_dispatch` — thread lecteur, envoie les objets bruts dans un canal partagé : chaque worker prend la ligne suivante dès qu'il est libre.
 //! - fn `join_and_merge_workers` — joint tous les threads et fusionne leurs `SchemaRegistry`
 //!   (agrège les erreurs de tous les workers, n'en perd aucune).
 

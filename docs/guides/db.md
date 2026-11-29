@@ -257,6 +257,5 @@ Les tests `tc_*` démarrent un PostgreSQL dans Docker (testcontainers) : il faut
 
 Vues en écrivant la fiche, pas tranchées ; chacune a son issue.
 
-1. **Docs décalées.** architecture.md dit que l'autovacuum revient « avec un `ANALYZE` avant les contraintes » (il
-   revient après, le `VACUUM (ANALYZE)` est lancé à part) ; modules.md parle d'« ordre topologique » et n'a pas de
-   ligne pour `pg_tuning.rs`. (#151)
+1. ~~**Docs décalées**~~ Réglé par #151 : architecture.md (fonctions de #68, autovacuum après les contraintes),
+   modules.md (`ddl.rs`, `connection.rs`, ligne `pg_tuning.rs`).
