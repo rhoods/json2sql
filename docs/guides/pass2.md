@@ -54,6 +54,7 @@ symbols:
   - insert_pivot_object
   - push_generated_col_insert
   - push_data_col
+  - TableSchema::column_keys
   - push_coerced
   - push_coerced_as
   - write_row
@@ -171,7 +172,8 @@ se partager, et les PK/FK ne sont posées qu'à la fin.
   l'objet ou le tableau passe par `record_missing_table`, qui laisse une anomalie
   (type attendu `table`) sur la table parente. Elle se tait quand rien n'est perdu ou que l'abandon est voulu : valeur
   vide (`{}`, `[]`), parent en `Jsonb` (le blob garde tout), colonne du même nom ou objet d'un enfant aplati
-  (`flatten_sources` ; un tableau sous sa clé laisse une anomalie, ses colonnes ne lisent qu'un objet, #170),
+  (`flatten_sources` ; un tableau sous sa clé laisse une anomalie, ses colonnes ne lisent qu'un objet, aux clés de
+  `TableSchema::column_keys`, que l'échantillon des groupes de colonnes lit aussi, #170, #153),
   sur le parent ou sur l'une de ses tables de groupe (colonne tableau, type mixte), ou enfant retiré
   par un `Skip` (`skipped_children`, rempli par `remove_skipped` pour le Skip de l'IHM et le `skip` du TOML, et gardé dans le
   snapshot ; il y note aussi

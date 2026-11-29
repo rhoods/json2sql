@@ -162,6 +162,7 @@ Ce que chaque avertissement laisse de côté. Tous sont des avertissements : rie
 | `ColumnGroupNameTaken` | un nom de table déjà pris | ce groupe |
 | `ColumnGroupParentStrategy` | une table ni `Columns` ni `AutoSplit` | les groupes de la table |
 | `ColumnGroupEmptiesParent` | des groupes qui videraient la table | les groupes de la table |
+| `ColumnGroupFusionUnconfirmed` | groupes automatiques (`--group-columns`, case de l'IHM, `"auto"`) d'une table sans signaux de données (pas d'échantillon de la Pass 1, colonnes changées depuis) dont une fusion restait à confirmer (#155) | la fusion (la table est groupée par ses noms seuls) |
 | `FlattenRefused` | `strategy = "flatten"` sur la racine, un tableau d'objets, une table qui n'est pas en `Columns` (Pivot, Jsonb, `AutoSplit`…), ou qui a des tables, des routes ou des colonnes aplaties à elle (#170) | le flatten (la table reste telle quelle) |
 
 Les overrides de stratégie, qui les pose et ce qu'en fait `apply_single_user_override` (chemin IHM et snapshot) :

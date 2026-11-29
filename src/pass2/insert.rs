@@ -69,22 +69,28 @@ pub struct InsertCtx<'a, S, A> {
     pub(crate) anomalies: &'a mut A,
 }
 
-/// The JSON value of a data column in the object of its table: for a column inlined via the Flatten strategy, the
-/// value is looked up in the nested object it came from.
+/// The JSON value of a data column in the object of its table, at the keys `TableSchema::column_keys` gives (a column
+/// inlined via the Flatten strategy is looked up in the nested object it came from); `null` when absent.
 fn column_value<'a>(
     schema: &TableSchema,
     col: &crate::schema::table_schema::ColumnSchema,
     obj: &'a serde_json::Map<String, Value>,
 ) -> &'a Value {
-    schema.flatten_sources.get(col.name.as_str()).map_or_else(
-        || obj.get(&col.original_name).unwrap_or(&Value::Null),
-        |source_field| {
-            obj.get(source_field.as_str())
-                .and_then(|v| v.as_object())
-                .and_then(|nested| nested.get(col.original_name.as_str()))
-                .unwrap_or(&Value::Null)
-        },
-    )
+    let mut keys = schema.column_keys(col).peekable();
+    let mut current = obj;
+    while let Some(key) = keys.next() {
+        let Some(value) = current.get(key) else {
+            break;
+        };
+        if keys.peek().is_none() {
+            return value;
+        }
+        let Some(nested) = value.as_object() else {
+            break;
+        };
+        current = nested;
+    }
+    &Value::Null
 }
 
 fn push_data_col<A: AnomalyCollect>(

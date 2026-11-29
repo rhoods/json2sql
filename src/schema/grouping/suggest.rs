@@ -375,16 +375,9 @@ pub(super) fn data_columns_by_name(table: &TableSchema) -> Vec<&ColumnSchema> {
     columns
 }
 
-/// Keys leading to a column's value inside its table's object, as `push_data_col` reads it: through the field the
-/// column was flattened from, if any, then its original name.
+/// Keys leading to a column's value inside its table's object, as Pass 2 reads it (`TableSchema::column_keys`, #153).
 fn key_path(schema: &TableSchema, column: &ColumnSchema) -> Vec<String> {
-    schema
-        .flatten_sources
-        .get(column.name.as_str())
-        .map_or_else(
-            || vec![column.original_name.clone()],
-            |source| vec![source.clone(), column.original_name.clone()],
-        )
+    schema.column_keys(column).map(str::to_string).collect()
 }
 
 /// Keys from a root row to the table's object, when every table on the way is an object child.

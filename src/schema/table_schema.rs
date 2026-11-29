@@ -46,6 +46,7 @@
 //! - enum `ChildKind` — nature de la relation enfant (Object/`ObjectArray`).
 //! - struct `TableSchema` — schéma de table pleinement résolu, prêt pour le DDL et le chargement.
 //! - fn `TableSchema::new` — crée un schéma vide, stratégie `Columns` par défaut.
+//! - fn `TableSchema::column_keys` — les clés qui mènent à la valeur d'une colonne dans l'objet de sa table (#153).
 //! - fn `TableSchema::stat_sources` — les tables dont les statistiques décrivent ses lignes : `merged_from`, ou elle-même (#137).
 //! - fn `TableSchema::effective_strategy` — résout la priorité `ui_override` > `toml_override` > `inferred_strategy`.
 //! - fn `TableSchema::is_root` — vrai si la table n'a pas de parent.
@@ -642,6 +643,16 @@ impl TableSchema {
             skipped_children: Vec::new(),
             merged_from: Vec::new(),
         }
+    }
+
+    /// The keys that lead to the value of `column` in the object of this table: the field it was flattened from, if
+    /// any, then its original name. The only reading rule, shared by Pass 2 and the sample of the column groups (#153).
+    pub fn column_keys<'a>(&'a self, column: &'a ColumnSchema) -> impl Iterator<Item = &'a str> {
+        self.flatten_sources
+            .get(column.name.as_str())
+            .map(String::as_str)
+            .into_iter()
+            .chain(std::iter::once(column.original_name.as_str()))
     }
 
     /// The tables whose statistics describe the rows of these: `merged_from` for a table the cascade merged, else

@@ -344,7 +344,12 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
         &state.read().schema.pass1_samples,
         &selected_table.name,
     ) {
-        GroupPreview::Groups(groups) => (groups, String::new()),
+        GroupPreview::Groups { groups, names_only } => (
+            groups,
+            names_only.map_or_else(String::new, |why| {
+                format!("Grouped by the column names only, no fusion of families: no data signals ({why}).")
+            }),
+        ),
         GroupPreview::Unavailable(why) if groups_on => {
             (Vec::new(), format!("No group will be made: {why}."))
         }
@@ -964,7 +969,7 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
                                                         s.schema.selected_originals().into_iter()
                                                             .filter(|n| matches!(
                                                                 group_preview(&s.schema.schemas, &s.schema.pass1_samples, n),
-                                                                GroupPreview::Groups(_)
+                                                                GroupPreview::Groups { .. }
                                                             ))
                                                             .collect()
                                                     };
