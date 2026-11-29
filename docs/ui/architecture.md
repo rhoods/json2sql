@@ -111,7 +111,7 @@ Contrainte : `F: Fn() -> bool + Clone + 'static` (pas `Send` — `Signal` utilis
 Le schéma importé : une copie du schéma dérivé (`derive`), où les choix et les groupes de colonnes du TOML sont déjà appliqués (#217), sans tables en double. Appelé par `import.rs` pour construire la `WorkerConfig`.
 
 ### Groupes de colonnes (#91, #217)
-- La case « Column groups » de Setup (`ProjectState.group_columns`, sauvée dans `last_project.toml`) est un réglage global, comme `--group-columns` : `derive` donne les groupes automatiques à toute table sans clé `column_groups` dans le TOML (`apply_auto_groups`, #217).
+- La case « Column groups » de Setup (`ProjectState.group_columns`, sauvée dans `last_project.toml`) est un réglage global, comme `--group-columns` : `derive` donne les groupes automatiques à toute table sans clé `column_groups` dans le TOML (`split_with_groups`, #217).
 - Les cases de l'écran Strategy écrivent dans le TOML du projet (`set_table_groups`) : `column_groups = "auto"` pour cocher, la clé retirée pour décocher ; avec la case de Setup, décocher écrit `column_groups = {}` (le refus), et retire aussi des groupes écrits à la main.
 - `display_schemas(schemas, pass1)` : la liste de l'écran Strategy ; le schéma dérivé, où chaque table de groupe suit sa table mère, puis les tables de la Pass 1 que le TOML retire. `grouped_tables(schemas)` : les tables découpées (badge `groups`).
 - `group_preview(schemas, samples, table)` : les tables de groupe d'une table déjà découpée, ou celles que ses noms donneraient (`PreviewGroup` : colonnes, candidats à confirmer, fusion confirmée par les données ; `names_only` : pourquoi les signaux de données sont éteints, affiché sous l'aperçu, #155), ou la raison de leur absence.

@@ -88,8 +88,8 @@ symbols:
   - post_process_schema
   - apply_schema_config
   - save_schema_snapshot
-  - apply_group_columns
-  - apply_auto_groups
+  - split_with_group_columns
+  - split_with_groups
   - toml_snapshot
   - warn_if_other_source
   - SchemaConfig::snapshot_path
@@ -198,7 +198,7 @@ CLI : run_pipeline
     │     ├─ apply_column_groups (column_groups)
     │     └─ exclude_absorbed_children
     ├─ split (pass1::runner) : les tables larges et creuses que le TOML n'a pas réglées (voir finalisation.md)
-    └─ apply_group_columns → apply_auto_groups (grouping/auto.rs, partagé avec l'IHM) : --group-columns, tables
+    └─ split_with_group_columns → split_with_groups (grouping/auto.rs, partagé avec l'IHM) : --group-columns, tables
                             cochées du snapshot, column_groups = "auto" ; jamais une table aux groupes propres
 
 IHM : Pass 1 (AnalysisScreen : run_before_split) ou Load (setup.rs : persistence::load → AppState::load_snapshot)

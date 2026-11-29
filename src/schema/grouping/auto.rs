@@ -18,18 +18,22 @@
 //! - fn `apply_name_groups` — applique les groupes confirmés par les noms aux tables à découper ; avertissements de l'application.
 //! - fn `unconfirmed_fusions` — l'avertissement d'une table dont les fusions restent à confirmer faute de signaux de données, avec la raison (#155).
 //! - fn `toml_group_tables` — tables du TOML avec une clé `column_groups` : groupes propres (ou `{}`), puis `"auto"`.
-//! - fn `apply_auto_groups` — groupes automatiques après le split, partagés par la CLI et l'IHM : réglage global, tables cochées, `"auto"` du TOML, jamais une table aux groupes propres (#217).
+//! - fn `split_with_groups` — groupes automatiques puis split, partagés par la CLI et l'IHM : groupes proposés sur la vue au plancher, appliqués avant le split ; réglage global, tables cochées, `"auto"` du TOML, jamais une table aux groupes propres (#217, #238).
 //! - fn `confirmed_config` — la config `column_groups` des groupes confirmés d'une liste de propositions.
 //! - fn `signals_of` — signaux de données d'une table depuis son échantillon du Pass 1, ou la raison de leur absence.
 
 use std::collections::{HashMap, HashSet};
 
+use super::lexical::MAX_COLUMNS;
 use super::proposal::{DataSignals, DataStatus, Status, TableProposal};
 use super::sample::StoredSample;
 use super::suggest::{data_columns_by_name, eligible, proposal_for};
 use crate::error::Result;
 use crate::schema::column_groups::apply_column_groups;
 use crate::schema::config::{ConfigWarning, SchemaConfig};
+use crate::schema::finalizer::OverflowWarning;
+use crate::schema::registry::{group_view, split_wide_tables, RegistryConfig};
+use crate::schema::stats::ColumnStats;
 use crate::schema::table_schema::TableSchema;
 
 /// The proposals of the tables to split that `wanted` keeps, in the order of their names: an eligible table, not
@@ -71,7 +75,10 @@ fn signals_of(
     samples: &[StoredSample],
 ) -> std::result::Result<DataSignals, String> {
     let Some(stored) = samples.iter().find(|s| s.table == table.name) else {
-        return Err("no Pass 1 sample of this table (an older snapshot?)".to_string());
+        return Err(
+            "no Pass 1 sample of this table (under an array of objects, or an older snapshot)"
+                .to_string(),
+        );
     };
     if !stored
         .columns
@@ -93,6 +100,7 @@ fn signals_of(
 ///
 /// # Errors
 /// A table with more columns than the lexical grouping accepts.
+#[allow(dead_code)] // the json2sql binary compiles this module without the tests (here and in the IHM) that call it
 pub fn apply_name_groups(
     schemas: &mut Vec<TableSchema>,
     samples: &[StoredSample],
@@ -139,30 +147,52 @@ pub fn toml_group_tables(config: &SchemaConfig) -> (HashSet<String>, HashSet<Str
     (names(own), names(auto))
 }
 
-/// The automatic column groups, after the split, as the CLI and the UI apply them (#91, #217): on every table when
-/// `all` (`--group-columns`, the Setup switch), on the tables `ticked` (an older UI snapshot) and on those whose TOML
-/// section says `column_groups = "auto"`; never on a table with its own groups in the TOML, or `{}`. The statistics of
-/// the columns that move go with them. Nothing is read when nothing asks for groups.
-///
-/// # Errors
-/// A table with more columns than the lexical grouping accepts.
-pub fn apply_auto_groups(
+/// The automatic column groups, then the split of the wide tables, as the CLI and the UI run them (#238): on every
+/// table when `all` (the default, the Setup switch), on the tables `ticked` (an older UI snapshot) and on those whose
+/// TOML section says `column_groups = "auto"`; never on a table with its own groups in the TOML, or `{}`. The groups
+/// are proposed on [`group_view`], where each wide table keeps its keys above `registry.group_floor` (the rows Pass 1
+/// sampled), and applied to `schemas` before its split; the statistics of the columns that move go with them. The
+/// split then cuts what is left of each table and each group table still wide by frequency, each into its own
+/// `_wide`. A table with more keys above the floor than the grouping reads (`MAX_COLUMNS`) is left to the split, with
+/// a warning: grouping never fails an import. Returns the overflow warnings of the split and the warnings of the groups.
+pub fn split_with_groups(
     schemas: &mut Vec<TableSchema>,
-    stats: &mut Vec<crate::schema::stats::ColumnStats>,
+    stats: &mut Vec<ColumnStats>,
     samples: &[StoredSample],
     config: Option<&SchemaConfig>,
-    all: bool,
-    ticked: &[String],
-) -> Result<Vec<ConfigWarning>> {
+    registry: &RegistryConfig,
+    asked: (bool, &[String]),
+) -> (Vec<OverflowWarning>, Vec<ConfigWarning>) {
+    let (all, ticked) = asked;
     let (own, auto) = config.map_or_default(toml_group_tables);
-    if !all && ticked.is_empty() && auto.is_empty() {
-        return Ok(Vec::new());
-    }
-    let warnings = apply_name_groups(schemas, samples, |t| {
+    let wanted = |t: &TableSchema| {
         (all || ticked.contains(&t.name) || auto.contains(&t.name)) && !own.contains(&t.name)
-    })?;
-    crate::schema::column_groups::reindex_stats(schemas, stats);
-    Ok(warnings)
+    };
+    let mut warnings = Vec::new();
+    if all || !ticked.is_empty() || !auto.is_empty() {
+        let view = group_view(schemas, stats, registry);
+        let fits = |t: &TableSchema| t.data_columns().count() <= MAX_COLUMNS;
+        warnings.extend(
+            view.iter()
+                .filter(|t| eligible(t) && wanted(t) && !fits(t))
+                .map(|t| ConfigWarning::ColumnGroupTooManyKeys {
+                    table: t.name.clone(),
+                    keys: t.data_columns().count(),
+                }),
+        );
+        // Neither fails but on a hand-edited snapshot (a table past MAX_COLUMNS, a group table with other columns):
+        // the split alone then, as without groups.
+        match name_proposals(&view, samples, |t| wanted(t) && fits(t)).and_then(|proposals| {
+            warnings.extend(proposals.iter().filter_map(unconfirmed_fusions));
+            apply_column_groups(schemas, &confirmed_config(&proposals))
+        }) {
+            Ok(applied) => warnings.extend(applied),
+            Err(e) => eprintln!("WARNING: column groups not applied: {e}"),
+        }
+        crate::schema::column_groups::reindex_stats(schemas, stats);
+    }
+    let overflow = split_wide_tables(schemas, stats, registry);
+    (overflow, warnings)
 }
 
 /// The `[table.column_groups]` config of the confirmed groups of `proposals`, in `PostgreSQL` column names.
@@ -246,7 +276,7 @@ mod tests {
         t.data_columns().map(|c| c.name.as_str()).collect()
     }
 
-    /// The tables of three wide ones `a`, `b`, `c` that `apply_auto_groups` splits.
+    /// The tables of three wide ones `a`, `b`, `c` that `split_with_groups` splits.
     fn auto_grouped(all: bool, config: Option<&SchemaConfig>) -> Vec<String> {
         let mut schemas = vec![
             table("a", &wide_names()),
@@ -254,7 +284,14 @@ mod tests {
             table("c", &wide_names()),
         ];
         let mut stats = Vec::new();
-        apply_auto_groups(&mut schemas, &mut stats, &[], config, all, &[]).unwrap();
+        split_with_groups(
+            &mut schemas,
+            &mut stats,
+            &[],
+            config,
+            &RegistryConfig::default(),
+            (all, &[]),
+        );
         schemas
             .iter()
             .filter(|t| !t.column_groups.is_empty())
@@ -262,7 +299,7 @@ mod tests {
             .collect()
     }
 
-    /// #217 U3: the automatic groups, after the split, as the CLI and the UI apply them: every table with `all`
+    /// #217 U3: the automatic groups, as the CLI and the UI apply them: every table with `all`
     /// (`--group-columns`, the Setup switch), a table whose TOML says `"auto"`, never a table with its own groups or
     /// `{}` in the TOML.
     #[test]

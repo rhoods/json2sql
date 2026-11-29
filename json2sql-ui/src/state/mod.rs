@@ -193,8 +193,8 @@ pub struct Derived {
     pub warnings: Result<Vec<ConfigWarning>, String>,
 }
 
-/// The Pass 1 schema (before the TOML and the split), then the TOML of the project, then the split, then the automatic
-/// column groups (`all_groups`: the Setup switch, like `--group-columns`): the order of the CLI (#200, #217). Works on
+/// The Pass 1 schema (before the TOML and the split), then the TOML of the project, then the automatic column groups
+/// (`all_groups`: the Setup switch, like `--group-columns`), then the split: the order of the CLI (#200, #217, #238). Works on
 /// clones, so that the Pass 1 stays as it is and deriving again gives the same result. The
 /// split runs even when the TOML does not apply, so that the Pass 1 is never lost.
 pub fn derive(
@@ -211,23 +211,17 @@ pub fn derive(
         json2sql::schema::config::apply_config(&mut schemas, &mut stats, config)
             .map_err(|e| e.to_string())
     });
-    let overflow = json2sql::schema::registry::split_wide_tables(&mut schemas, &stats, registry);
-    // The automatic groups come after the split, as in the CLI (#91, #217 U3).
-    match json2sql::schema::grouping::auto::apply_auto_groups(
+    // The automatic groups, then the split, as in the CLI (#91, #217 U3, #238).
+    let (overflow, more) = json2sql::schema::grouping::auto::split_with_groups(
         &mut schemas,
         &mut stats,
         pass1.samples,
         config.as_ref().ok(),
-        all_groups,
-        &[],
-    ) {
-        Ok(more) => {
-            if let Ok(w) = warnings.as_mut() {
-                w.extend(more);
-            }
-        }
-        // the only error is a table of over 2000 columns, which the 1600-column guard already turned into JSONB
-        Err(e) => eprintln!("json2sql-ui: column groups not applied: {e}"),
+        registry,
+        (all_groups, &[]),
+    );
+    if let Ok(w) = warnings.as_mut() {
+        w.extend(more);
     }
     Derived {
         schemas,

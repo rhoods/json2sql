@@ -165,6 +165,12 @@ pub struct Cli {
     #[arg(long, default_value_t = RegistryConfig::DEFAULT_STABLE_THRESHOLD, value_name = "F")]
     pub stable_threshold: f64,
 
+    /// Fraction of rows a key must appear in for the automatic column groups to take it (#238): above it, the keys of
+    /// a wide table can join a thematic group table; below it, they go to the key/value companion. Greater than 0 and
+    /// at most --stable-threshold.
+    #[arg(long, default_value_t = RegistryConfig::DEFAULT_GROUP_FLOOR, value_name = "F")]
+    pub group_floor: f64,
+
     /// Number of worker threads for parallel Pass 1 schema inference (default: 1, sequential).
     /// Values > 1 distribute schema inference across N threads; useful for large files on multi-core machines.
     #[arg(long, default_value_t = 1, value_name = "N")]

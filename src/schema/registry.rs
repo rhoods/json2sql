@@ -17,8 +17,9 @@
 //! - fn `SchemaRegistry::observe_row` — délègue à `SchemaObserver::observe_row` (Pass 1 parallèle, #90).
 //! - fn `SchemaRegistry::finalize` — `finalize_before_split`, puis le split d'après les stats, sans le guard 1600-colonnes.
 //! - fn `SchemaRegistry::finalize_before_split` — le schéma avant le split des tables larges (#200).
-//! - fn `SchemaRegistry::split_view` — une copie coupée du schéma, celle qu'échantillonne la Pass 1 (#200).
+//! - fn `SchemaRegistry::split_view` — la vue des groupes au seuil du registre, celle qu'échantillonne la Pass 1 (#200, #238).
 //! - fn `SchemaRegistry::finalizer` — le `SchemaFinalizer` aux seuils du registre.
+//! - fn `group_view` — le schéma coupé comme si les clés stables étaient celles au-dessus du plancher des groupes : ce que voient les groupes automatiques (#238).
 //! - fn `split_wide_tables` — split des tables larges et guard 1600-colonnes, après les surcharges et les groupes (#200).
 //! - fn `SchemaRegistry::collect_stats` — délègue à `inspector::collect_stats`.
 //! - fn `SchemaRegistry::truncated_names` — accesseur des noms tronqués.
@@ -46,6 +47,9 @@ pub struct RegistryConfig {
     pub sibling_threshold: usize,
     pub sibling_jaccard: f64,
     pub stable_threshold: f64,
+    /// Fraction of rows a key must appear in for the automatic column groups to take it (#238): they see the keys of
+    /// a wide table above this floor, before the split sends the rest to its `_wide` companion.
+    pub group_floor: f64,
     pub disabled_strategies: HashSet<StrategyName>,
 }
 
@@ -56,6 +60,9 @@ impl RegistryConfig {
     pub const DEFAULT_SIBLING_THRESHOLD: usize = 2;
     pub const DEFAULT_SIBLING_JACCARD: f64 = 0.8;
     pub const DEFAULT_STABLE_THRESHOLD: f64 = 0.10;
+    /// 1 %: on the full `OpenFoodFacts`, 268 keys of the root instead of the 188 stable ones, 201 of `nutriments`
+    /// instead of 72 (#238).
+    pub const DEFAULT_GROUP_FLOOR: f64 = 0.01;
 
     /// The thresholds of the CLI and the IHM, with the strategies the user disabled (#112).
     #[allow(dead_code)] // the json2sql binary compiles this module without the IHM that calls it
@@ -67,6 +74,7 @@ impl RegistryConfig {
             sibling_threshold: Self::DEFAULT_SIBLING_THRESHOLD,
             sibling_jaccard: Self::DEFAULT_SIBLING_JACCARD,
             stable_threshold: Self::DEFAULT_STABLE_THRESHOLD,
+            group_floor: Self::DEFAULT_GROUP_FLOOR,
             disabled_strategies,
         }
     }
@@ -82,6 +90,7 @@ impl Default for RegistryConfig {
             sibling_threshold: 3,
             sibling_jaccard: 0.5,
             stable_threshold: 0.10,
+            group_floor: 0.01,
             disabled_strategies: HashSet::new(),
         }
     }
@@ -100,6 +109,27 @@ pub struct SchemaRegistry {
 /// keys of each table are read in `stats`, as Pass 1 saw them, so a snapshot is enough. Runs after the TOML and
 /// the column groups, which then see every key: a table they already changed (a strategy override, a grid) is not
 /// split again, nor is a table already split, so a second call changes nothing. Returns the overflow warnings.
+/// `schemas` split as if the stable keys were those above `config.group_floor`, without the guard (#238): the tables
+/// as the automatic column groups see them, each wide table keeping the keys of its groups to be. Pass 1 samples
+/// their rows; the groups are proposed on them, then applied to the schema before the split. Quiet: the real split
+/// logs its strategies (#208).
+#[must_use]
+pub fn group_view(
+    schemas: &[crate::schema::table_schema::TableSchema],
+    stats: &[ColumnStats],
+    config: &RegistryConfig,
+) -> Vec<crate::schema::table_schema::TableSchema> {
+    let at_floor = RegistryConfig {
+        stable_threshold: config.group_floor,
+        ..config.clone()
+    };
+    let mut view = schemas.to_vec();
+    let mut finalizer = SchemaFinalizer::new(&at_floor, false);
+    finalizer.quiet = true;
+    finalizer.split(&mut view, stats);
+    view
+}
+
 pub fn split_wide_tables(
     schemas: &mut Vec<crate::schema::table_schema::TableSchema>,
     stats: &[ColumnStats],
@@ -148,19 +178,14 @@ impl SchemaRegistry {
         schemas
     }
 
-    /// `schemas` split at the registry's thresholds, without the guard: the tables whose rows Pass 1 samples for
-    /// the automatic column groups, which come after the split (#200).
+    /// The tables whose rows Pass 1 samples for the automatic column groups: [`group_view`] at the registry's
+    /// thresholds (#238).
     pub fn split_view(
         &self,
         schemas: &[crate::schema::table_schema::TableSchema],
         stats: &[ColumnStats],
     ) -> Vec<crate::schema::table_schema::TableSchema> {
-        let mut split = schemas.to_vec();
-        // The real split logs its strategies after the TOML: this copy stays quiet (#208).
-        let mut finalizer = self.finalizer(false);
-        finalizer.quiet = true;
-        finalizer.split(&mut split, stats);
-        split
+        group_view(schemas, stats, &self.config)
     }
 
     fn finalizer(&self, apply_pg_guard: bool) -> SchemaFinalizer {

@@ -106,8 +106,8 @@ symbols:
   - post_process_schema
   - apply_schema_config
   - save_schema_snapshot
-  - apply_group_columns
-  - apply_auto_groups
+  - split_with_group_columns
+  - split_with_groups
   - toml_group_tables
   - is_auto
   - apply_overrides_complete
@@ -162,7 +162,7 @@ plusieurs familles n'est confirmé que si un **signal de données** (tableau ci-
 | Nom des tables de groupe | `group_table_name` (`naming.rs`), `avoid_taken_names` | non |
 | Tables proposées | `eligible`, puis les filtres de `suggest` et de `name_proposals` (§ 3) | non |
 | Échantillon | Pass 1 : `samples_of_rows` ; `--suggest` : `sample_tables` ; stocké : `StoredSample` (§ 4) | non pour le snapshot |
-| IHM | cases de Strategy → `set_table_groups` (TOML du projet) ; `derive` → `apply_auto_groups` ; `display_schemas`, `grouped_tables`, `group_preview` (`overrides.rs`) | non |
+| IHM | cases de Strategy → `set_table_groups` (TOML du projet) ; `derive` → `split_with_groups` ; `display_schemas`, `grouped_tables`, `group_preview` (`overrides.rs`) | non |
 | Écriture en Pass 2 | `write_group_rows` (`insert.rs`) | non |
 | Stratégie qui accepte ou non les groupes | `TableSchema::takes_column_groups`, voir [ajouter-une-strategie.md](ajouter-une-strategie.md) | non |
 
@@ -185,7 +185,7 @@ CLI : post_process_schema (pipeline.rs)
   ├─ save_schema_snapshot                       ← avant le TOML : ni groupes du TOML, ni groupes automatiques
   ├─ apply_schema_config → apply_overrides_complete → apply_column_groups (TOML), reindex_stats
   ├─ split (pass1::runner)                      ← les groupes du TOML passent avant, ceux de --group-columns après
-  └─ apply_group_columns → apply_auto_groups (auto.rs, la même règle pour l'IHM, dans derive, #217) :
+  └─ split_with_group_columns → split_with_groups (auto.rs, la même règle pour l'IHM, dans derive, #217) :
      --group-columns (IHM : la case de Setup), tables cochées dans un ancien snapshot de l'IHM, ou column_groups =
      "auto" (is_auto, 217b) ; sauf tables dont le TOML a leurs propres column_groups ou {} (toml_group_tables)
        └─ apply_name_groups (auto.rs)
@@ -240,7 +240,7 @@ par `RowSampler` ; il est sauvé dans le snapshot (`SchemaSnapshot`, champ `samp
 - **La liste des signaux est gardée par le compilateur.** `DataSignals::evidence` parcourt `Signal::ALL` ;
   `Signal::place` est un `match` sans cas par défaut, et une assertion à la compilation vérifie que `ALL` suit ces
   places dans l'ordre (#154).
-- **Ordre en CLI** (#200). `save_schema_snapshot`, puis le TOML, puis le split, puis `apply_group_columns` : un
+- **Ordre en CLI** (#200). `save_schema_snapshot`, puis le TOML, puis le split, puis `split_with_group_columns` : un
   snapshot de la CLI ne contient aucun groupe. Un groupe du TOML voit toutes les clés, même celles que le split aurait
   envoyées en clé/valeur, et une table de groupe encore large et creuse passe à son tour par le split. Les groupes
   automatiques, eux, ne voient que ce que le split a laissé ; leurs échantillons sont pris sur une copie coupée. Une clé `column_groups` dans la section TOML d'une table, **même vide**, coupe les

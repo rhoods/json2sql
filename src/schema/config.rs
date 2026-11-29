@@ -290,6 +290,12 @@ pub enum ConfigWarning {
         fusions: usize,
         reason: String,
     },
+    /// The table has `keys` keys above the group floor, more than the lexical grouping reads (`MAX_COLUMNS`): it gets
+    /// no automatic group, the split alone cuts it (#238).
+    ColumnGroupTooManyKeys {
+        table: String,
+        keys: usize,
+    },
     /// `flatten` keeps only the scalar fields of one object (#170): `reason` says what of the table it would lose (an
     /// array of objects, columns that are not its fields, tables of its own…). The table stays as it is.
     FlattenRefused {
@@ -350,6 +356,8 @@ impl ConfigWarning {
                 format!("schema-config: table '{table}' is {strategy}: only Columns and AutoSplit tables can be split, its column groups are ignored"),
             Self::ColumnGroupEmptiesParent { table } =>
                 format!("schema-config: the column groups of '{table}' would take all its data columns, they are ignored"),
+            Self::ColumnGroupTooManyKeys { table, keys } =>
+                format!("schema-config: '{table}' has {keys} keys above the group floor, more than the column groups read: not grouped, the split alone cuts it"),
             Self::ColumnGroupFusionUnconfirmed { table, fusions, reason } =>
                 format!("schema-config: '{table}' is grouped by its names alone, {fusions} fusion(s) of families not applied: no data signals ({reason})"),
             Self::BothGrids { table } =>

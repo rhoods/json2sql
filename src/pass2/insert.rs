@@ -31,6 +31,7 @@
 //! - fn `write_autosplit_rows` — écrit les paires clé/valeur de fréquence moyenne en lignes EAV
 //!   dans la table wide compagnon (stratégie `AutoSplit`), ou la grille de suffixes en lignes par
 //!   base quand le compagnon est un `StructuredPivot` (#163).
+//! - fn `rare_keys` — les clés rares d'une table de groupe coupée par fréquence, et son compagnon `_wide` (#238).
 //! - fn `write_companion_rows` — les scalaires d'un objet qui ne sont pas des colonnes, en lignes EAV du compagnon `_wide`
 //!   (table `AutoSplit`, ou table fusionnée coupée, #137).
 //! - fn `write_eav_rows` — une ligne EAV (clé, valeur) par clé moyenne du compagnon `AutoSplit`.
@@ -201,14 +202,43 @@ pub(super) fn write_group_rows<S: RowSink, A: AnomalyCollect>(
         let Some(group) = path_map.get(name.as_str()) else {
             continue;
         };
-        if group
-            .data_columns()
-            .any(|col| is_present(column_value(group, col, obj)))
+        let eff = group.effective_strategy();
+        let rare = rare_keys(&eff);
+        // the row of a group also holds the foreign key of its `_wide` rows: written when a rare key of it is there
+        let has_rare = rare.is_some_and(|(keys, _)| {
+            obj.iter()
+                .any(|(k, v)| is_scalar(v) && is_present(v) && keys.contains(k.as_str()))
+        });
+        if has_rare
+            || group
+                .data_columns()
+                .any(|col| is_present(column_value(group, col, obj)))
         {
             write_row_of(ctx, group, obj, row_id, Some(row_id), None)?;
+            if let Some((keys, wide)) = rare {
+                if let Some(companion) = path_map.get(wide) {
+                    let mine = obj
+                        .iter()
+                        .filter(|(k, v)| is_scalar(v) && keys.contains(k.as_str()));
+                    write_eav_rows(ctx, companion, wide, mine, row_id)?;
+                }
+            }
         }
     }
     Ok(())
+}
+
+/// The rare keys of a group table the split cut by frequency, and its `_wide` companion (#238): only those keys go
+/// there, the other keys of the object belong to the table or to its other groups.
+fn rare_keys(strategy: &InferredStrategy) -> Option<(&std::collections::HashSet<String>, &str)> {
+    match strategy {
+        InferredStrategy::AutoSplit {
+            medium_keys,
+            wide_table_name,
+            ..
+        } => Some((medium_keys, wide_table_name.as_str())),
+        _ => None,
+    }
 }
 
 pub(super) fn push_generated_col_insert(
@@ -459,19 +489,23 @@ const fn is_scalar(v: &Value) -> bool {
     !matches!(v, Value::Object(_) | Value::Array(_))
 }
 
-/// True when `key` is a column of `schema` or of one of its column groups: written there, not in the companion.
+/// True when `key` is a column of `schema`, or a column or a rare key of one of its column groups (#238): written
+/// there, not in the companion.
 fn written_as_column(
     path_map: &HashMap<String, TableSchema>,
     schema: &TableSchema,
     key: &str,
 ) -> bool {
-    let has = |t: &TableSchema| t.find_by_original(key).is_some();
-    has(schema)
+    let in_group = |g: &TableSchema| {
+        g.find_by_original(key).is_some()
+            || rare_keys(&g.effective_strategy()).is_some_and(|(keys, _)| keys.contains(key))
+    };
+    schema.find_by_original(key).is_some()
         || schema
             .column_groups
             .iter()
             .filter_map(|g| path_map.get(g.as_str()))
-            .any(has)
+            .any(in_group)
 }
 
 /// One EAV row (`key`, `value`) per medium key of the `AutoSplit` companion `wide_table_name`.

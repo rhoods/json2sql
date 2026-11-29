@@ -1,6 +1,7 @@
 //! Phase 3 — décision de la stratégie wide-table, par table.
 //!
 //! - fn `apply_wide_table_strategies` — applique la stratégie choisie à chaque table éligible.
+//! - fn `candidate_keys` — les clés des tables que le split peut couper, par table (seules leurs statistiques sont lues, #217).
 //! - fn `observed_keys_of` — les clés d'une table : à son nom, ou sommées sur ses tables `merged_from` (#137).
 //! - fn `may_split` — vrai pour une table encore `Columns`, ou fusionnée (`SiblingCollapse`) pas encore coupée, sans stratégie du TOML ni de l'IHM : celles que le split peut couper.
 //! - fn `frequency_split_only` — vrai pour la racine et une table fusionnée : coupées par fréquence seulement.
@@ -47,24 +48,17 @@ pub(super) fn apply_wide_table_strategies(
     stats: &[ColumnStats],
     config: &FinalizerConfig,
 ) {
-    // Only the statistics of the tables that may be split are read: the Pass 1 keeps those of thousands of tables
-    // the cascade absorbs, and copying them all was most of the time of a split (#217: 0.6 s on OpenFoodFacts).
-    let candidates: std::collections::HashSet<String> = schemas
-        .iter()
-        .filter(|s| may_split(s))
-        .flat_map(TableSchema::stat_sources)
-        .collect();
-    let observed = observed_keys_by_table(
-        stats
-            .iter()
-            .filter(|s| candidates.contains(s.table_name.as_str())),
-    );
+    let observed = candidate_keys(schemas, stats);
     let mut extra_schemas: Vec<TableSchema> = Vec::new();
     // Toutes les tables déjà nommées à ce stade — sert à garantir l'unicité des noms de
     // compagnon `_pivot` synthétiques (mis à jour au fil des créations pour couvrir aussi
     // les collisions entre deux compagnons créés dans le même passage).
     let mut existing_names: std::collections::HashSet<String> =
         schemas.iter().map(|s| s.name.clone()).collect();
+    let grouped: std::collections::HashSet<String> = schemas
+        .iter()
+        .flat_map(|s| s.column_groups.iter().cloned())
+        .collect();
 
     for schema in schemas.iter_mut() {
         if !may_split(schema) {
@@ -73,12 +67,35 @@ pub(super) fn apply_wide_table_strategies(
         let Some(keys) = observed_keys_of(&observed, schema) else {
             continue;
         };
-        if let Some(extra) = apply_wide_strategy(schema, &keys, config, &existing_names) {
+        // A group table, or what is left of a table its groups cut, is split by frequency only (#238).
+        let by_frequency = grouped.contains(&schema.name) || !schema.column_groups.is_empty();
+        if let Some(extra) =
+            apply_wide_strategy(schema, &keys, config, &existing_names, by_frequency)
+        {
             existing_names.insert(extra.name.clone());
             extra_schemas.push(extra);
         }
     }
     schemas.extend(extra_schemas);
+}
+
+/// The keys of the tables that may be split, by table. Only their statistics are read: the Pass 1 keeps those of
+/// thousands of tables the cascade absorbs, and copying them all was most of the time of a split (#217: 0.6 s on
+/// `OpenFoodFacts`).
+fn candidate_keys<'s>(
+    schemas: &[TableSchema],
+    stats: &'s [ColumnStats],
+) -> std::collections::HashMap<&'s str, ObservedKeys> {
+    let candidates: std::collections::HashSet<String> = schemas
+        .iter()
+        .filter(|s| may_split(s))
+        .flat_map(TableSchema::stat_sources)
+        .collect();
+    observed_keys_by_table(
+        stats
+            .iter()
+            .filter(|s| candidates.contains(s.table_name.as_str())),
+    )
 }
 
 /// The keys of `schema` in `observed`: under its name, or summed over its `merged_from` tables (#137), those of its
@@ -206,18 +223,18 @@ fn stable_ratio(
 
 /// Apply a wide-table strategy to `schema` if its scalar column count exceeds the threshold.
 ///
-/// Eligible for every table: the root and its Object and `ObjectArray` children. Returns the companion table
-/// of the split (`_wide` or `_pivot`), if any.
+/// Eligible for every table: the root and its Object and `ObjectArray` children; `by_frequency` for a table of column
+/// groups or what is left of one (#238). Returns the companion table of the split (`_wide` or `_pivot`), if any.
 fn apply_wide_strategy(
     schema: &mut TableSchema,
     observed: &ObservedKeys,
     config: &FinalizerConfig,
     existing_names: &std::collections::HashSet<String>,
+    by_frequency: bool,
 ) -> Option<TableSchema> {
     // Only scalar columns make a table wide. PG array columns stay on the table whatever the
     // strategy, so they neither raise the width nor dilute the stable ratio (#84).
     let scalar_col_count = scalar_col_count(schema, schema.sibling_key_column());
-
     if scalar_col_count <= config.wide_column_threshold {
         return None;
     }
@@ -241,7 +258,7 @@ fn apply_wide_strategy(
         stats.log(&schema.name, strategy);
         return None;
     }
-    if frequency_split_only(schema) {
+    if by_frequency || frequency_split_only(schema) {
         return apply_autosplit_strategy(schema, observed, config, &stats, existing_names);
     }
     apply_non_autosplit_strategy(schema, observed, config, &stats, existing_names)

@@ -65,6 +65,14 @@ async fn main() -> anyhow::Result<()> {
             // Validate --disable-strategy flags before any file I/O.
             let disabled_strategies = parse_disabled_strategies(&cli.disable_strategy)
                 .map_err(|e| anyhow::anyhow!("{e}"))?;
+            // A floor above the stable threshold would group fewer keys than the split keeps (#238).
+            if !(cli.group_floor > 0.0 && cli.group_floor <= cli.stable_threshold) {
+                anyhow::bail!(
+                    "--group-floor {} must be greater than 0 and at most --stable-threshold {}",
+                    cli.group_floor,
+                    cli.stable_threshold
+                );
+            }
             let root_table = cli.root_table_name();
             let (suggest_groups, embedding_model) = (cli.suggest, cli.embedding_model);
             let cfg = pipeline::PipelineConfig {
@@ -80,6 +88,7 @@ async fn main() -> anyhow::Result<()> {
                 sibling_threshold: cli.sibling_threshold,
                 sibling_jaccard: cli.sibling_jaccard,
                 stable_threshold: cli.stable_threshold,
+                group_floor: cli.group_floor,
                 num_workers: cli.workers,
                 disabled_strategies,
                 parallel: cli.parallel,

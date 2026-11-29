@@ -58,7 +58,7 @@ symbols:
   - apply_user_overrides
   - apply_single_user_override
   - dissolve_column_groups
-  - apply_group_columns
+  - split_with_group_columns
   - build_effective_schemas
   - DeferredFlatten
   - format_version
@@ -146,7 +146,7 @@ Overrides : TOML (apply_overrides_complete), IHM (apply_user_overrides)
    → TableSchema::effective_strategy : IHM > TOML > inférée
 Snapshot (persistence.rs) : schéma et overrides sauvegardés entre Pass 1 et Pass 2
 Groupes de colonnes, seulement si TableSchema::takes_column_groups :
-   CLI  apply_group_columns, après la sauvegarde du snapshot ; une clé column_groups du TOML l'emporte
+   CLI  split_with_group_columns, après la sauvegarde du snapshot ; une clé column_groups du TOML l'emporte
    IHM  build_effective_schemas, pour les tables cochées
 Pass 2 : insert_object → recurse_children → insert_child_object
          (élément d'un tableau d'objets, via insert_array, et cible de routage : le même insert_child_object)

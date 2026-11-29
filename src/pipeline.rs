@@ -42,7 +42,7 @@
 //! - fn `post_process_schema` — dispatch snapshot → overrides → split des tables larges → groupes de colonnes → rapport.
 //! - fn `apply_schema_config` — applique le TOML de surcharges.
 //! - fn `save_schema_snapshot` — sauvegarde le snapshot si demandé.
-//! - fn `apply_group_columns` — stratégie `--group-columns` (#91) : groupes par les noms des tables larges (ou cochées dans le snapshot de l'IHM), après le snapshot ; le TOML l'emporte.
+//! - fn `split_with_group_columns` — groupes automatiques (#91) puis split des tables larges (#238), après le snapshot ; le TOML l'emporte.
 //! - fn `emit_schema_report` — écrit le rapport de stats (stderr ou fichier).
 //!
 //! Dry-run & rapports :
@@ -92,6 +92,8 @@ pub struct PipelineConfig {
     pub sibling_jaccard: f64,
     /// Minimum key frequency to keep a column in the main table (`AutoSplit`).
     pub stable_threshold: f64,
+    /// Minimum key frequency for the automatic column groups to take a key (#238).
+    pub group_floor: f64,
     /// Number of Pass 1 worker threads (1 = sequential).
     pub num_workers: usize,
     /// Strategies to disable during Pass 1.
@@ -402,6 +404,7 @@ fn pass1_config(cfg: &PipelineConfig) -> Pass1Config {
             sibling_threshold: cfg.sibling_threshold,
             sibling_jaccard: cfg.sibling_jaccard,
             stable_threshold: cfg.stable_threshold,
+            group_floor: cfg.group_floor,
             disabled_strategies: cfg.disabled_strategies.clone(),
         },
         num_workers: None,
@@ -562,33 +565,33 @@ fn post_process_schema(
     save_schema_snapshot(pass1, cfg, source)?;
     let warnings = apply_schema_config(pass1, cfg)?;
     if split {
-        crate::pass1::runner::split(pass1, &pass1_config(cfg));
+        split_with_group_columns(pass1, cfg)?;
     }
-    apply_group_columns(pass1, cfg)?;
     emit_schema_report(pass1, cfg)?;
     Ok(warnings)
 }
 
-/// `--group-columns` (#91): the groups the names confirm, for every wide table (or, without the flag, the tables
-/// ticked in the UI snapshot that was loaded, D3) whose TOML section has no `column_groups` key (even empty: that is
-/// the opt-out). Runs after the snapshot is saved, so that a snapshot never holds automatic groups and a TOML given
-/// later still wins (D1). Its warnings say they come from the strategy. The rule is `apply_auto_groups`, shared with
-/// the UI (#217).
-fn apply_group_columns(pass1: &mut Pass1Result, cfg: &PipelineConfig) -> Result<()> {
+/// The automatic column groups (#91), then the split of the wide tables (#238): the groups the names and the Pass 1
+/// sample confirm, for every wide table when `--group-columns` (or, without it, the tables ticked in the UI snapshot
+/// that was loaded, D3) whose TOML section has no `column_groups` key (even empty: that is the opt-out). Runs after the
+/// snapshot is saved, so that a snapshot never holds automatic groups and a TOML given later still wins (D1). Its
+/// warnings say they come from the strategy. The rule is `split_with_groups`, shared with the UI (#217).
+fn split_with_group_columns(pass1: &mut Pass1Result, cfg: &PipelineConfig) -> Result<()> {
     let config = cfg
         .schema_config
         .as_deref()
         .map(crate::schema::config::SchemaConfig::from_file)
         .transpose()?;
     // shortcut: reads the small TOML a second time after apply_schema_config; pass the parsed config down if it grows.
-    let warnings = crate::schema::grouping::auto::apply_auto_groups(
+    let (overflow, warnings) = crate::schema::grouping::auto::split_with_groups(
         &mut pass1.schemas,
         &mut pass1.stats,
         &pass1.samples,
         config.as_ref(),
-        cfg.group_columns,
-        &pass1.group_columns,
-    )?;
+        &pass1_config(cfg).registry,
+        (cfg.group_columns, &pass1.group_columns),
+    );
+    pass1.overflow_warnings.extend(overflow);
     for w in warnings {
         let message = w.to_message();
         eprintln!(
@@ -808,6 +811,7 @@ mod tests {
             sibling_threshold: 3,
             sibling_jaccard: 0.8,
             stable_threshold: 0.8,
+            group_floor: 0.01,
             num_workers: 1,
             disabled_strategies: std::collections::HashSet::new(),
             parallel: 1,
