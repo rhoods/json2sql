@@ -104,7 +104,7 @@ Transforme les observations brutes (`TableEntry`) en `TableSchema` finalisés : 
 | `orchestrator.rs` | `SchemaFinalizer` (struct + `impl`) — `run()` : phases 1 et 2 (base → cascade) ; `split()` : phases 3 et 4 (split des tables larges → garde), appelées après le TOML (#200) |
 | `base.rs` | Phase 1 — construction des schémas de base, par table (parallèle via rayon) |
 | `wide_strategy.rs` | Phase 3 — le split des tables larges et creuses, par table : racine et table fusionnée par fréquence (`AutoSplit`, compagnon `_wide` d'une table `SiblingCollapse`, sur les statistiques de ses tables `merged_from`, #137), enfant en `Pivot` si un seul type, sinon `AutoSplit` ; et `apply_structured_pivot_split`, la grille `suffix_columns` du TOML |
-| `guard.rs` | Phase 4 — garde-fou 1600 colonnes (`apply_column_limit_guard`), exclusion des enfants absorbés (`exclude_absorbed_children`, qui garde le compagnon `_wide` d'une table fusionnée coupée) |
+| `guard.rs` | Phase 4 — garde-fou 1600 colonnes (`apply_column_limit_guard`), exclusion des enfants absorbés (`exclude_absorbed_children`, qui garde le compagnon `_wide` et les tables de groupe d'une table fusionnée) |
 | `mod.rs` | Déclare les sous-modules, ré-exporte `SchemaFinalizer`, `OverflowWarning`, `exclude_absorbed_children` |
 
 ### `src/schema/cascading/`
