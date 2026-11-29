@@ -472,6 +472,7 @@ mod tests {
                 key_col_name: "key".to_string(),
                 key_shape: KeyShape::Slug,
                 array_children: false,
+                wide_table_name: None,
             },
             absorbed_names: vec![],
             path_segment: "key".to_string(),

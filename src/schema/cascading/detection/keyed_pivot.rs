@@ -52,6 +52,7 @@ fn resolve_pivot_key_info(
         key_col_name,
         key_shape,
         array_children: false,
+        wide_table_name: None,
     };
     (sibling_schema, cols, sub_pivot_name)
 }
@@ -92,13 +93,14 @@ fn process_keyed_pivot_work_item(
     let (sibling_schema, cols, pivot_name) =
         resolve_pivot_key_info(schemas, child_indices, &parent_name);
     let co_sibs = collect_pivot_co_siblings(schemas, child_indices, &pivot_name, obj_map, arr_map);
+    let merged_from = super::apply::merged_sources(schemas, child_indices);
     reparent_and_update_routes(schemas, parent_idx, child_indices, &pivot_name);
     let source_row_count: u64 = child_indices.iter().map(|&i| schemas[i].row_count).sum();
     let n = child_indices.len();
     eprintln!(
         "  SiblingCollapse post-pass: {parent_name} ({n} orphan tables → sub-pivot {pivot_name})"
     );
-    let schema = build_sub_pivot_schema(
+    let mut schema = build_sub_pivot_schema(
         pivot_name,
         parent_name,
         sub_path,
@@ -107,6 +109,7 @@ fn process_keyed_pivot_work_item(
         sibling_schema,
         source_row_count,
     );
+    schema.merged_from = merged_from;
     Some((schema, co_sibs))
 }
 
@@ -268,6 +271,7 @@ mod tests {
             key_col_name: "key".to_string(),
             key_shape: KeyShape::Slug,
             array_children: false,
+            wide_table_name: None,
         };
         let schema = build_sub_pivot_schema(
             "p_pivot".to_string(),
@@ -294,6 +298,7 @@ mod tests {
             key_col_name: "key".to_string(),
             key_shape: KeyShape::Slug,
             array_children: false,
+            wide_table_name: None,
         };
         let schema = build_sub_pivot_schema(
             "p_pivot".to_string(),

@@ -135,7 +135,7 @@ Une table dense gardée en `Columns` (ou en `AutoSplit`) peut ensuite être déc
 **Fichier :** `src/schema/finalizer/wide_strategy.rs` — `apply_autosplit_strategy()`
 **Paramètre CLI :** `--stable-threshold` (défaut : 0.10)
 
-S'applique à une table large et creuse (§ 4) : toujours à la **table racine**, dont les lignes sont les enregistrements du fichier et les clés des champs, et à une **table enfant** dont les valeurs mélangent plusieurs types (§ 8). Chaque clé va dans l'une des deux zones, selon sa fréquence d'apparition :
+S'applique à une table large et creuse (§ 4) : toujours à la **table racine**, dont les lignes sont les enregistrements du fichier et les clés des champs, à une **table fusionnée** (§ 7, #137), et à une **table enfant** dont les valeurs mélangent plusieurs types (§ 8). Chaque clé va dans l'une des deux zones, selon sa fréquence d'apparition :
 
 | Zone | Critère | Destination |
 |---|---|---|
@@ -200,6 +200,10 @@ Les tables sœurs sont supprimées. La table parent devient une table **`Sibling
 Il n'y a pas de colonne JSONB de l'objet brut : les objets imbriqués sous les sœurs passent par les vagues suivantes de la cascade ([finalisation.md](../guides/finalisation.md)).
 
 Quand les clés sont pour partie numériques et pour partie du texte, aux objets différents, le parent devient `SiblingCollapseMulti` : deux tables pivot, une par forme de clé.
+
+### Table fusionnée large (#137)
+
+Une table fusionnée peut être large : l'union des colonnes de ses sœurs. Le split des tables larges (§ 3 à 5) la traite comme une autre, sur les statistiques de ses tables d'origine additionnées : la cascade les note dans `merged_from`, et ses lignes sont celles de ces tables (une par sœur). Une table `SiblingCollapse` large et creuse est coupée par fréquence seulement : elle garde sa stratégie, sa colonne clé et ses clés fréquentes ; les autres vont dans `{nom}_wide` (EAV : `key`, `value`), une ligne par clé rare et par ligne fusionnée. Les tables synthétiques que les vagues suivantes créent pour les objets imbriqués sous les sœurs (`Columns`) sont coupées de la même façon. Un snapshot d'avant #137 n'a pas `merged_from` : ses tables fusionnées restent entières.
 
 ### Conteneurs purs
 
@@ -267,7 +271,7 @@ Après la construction de toutes les `TableSchema`, une déduplication par nom P
 
 Les stratégies **Pivot**, **Jsonb**, **StructuredPivot** et **SiblingCollapse** absorbent leurs tables enfants (les données sont inline). Une table à grille de suffixes n'est pas concernée : elle prend `AutoSplit`, et seul son compagnon `_pivot` est en `StructuredPivot` (#163). La fonction `exclude_absorbed_children` supprime toutes les tables enfants (et leurs descendants) dont le parent a une stratégie absorbante.
 
-`AutoSplit` n'absorbe **pas** ses enfants : les tables enfants (ex. `_nutriments`, `_ingredients`) restent indépendantes.
+`AutoSplit` n'absorbe **pas** ses enfants : les tables enfants (ex. `_nutriments`, `_ingredients`) restent indépendantes. Le compagnon `_wide` d'une table `SiblingCollapse` coupée (§ 7) est gardé avec elle (#137).
 
 Cette passe est exécutée **deux fois** :
 1. Dans `apply_overrides_complete()` (`src/schema/config.rs`) — après les stratégies définies manuellement dans le TOML

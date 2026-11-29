@@ -24,6 +24,11 @@ symbols:
   - SchemaFinalizer::run
   - SchemaFinalizer::split
   - ColumnStats
+  - ColumnStats::add
+  - RegistryConfig
+  - merged_sources
+  - sibling_companions
+  - TableSchema::stat_sources
   - reindex_stats
   - key_column_name
   - TableEntry
@@ -120,7 +125,7 @@ dans `table_schema.rs`, est le modèle que lisent ensuite les overrides, le DDL,
 | Changement | Où | Le compilateur aide ? |
 |---|---|---|
 | Nouvelle stratégie | la fiche [ajouter-une-strategie.md](ajouter-une-strategie.md) | en partie |
-| Nouveau seuil ou réglage | `SchemaFinalizer::new` (sept arguments par position, voir #112), puis `FinalizerConfig` et `build_finalizer_config` pour la phase 3 | oui pour l'ajout, **non** pour l'ordre des arguments de même type |
+| Nouveau seuil ou réglage | un champ de `RegistryConfig`, lu par son nom dans `SchemaFinalizer::new` (#112), puis `FinalizerConfig` et `build_finalizer_config` pour la phase 3 | oui |
 | Choix de stratégie d'une table large | `apply_wide_strategy`, `apply_non_autosplit_strategy`, `suggest_wide_strategy` | non |
 | Grille de suffixes proposée | `detect_suffix_schema` (appelée par `--suggest`, qui la vérifie sur l'échantillon dans `grouping/suffixes.rs`, #199) ; appliquée par le TOML `suffix_columns` ou `prefix_columns`. Une clé est découpée par `GridSide::base_of`, en Pass 1 comme en Pass 2 | non |
 | Fusion de tables sœurs | `finalize_cascading` et les vagues de `cascading/detection/` | non |
@@ -168,9 +173,10 @@ SchemaRegistry::finalize_before_split (voir pass1.md)
 
 split_wide_tables(schemas, stats: ColumnStats de la Pass 1, RegistryConfig)
 └─ SchemaFinalizer::split
-   ├─ phase 3  apply_wide_table_strategies : par table encore Columns, sans stratégie du TOML ni de l'IHM,
-   │           et qui a des statistiques à son nom
-   │           apply_wide_strategy → AutoSplit (racine) ou apply_non_autosplit_strategy
+   ├─ phase 3  apply_wide_table_strategies : par table encore Columns, ou fusionnée (SiblingCollapse) pas
+   │           encore coupée, sans stratégie du TOML ni de l'IHM, et qui a des statistiques (à son nom, ou
+   │           à ceux de ses tables merged_from, additionnées)
+   │           apply_wide_strategy → AutoSplit (racine, table fusionnée) ou apply_non_autosplit_strategy
    │           (apply_pivot_split si un seul type, sinon AutoSplit ; jamais de grille de suffixes,
    │           seulement proposée par --suggest, #200) ;
    │           compagnons _wide / _pivot ajoutés à la fin, dans l'ordre des tables
@@ -182,15 +188,24 @@ Les overrides TOML, appliqués entre les deux temps, passent aussi par `exclude_
 
 ## 3. Invariants et pièges
 
-- **La phase 3 ne voit que les tables qui ont des statistiques à leur nom.** `apply_wide_table_strategies` lit les
-  clés de chaque table dans les `ColumnStats` de la Pass 1, par clé JSON (`original_name` : deux clés peuvent avoir le
-  même nom de colonne). Elle saute toute table qui n'est plus `Columns` (garde de #45 : les statistiques d'une table
-  fusionnée sont celles des tables d'avant la fusion) et toute table à qui le TOML ou l'IHM donne une stratégie,
-  `columns` compris. Une table créée par la phase 2 n'a pas de statistiques à son nom : elle ne reçoit jamais de
-  stratégie large, quelle que soit sa largeur. Seule la garde des 1 600 colonnes la rattrape. Une table de groupe en a,
-  car `reindex_stats` y déplace celles de ses colonnes : elle est coupée si elle est encore large.
-- **Couper deux fois ne change rien.** Une table déjà coupée n'est plus `Columns`, et ses compagnons n'ont pas de
-  statistiques. Un snapshot que l'IHM a sauvé (déjà coupé) se recharge donc en CLI sans écart.
+- **La phase 3 lit les statistiques des tables d'origine d'une table fusionnée** (#137). `apply_wide_table_strategies`
+  lit les clés de chaque table dans les `ColumnStats` de la Pass 1, par clé JSON (`original_name` : deux clés peuvent
+  avoir le même nom de colonne). Une table que la phase 2 a fusionnée n'a pas de statistiques à son nom, ou celles de
+  la table d'avant la fusion (le parent d'un collapse simple garde son nom) : la cascade note dans `merged_from` les
+  tables du Pass 1 dont elle reprend les lignes (`TableSchema::stat_sources`, `merged_sources`), et la phase 3 additionne
+  leurs comptes clé par clé (`ColumnStats::add`). Les lignes de ces tables sont distinctes : la somme est exactement ce
+  qu'aurait compté une observation de la table fusionnée. Son `row_count` est aussi la somme des leurs (sauf pour la
+  racine, dont les lignes restent les enregistrements du fichier). Une table `SiblingCollapse` large n'est coupée que
+  par fréquence (c'est déjà un pivot de ses sœurs) : elle garde sa stratégie et sa colonne clé, ses clés rares partent
+  dans un compagnon `_wide` noté dans `SiblingSchema::wide_table_name`, que la Pass 2 remplit. Une table synthétique
+  `Columns` de la cascade (`build_co_sibling_schema`) est coupée comme une autre. La phase 3 saute toute table à qui
+  le TOML ou l'IHM donne une stratégie, `columns` compris, et toute table fusionnée sans `merged_from` (snapshot
+  d'avant #137 : son nom porte les statistiques de la table d'avant la fusion, d'où la garde de #45). Une table de
+  groupe a ses statistiques, car `reindex_stats` y déplace celles de ses colonnes : elle est coupée si elle est encore
+  large.
+- **Couper deux fois ne change rien.** Une table déjà coupée n'est plus `Columns` (ou a déjà son `wide_table_name`),
+  et ses compagnons n'ont pas de statistiques. Un snapshot que l'IHM a sauvé (déjà coupé) se recharge donc en CLI sans
+  écart.
 - **Une table de même nom qu'une autre est retirée.** Après la phase 1 et après la phase 2, un `retain` ne garde que
   la première table de chaque nom. Deux tables de même chemin sont la même table construite deux fois : la seconde
   disparaît sans message. Deux chemins sous un même nom sont une collision : la cascade retrouve ses tables par leur
@@ -250,7 +265,9 @@ Les overrides TOML, appliqués entre les deux temps, passent aussi par `exclude_
 - **L'exclusion suppose les parents avant les enfants.** `exclude_absorbed_children` retire les descendants d'une
   table absorbante en un seul passage sur la liste. Le tri par profondeur puis chemin est refait après la phase 2, mais
   les compagnons de la phase 3 sont ajoutés à la fin sans nouveau tri : sans risque tant qu'ils n'ont pas d'enfants.
-  Une table ajoutée en fin de liste avec des enfants casserait l'exclusion en cascade.
+  Une table ajoutée en fin de liste avec des enfants casserait l'exclusion en cascade. Le compagnon `_wide` d'une
+  table fusionnée est l'enfant d'une table qui absorbe ses enfants : `sibling_companions` le garde, tant que la table
+  fusionnée reste elle-même (#137).
 - **Une cible de `child_routes` survit, et ses propres cibles aussi** (#177). `collect_surviving_route_targets`
   protège les cibles des tables qui survivent, puis recommence avec les cibles protégées jusqu'à ce que rien ne
   change. `…_selected_key` est sous une table `SiblingCollapse` : sans ce point fixe, sa route `sizes` passait pour
@@ -258,8 +275,6 @@ Les overrides TOML, appliqués entre les deux temps, passent aussi par `exclude_
 - **Un chemin non pré-enregistré n'est vu qu'en debug.** `NamingRegistry::table_name_lookup_from_dot_key` a un
   `debug_assert` ; en release, il recalcule un nom qui peut différer de celui du registre (sans troncature à 53, sans
   suffixe d'unicité).
-- **Les seuils arrivent par position.** `SchemaFinalizer::new` prend deux `f64` voisins (`sibling_jaccard`,
-  `stable_threshold`) : les intervertir compile (#112).
 
 ## 4. Points d'extension
 
@@ -280,7 +295,8 @@ Les endroits prévus sont listés au § 1. Trois changements demandent des étap
 - [ ] un nom passé par `derived_table_name` (53 octets au plus), et la colonne parente par `ColumnSchema::parent_fk` ;
 - [ ] `parent_table`, `child_kind`, `depth` et `path` remplis : la Pass 2 retrouve la table par son chemin ;
 - [ ] si la Pass 2 doit y router des sous-objets, une entrée dans `child_routes` du parent ;
-- [ ] décider si elle doit recevoir une stratégie large : la phase 3 ne la verra pas (§ 3).
+- [ ] si elle reprend les lignes d'autres tables, son `merged_from` (`merged_sources`) et son `row_count` : sans eux la
+  phase 3 ne la coupe pas (§ 3).
 
 **Nouveau champ de `TableSchema`.** Le compilateur signale `TableSchema::new` et les constructions en littéral, pas
 le reste :
@@ -313,7 +329,7 @@ démarrent un PostgreSQL dans Docker ; sans `TEST_DATABASE_URL`, `integration_st
 
 ## 6. Odeurs constatées
 
-Vues en écrivant la fiche, pas tranchées. Déjà suivies ailleurs : réglages en sept arguments (#112), tests du
+Vues en écrivant la fiche, pas tranchées. Déjà suivies ailleurs : tests du
 finaliseur dans `registry.rs` (#113), décisions en `matches!` et effet de bord sur `inferred_strategy` (odeurs 3 et 8
 de la fiche des stratégies).
 
@@ -324,8 +340,10 @@ de la fiche des stratégies).
    hash, #179), mais deux tables pivot qui prenaient le même nom, corrigées (§ 3). Reste la colonne parente :
    `make_pivot_preamble` et d'autres constructeurs de la cascade l'écrivent en littéral, sans l'assertion de
    `ColumnSchema::parent_fk`. Sans effet aujourd'hui : un parent fait 53 octets au plus, donc `j2s_…_id` au plus 60.
-3. **La phase 3 lit des statistiques pré-fusion** (#137). Depuis #200 elle part des schémas et des `ColumnStats`,
-   plus des `TableEntry`, mais les statistiques restent celles des tables d'avant la fusion : d'où la garde de #45 et
-   les tables synthétiques jamais coupées. `build_base_schemas` garde aussi un paramètre inutilisé.
+3. ~~**La phase 3 lit des statistiques pré-fusion**~~ Réglé par #137 : une table fusionnée porte ses tables d'origine
+   (`merged_from`), dont la phase 3 additionne les statistiques ; une table `SiblingCollapse` large reçoit un compagnon
+   `_wide`. Le paramètre inutilisé de `build_base_schemas` est retiré. Reste : les tables absorbées sont encore
+   coupées en phase 3 (lignes `Wide table detected` à leur nom) avant que la phase 4 les retire, avec leurs
+   compagnons.
 4. ~~**Docs décalées**~~ Réglé par #138 : `schema-inference.md` (§ 7, 10, 11), les docs d'`apply_column_limit_guard` et
    du champ `inferred_strategy`.

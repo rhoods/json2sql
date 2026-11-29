@@ -20,7 +20,7 @@ Point d'entrée unique. Chaque entrée indique **quand consulter** le document.
 |---|---|
 | [technical/architecture.md](technical/architecture.md) | Vue d'ensemble du pipeline Pass1/Pass2, rôle détaillé de chaque module et fichier `src/`, protocole d'événements IHM, persistance du schéma, tests |
 | [technical/modules.md](technical/modules.md) | Référence rapide : rôle d'un fichier ou dossier spécifique dans `src/` |
-| [technical/schema-inference.md](technical/schema-inference.md) | Heuristiques d'inférence dans l'ordre d'exécution : types, tables larges, AutoSplit, StructuredPivot, KeyedPivot, sanitisation, surcharges TOML |
+| [technical/schema-inference.md](technical/schema-inference.md) | Heuristiques d'inférence dans l'ordre d'exécution : types, tables larges, AutoSplit (y compris des tables fusionnées), StructuredPivot, KeyedPivot, sanitisation, surcharges TOML |
 
 ---
 
@@ -48,7 +48,7 @@ fiche ou avancer `verified_at`. `tests/guides_consistency.rs` vérifie en CI que
 | [guides/cli-pipeline.md](guides/cli-pipeline.md) | Modifier la CLI ou l'enchaînement d'un import (options, modes, étapes sur le schéma, rapports) : où intervenir, pièges silencieux (option non recopiée dans `main`, chaînes CLI et IHM séparées, stdout réservé aux résultats) |
 | [guides/config-toml.md](guides/config-toml.md) | Modifier la config TOML (`--schema-config`), les overrides de l'IHM ou le snapshot : où intervenir, tableaux des avertissements et des overrides, pièges silencieux (TOML réappliqué sur un snapshot, IHM et TOML sur la même table, clés ignorées), checklists nouvelle stratégie, nouveau champ ou version du snapshot |
 | [guides/db.md](guides/db.md) | Modifier la couche base de données (création des tables, contraintes PK/FK, réglages du serveur, connexions) : où intervenir, rendu SQL de chaque `PgType`, pièges silencieux (DDL affiché ≠ exécuté, relance sans `--drop-existing` : PK gardées, FK reposées, noms de contraintes), checklists contrainte et réglage serveur |
-| [guides/finalisation.md](guides/finalisation.md) | Modifier la finalisation du schéma (phases de `SchemaFinalizer`, fusion des tables sœurs, noms, garde des 1 600 colonnes) : où intervenir, formes de clé, pièges silencieux (tables synthétiques, dédoublonnage, colonne clé), checklists |
+| [guides/finalisation.md](guides/finalisation.md) | Modifier la finalisation du schéma (phases de `SchemaFinalizer`, fusion des tables sœurs, split des tables fusionnées sur les statistiques de leurs tables d'origine, noms, garde des 1 600 colonnes) : où intervenir, formes de clé, pièges silencieux (tables synthétiques, dédoublonnage, colonne clé), checklists |
 | [guides/groupes-colonnes.md](guides/groupes-colonnes.md) | Modifier les groupes de colonnes (`--suggest`, `column_groups`, `--group-columns`, IHM) : où intervenir, tableau des signaux de données, pièges silencieux (ordre des colonnes, signaux éteints, deux échantillons, snapshot), checklists signal, seuil et échantillon |
 | [guides/ihm.md](guides/ihm.md) | Modifier l'IHM (état, écrans, persistance du projet, styles) : où intervenir, tableau des écrans, pièges silencieux (réglage sauvé jamais relu, état gardé d'un fichier à l'autre, sélection par index, classes CSS), checklists écran et réglage |
 | [guides/pass1.md](guides/pass1.md) | Modifier la Pass 1 (lecture du fichier, observation des types, échantillon) : où intervenir, tableau des types inférés, pièges silencieux (fusion parallèle, ordre des colonnes, nouveau type qui devient `TEXT`), checklists statistique et type inféré |

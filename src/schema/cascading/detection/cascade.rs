@@ -204,12 +204,13 @@ fn merge_co_sibling_group(
         group.sibling_indices.iter().map(|&i| &schemas[i]).collect();
     let union_cols = build_union_columns(&children_refs);
     let source_row_count: u64 = children_refs.iter().map(|s| s.row_count).sum();
+    let merged_from = super::apply::merged_sources(schemas, &group.sibling_indices);
 
     let parent_depth = schemas[parent_idx].depth;
     let parent_path = schemas[parent_idx].path.clone();
     let parent_name = schemas[parent_idx].name.clone();
 
-    let (t_name, t_schema) = build_co_sibling_schema(
+    let (t_name, mut t_schema) = build_co_sibling_schema(
         schemas,
         group,
         parent_depth,
@@ -221,6 +222,7 @@ fn merge_co_sibling_group(
     schemas[parent_idx]
         .child_routes
         .insert(group.json_key.clone(), t_name.clone());
+    t_schema.merged_from = merged_from;
     schemas.push(t_schema);
 
     cascade_grandchildren_to_next_wave(schemas, group, &t_name, obj_map, arr_map)
@@ -381,6 +383,7 @@ mod tests {
                 key_col_name: "key".to_string(),
                 key_shape: KeyShape::Slug,
                 array_children: false,
+                wide_table_name: None,
             });
             t
         };
@@ -433,6 +436,7 @@ mod tests {
                 key_col_name: "key".to_string(),
                 key_shape: KeyShape::Slug,
                 array_children: false,
+                wide_table_name: None,
             });
             t
         };

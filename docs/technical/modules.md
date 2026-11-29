@@ -91,7 +91,7 @@ Modèle de données du schéma, inférence, nommage, config et persistance.
 | `suffix_detector.rs` | Détecte les patterns `{base}_{suffixe}` dans les tables larges : la grille est proposée par `--suggest`, jamais appliquée seule (#200) |
 | `config.rs` | Parse et applique le fichier TOML de surcharges manuelles (`--schema-config`) |
 | `column_groups.rs` | Applique la clé `column_groups` d'une table de la config (#78) : chaque groupe de colonnes devient une table fille 1:1 (`{table}_{groupe}`, 53 octets au plus, hash au-delà) qui reçoit les colonnes et leurs `flatten_sources`, la table garde les autres colonnes et la liste de ses tables de groupe (`column_groups`). Groupes appliqués après les types, stratégies et `flatten`, dans l'ordre alphabétique de leurs noms. Un groupe invalide (colonne inconnue, générée ou déjà prise, moins de 3 colonnes, nom de table pris) est ignoré avec un avertissement ; une table qui n'est ni `Columns` ni `AutoSplit`, ou dont toutes les colonnes partiraient, n'est pas découpée. Réappliquer la config ne change rien ; une table de groupe existante avec d'autres colonnes est une erreur. `dissolve_column_groups()` remet les colonnes dans la table (avant un `Pivot`/`Jsonb`), `prune_missing_groups()` retire les noms de tables disparues, `reindex_stats()` rattache les statistiques d'une colonne déplacée à sa table de groupe |
-| `stats.rs` | Struct `ColumnStats` + génère le rapport texte de statistiques de colonnes (types inférés, taux de nullité, colonnes MIXED) |
+| `stats.rs` | Struct `ColumnStats` (`add` : somme des comptes d'une clé de deux tables fusionnées, #137) + génère le rapport texte de statistiques de colonnes (types inférés, taux de nullité, colonnes MIXED) |
 | `persistence.rs` | Sérialise/désérialise un résultat Pass 1 en JSON (`SchemaSnapshot`) — utilisé par l'IHM pour séparer Pass 1 et Pass 2. Version 2, ou 3 quand une table est découpée en groupes de colonnes (`format_version()`) : un programme plus ancien refuse alors le fichier au lieu de lire une table sans ses colonnes déplacées |
 | `mod.rs` | Déclare le module, exporte `PATH_SEP` |
 
@@ -103,8 +103,8 @@ Transforme les observations brutes (`TableEntry`) en `TableSchema` finalisés : 
 |---|---|
 | `orchestrator.rs` | `SchemaFinalizer` (struct + `impl`) — `run()` : phases 1 et 2 (base → cascade) ; `split()` : phases 3 et 4 (split des tables larges → garde), appelées après le TOML (#200) |
 | `base.rs` | Phase 1 — construction des schémas de base, par table (parallèle via rayon) |
-| `wide_strategy.rs` | Phase 3 — le split des tables larges et creuses, par table : racine par fréquence (`AutoSplit`), enfant en `Pivot` si un seul type, sinon `AutoSplit` ; et `apply_structured_pivot_split`, la grille `suffix_columns` du TOML |
-| `guard.rs` | Phase 4 — garde-fou 1600 colonnes (`apply_column_limit_guard`), exclusion des enfants absorbés (`exclude_absorbed_children`) |
+| `wide_strategy.rs` | Phase 3 — le split des tables larges et creuses, par table : racine et table fusionnée par fréquence (`AutoSplit`, compagnon `_wide` d'une table `SiblingCollapse`, sur les statistiques de ses tables `merged_from`, #137), enfant en `Pivot` si un seul type, sinon `AutoSplit` ; et `apply_structured_pivot_split`, la grille `suffix_columns` du TOML |
+| `guard.rs` | Phase 4 — garde-fou 1600 colonnes (`apply_column_limit_guard`), exclusion des enfants absorbés (`exclude_absorbed_children`, qui garde le compagnon `_wide` d'une table fusionnée coupée) |
 | `mod.rs` | Déclare les sous-modules, ré-exporte `SchemaFinalizer`, `OverflowWarning`, `exclude_absorbed_children` |
 
 ### `src/schema/cascading/`
