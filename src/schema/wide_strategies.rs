@@ -403,7 +403,7 @@ pub fn apply_flatten(
 }
 
 #[cfg(test)]
-#[cfg_attr(test, allow(clippy::disallowed_methods))]
+#[cfg_attr(test, allow(clippy::disallowed_methods, clippy::too_many_lines))]
 mod tests {
     use super::*;
     use crate::schema::type_tracker::PgType;
@@ -535,6 +535,84 @@ mod tests {
         assert_eq!(
             widen_union_type(PgType::Integer, &PgType::BigInt),
             PgType::BigInt
+        );
+    }
+
+    // apply_flatten (déplacés de registry.rs, #113)
+
+    // -------------------------------------------------------------------------
+    // apply_flatten
+    // -------------------------------------------------------------------------
+
+    fn make_parent_child(parent_name: &str, child_name: &str) -> Vec<TableSchema> {
+        let mut parent =
+            TableSchema::new(parent_name.to_string(), vec![parent_name.to_string()], 0);
+        parent
+            .columns
+            .push(ColumnSchema::generated("j2s_id", PgType::Uuid));
+        parent.columns.push(ColumnSchema {
+            name: "name".to_string(),
+            original_name: "name".to_string(),
+            pg_type: PgType::Text,
+            not_null: false,
+            is_generated: false,
+            is_parent_fk: false,
+            numeric_scale: None,
+        });
+
+        let mut child = TableSchema::new(
+            child_name.to_string(),
+            vec![parent_name.to_string(), child_name.to_string()],
+            1,
+        );
+        child.parent_table = Some(parent_name.to_string());
+        child.child_kind = Some(ChildKind::Object);
+        child
+            .columns
+            .push(ColumnSchema::generated("j2s_id", PgType::Uuid));
+        child.columns.push(ColumnSchema::parent_fk(parent_name));
+        child.columns.push(ColumnSchema {
+            name: "val".to_string(),
+            original_name: "val".to_string(),
+            pg_type: PgType::Text,
+            not_null: false,
+            is_generated: false,
+            is_parent_fk: false,
+            numeric_scale: None,
+        });
+
+        vec![parent, child]
+    }
+
+    #[test]
+    fn test_apply_flatten_table_not_found_returns_err() {
+        let mut schemas = make_parent_child("users", "addr");
+        let result = apply_flatten(&mut schemas, "nonexistent", "", 1);
+        assert!(
+            result.is_err(),
+            "should return Err when child table not found"
+        );
+    }
+
+    #[test]
+    fn test_apply_flatten_root_table_returns_err() {
+        let mut schemas = make_parent_child("users", "addr");
+        // Try to flatten a root table (no parent)
+        let result = apply_flatten(&mut schemas, "users", "", 1);
+        assert!(
+            result.is_err(),
+            "should return Err when flattening a root table"
+        );
+    }
+
+    #[test]
+    fn test_apply_flatten_success() {
+        let mut schemas = make_parent_child("users", "addr");
+        let result = apply_flatten(&mut schemas, "addr", "", 1);
+        assert!(result.is_ok());
+        assert!(
+            !schemas.iter().any(|s| s.name == "addr"),
+            "child should be removed after flatten"
         );
     }
 }

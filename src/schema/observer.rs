@@ -7,6 +7,7 @@
 //!
 //! Fonctions :
 //! - struct `TableEntry` — une entrée par table découverte pendant l'observation Pass 1.
+//! - fn `TableEntry::is_scalar_column` — vrai si un champ donne une colonne scalaire (ni objet, ni tableau, ni champ mixte vu en tableau, #48) : le seul filtre de la finalisation et des statistiques (#113).
 //! - fn `TableEntry::new` — crée une entrée de table vide pour un chemin donné.
 //! - fn `TableEntry::merge` — fusionne les colonnes/compteurs d'une autre entrée (multi-worker) ; un tableau d'objets
 //!   l'emporte sur un objet (#169).
@@ -67,6 +68,15 @@ impl FirstSeen {
 }
 
 impl TableEntry {
+    /// True if `field` (its `tracker` in `columns`) gives a scalar column: not an object nor an array, and not a field
+    /// also seen as an array (#48: a mixed field is only its array column). The one filter of the finalization and of
+    /// the statistics (#113).
+    pub(crate) fn is_scalar_column(&self, field: &str, tracker: &TypeTracker) -> bool {
+        !tracker.is_object_field()
+            && !tracker.is_array_field()
+            && !self.array_columns.contains_key(field)
+    }
+
     fn new(
         path: Vec<String>,
         parent_key: String,

@@ -17,4 +17,7 @@ pub mod detection;
 pub mod merge;
 pub mod scoring;
 
+#[cfg(test)]
+mod tests;
+
 pub use detection::finalize_cascading;

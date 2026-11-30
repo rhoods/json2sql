@@ -36,10 +36,7 @@ fn make_stat(
 fn collect_entry_stats(entry: &super::observer::TableEntry, table_name: &str) -> Vec<ColumnStats> {
     let mut stats = Vec::new();
     for (original_field, tracker) in &entry.columns {
-        if tracker.is_object_field()
-            || tracker.is_array_field()
-            || entry.array_columns.contains_key(original_field)
-        {
+        if !entry.is_scalar_column(original_field, tracker) {
             continue;
         }
         stats.push(make_stat(

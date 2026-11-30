@@ -26,5 +26,7 @@ pub mod stats;
 pub mod strategies;
 pub mod suffix_detector;
 pub mod table_schema;
+#[cfg(test)]
+pub mod test_support;
 pub mod type_tracker;
 pub mod wide_strategies;
