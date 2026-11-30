@@ -29,8 +29,9 @@ symbols:
   - run_parallel_before_split
   - run_inspect
   - effective_workers
-  - scan_json_rows
-  - report_progress
+  - read_rows
+  - root_object
+  - Progress
   - read_and_dispatch
   - spawn_worker_threads
   - join_and_merge_workers
@@ -125,7 +126,7 @@ fiche le décrit comme point d'entrée ; ce qui se passe après `finalize_before
 | Nouvelle donnée par table | `TableEntry`, `SchemaObserver::observe_root`, `TableEntry::merge` | oui pour la fusion (#111) |
 | Nouveau type inféré | `InferredType`, `infer_string_type` / `infer_number_type`, `TypeTracker::to_pg_type` (§ 4) | **non** |
 | Nouveau seuil ou réglage | `RegistryConfig` ; rempli par la CLI (`run_pass1_workers`) et l'IHM (`AnalysisScreen`) | oui : construit en littéral partout |
-| Progression | `report_progress` (séquentiel) et `read_and_dispatch` (parallèle), événements `ProgressEvent` | non : deux copies |
+| Progression | `Progress` (`row`, `finish`), appelé par `read_rows` pour les deux modes, événements `ProgressEvent` | non |
 | Échantillon de lignes | `RowSampler`, `samples_of` | non |
 
 Les types inférés, et le type PostgreSQL (`PgType`) qu'ils donnent quand ils sont seuls dans une colonne :
@@ -152,21 +153,26 @@ CLI : run_pipeline → load_or_infer_schema ─┬─ --schema-input : restore_f
                                             └─ run_pass1_workers ─┐
 IHM : AnalysisScreen ─────────────────────────────────────────────┴─► workers > 1 ? run_parallel_before_split
                                                                        : run_before_split (puis TOML et split, #217)
-inspect (CLI) : run_inspect → build_inspect_registry (seuils désactivés), N premiers objets, sans stats
+inspect (CLI) : run_inspect → build_inspect_registry (seuils désactivés), read_rows sans échantillon ni progression,
+  handle = root_object puis observe_root, jusqu'à N objets ; sans stats
+
+read_rows (#110) : la seule boucle de lecture, pour les trois modes
+  ├─ JsonReader::next_raw : les octets bruts de chaque ligne racine, avec sa clé d'enveloppe
+  ├─ RowSampler : garde la ligne telle que lue si son offset passe le pas suivant (le même échantillon à 1 ou N workers)
+  ├─ handle(ligne) : ce que le mode en fait ; il dit s'il faut lire la suivante
+  └─ Progress::row, puis Progress::finish
 
 run (séquentiel)
-  └─ JsonReader::open (detect_format) → scan_json_rows : pour chaque objet racine
+  └─ JsonReader::open (detect_format) → read_rows, handle = root_object puis observe_root
        ├─ SchemaRegistry → SchemaObserver::observe_root (pile, pas de récursion)
        │    ├─ objet           → table enfant, empilé
        │    ├─ tableau d'objets → table enfant, chaque objet empilé
        │    ├─ tableau de scalaires → array_columns (un TypeTracker des éléments)
        │    └─ scalaire        → TypeTracker::observe
-       ├─ RowSampler : garde la ligne si son offset passe le pas suivant
-       └─ report_progress
 
 run_parallel
-  ├─ read_and_dispatch (thread appelant) : lit les octets bruts, échantillonne, envoie dans un canal
-  ├─ spawn_worker_threads : N threads, un SchemaRegistry chacun, parse puis observe_root
+  ├─ read_and_dispatch (thread appelant) : read_rows, handle = envoi dans un canal
+  ├─ spawn_worker_threads : N threads, un SchemaRegistry chacun, root_object puis observe_row
   └─ join_and_merge_workers : SchemaRegistry::merge → TableEntry::merge → TypeTracker::merge
 
 build_pass1_result (les deux) : finalize_before_split, collect_stats, samples_of (sur split_view : sample_view), noms tronqués, collisions
@@ -204,9 +210,12 @@ Le worker de l'IHM (`json2sql-worker`) ne fait jamais de Pass 1 : il reçoit les
   `FirstSeen::tick`, sinon elle remonte en tête après la fusion. Le genre d'une table, lui, ne dépend ni de l'ordre ni de la fusion : une clé vue tantôt comme objet,
   tantôt comme tableau d'objets devient un tableau d'objets (`ensure_table_key`, `TableEntry::merge`, #169). Le test `parallel_pass_1_keeps_the_column_order_of_the_file`
   (`src/pass1/runner.rs`) compare l'ordre des colonnes à 1 et 8 workers.
-- **L'échantillon n'est pas pris pareil dans les deux modes.** `scan_json_rows` garde la ligne réécrite en JSON
-  compact, `read_and_dispatch` les octets bruts du fichier. Le budget en octets de `RowSampler` est donc atteint plus
-  tôt en parallèle sur un fichier indenté, et les lignes gardées peuvent différer.
+- **Une seule boucle de lecture** (#110). `read_rows` lit, échantillonne et suit la progression pour le séquentiel, le
+  parallèle et l'inspection ; chaque mode ne fournit que ce qu'il fait d'une ligne. L'échantillon garde les octets tels
+  que lus dans les deux modes (avant #110, le séquentiel gardait la ligne réécrite en JSON compact : le budget en
+  octets était atteint à d'autres lignes sur un fichier indenté) ; test
+  `the_sample_keeps_the_rows_as_read_whatever_the_number_of_workers`. Un traitement ajouté à la boucle se met dans
+  `read_rows`, pas dans un `handle`.
 - **L'ordre des appels de `build_pass1_result` compte.** `SchemaRegistry::collect_stats` et les noms tronqués lisent le
   `NamingRegistry` que remplit la finalisation : ils doivent venir après `finalize_before_split`.
 - **`ColumnStats` est écrit dans le snapshot sans `#[serde(default)]`.** Un champ ajouté sans ce défaut rend illisibles
@@ -288,9 +297,8 @@ ils passent par ceux de `registry.rs` et de `runner.rs`.
 
 Vues en écrivant la fiche, pas tranchées.
 
-1. **Trois boucles de lecture.** `scan_json_rows`, `read_and_dispatch` et la boucle de `run_inspect` répètent la
-   vérification de l'objet racine, l'échantillon et la progression (dont une constante de pas de progression définie
-   deux fois). La progression parallèle compte les lignes envoyées, pas observées.
+1. ~~**Trois boucles de lecture**~~ Réglé par #110 : `read_rows`, `root_object` et `Progress`, partagés par les trois
+   modes. La progression compte les lignes lues dans les deux modes.
 2. **`registry.rs` est surtout des tests du finaliseur** : environ 160 lignes de code pour 1 400 de tests, qui visent
    la finalisation, les tables sœurs et les stratégies plutôt que la façade.
 3. ~~**Docs décalées**~~ Réglé par #115 : architecture.md (`inspector.rs` au lieu de `SchemaReporter`), les en-têtes
