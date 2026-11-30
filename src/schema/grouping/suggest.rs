@@ -17,8 +17,6 @@
 //! - struct `Suggestion` — les tables analysées, le TOML et le rapport.
 //! - fn `suggest` — propose un découpage pour chaque table éligible, par la règle des groupes automatiques et l'échantillon de la Pass 1 (#152) : grilles, propositions, sorties.
 //! - fn `proposals_after_grids` — les propositions de groupes sur une copie du schéma où les grilles confirmées sont appliquées d'abord, comme à l'import.
-//! - fn `grids_found` — la grille de chaque table éligible avant toute application, et si l'import l'applique (#243).
-//! - fn `grid_candidates` — les tables éligibles dont `--suggest` cherche la grille, sans celles qu'une config a déjà découpées.
 //! - fn `grid_only` — la proposition sans groupe d'une table éligible que les groupes ne prennent pas (pivotée par le split, ou trop étroite après sa grille), pour le rapport.
 //! - fn `proposal_for` — proposition d'une table, à partir de ses colonnes et de ses signaux de données.
 //! - fn `suffix_grid` — la grille que forment les clés d'une table, sans ses suffixes alternatifs (#199) : proposée (#200, T8), appliquée seule quand l'échantillon la confirme sur assez de bases (#243).
@@ -33,23 +31,21 @@
 //! - fn `ancestry` — la table et ses parents, la racine d'abord.
 
 use super::embedding::StaticEmbedder;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
-use super::auto::{apply_confirmed_grids, group_proposals, signals_of, toml_grid_tables};
+use super::auto::{apply_confirmed_grids, grid_decisions, group_proposals};
 use super::lexical::LexicalParams;
 use super::placement::placements;
 use super::proposal::TableProposal;
-use super::proposal::{
-    avoid_taken_names, data_status, propose, ColumnName, DataSignals, DataStatus,
-};
+use super::proposal::{avoid_taken_names, propose, ColumnName, DataSignals, DataStatus};
 use super::render::{to_markdown, to_toml};
 use super::sample::{empty_sample, observe_row, SampleTarget, Step, StoredSample, TableSample};
 use super::suffixes::{split_alternatives, CheckedGrid};
 use super::values::RANK_SAMPLE;
 use crate::error::{J2sError, Result};
 use crate::schema::config::SchemaConfig;
-use crate::schema::registry::{group_view, sample_view, RegistryConfig};
-use crate::schema::stats::{observed_keys_by_table, ColumnStats};
+use crate::schema::registry::{group_view, RegistryConfig};
+use crate::schema::stats::ColumnStats;
 use crate::schema::suffix_detector::{
     build_suffix_schema_from_list, detect_suffix_schema, SUFFIX_MIN_COVERAGE,
 };
@@ -98,7 +94,7 @@ pub fn suggest(
             "no table to split: it needs a Columns or AutoSplit strategy and at least {MIN_TABLE_COLUMNS} data columns"
         )));
     }
-    let mut found = grids_found(schemas, &view, stats, samples, config, registry, grids);
+    let mut found = grid_decisions(schemas, stats, samples, config, registry, (grids, true));
     let mut proposals = proposals_after_grids(schemas, stats, samples, config, registry, grids)?;
     for proposal in &mut proposals {
         proposal.suffixes = found
@@ -142,60 +138,6 @@ fn proposals_after_grids(
         eprintln!("WARNING: {}", w.to_message());
     }
     proposals
-}
-
-/// The suffix grid of each eligible table of the pre-split `schemas`, before any is applied, as `--suggest` always
-/// looked for them (#200): on its table of [`group_view`] with the Pass 1 sample when the view keeps it eligible; when
-/// the view pivots it (one type of values), on its cut of [`sample_view`], which Pass 1 samples too; on the pre-split
-/// table from its names alone without either (an older snapshot). `applies`
-/// only for the grids the import applies: `grids`, not decided by the TOML, still `Columns` and eligible in the view.
-fn grids_found(
-    schemas: &[TableSchema],
-    view: &[TableSchema],
-    stats: &[ColumnStats],
-    samples: &[StoredSample],
-    config: Option<&SchemaConfig>,
-    registry: &RegistryConfig,
-    grids: bool,
-) -> HashMap<String, (CheckedGrid, DataStatus)> {
-    let owned = config.map_or_default(toml_grid_tables);
-    let observed = observed_keys_by_table(stats);
-    let cuts = sample_view(schemas, stats, registry);
-    grid_candidates(schemas)
-        .map(|pre| {
-            let in_view = view
-                .iter()
-                .find(|t| t.name == pre.name)
-                .filter(|t| eligible(t));
-            // a table the split pivots is sampled cut to its keys above the floor (#152)
-            let cut = cuts
-                .iter()
-                .find(|t| t.name == pre.name)
-                .filter(|t| eligible(t));
-            let table = in_view.or(cut).unwrap_or(pre);
-            let data = signals_of(table, samples);
-            let seen = data_status(data.as_ref().map_err(String::as_str));
-            let mut grid =
-                suffix_grid(table, observed.get(table.name.as_str()), data.as_ref().ok());
-            grid.applies &= grids
-                && in_view.is_some()
-                && matches!(pre.inferred_strategy, InferredStrategy::Columns)
-                && !owned.contains(&pre.name);
-            (pre.name.clone(), (grid, seen))
-        })
-        .collect()
-}
-
-/// The eligible tables of `schemas` whose grid `--suggest` looks for: as [`name_proposals`](super::auto::name_proposals),
-/// not a table a config already split, nor its group tables.
-fn grid_candidates(schemas: &[TableSchema]) -> impl Iterator<Item = &TableSchema> {
-    let made: HashSet<&str> = schemas
-        .iter()
-        .flat_map(|s| s.column_groups.iter().map(String::as_str))
-        .collect();
-    schemas.iter().filter(move |t| {
-        eligible(t) && t.column_groups.is_empty() && !made.contains(t.name.as_str())
-    })
 }
 
 /// The proposal of a table with its grid and no group, for the report: its columns, and what its data signals saw.
