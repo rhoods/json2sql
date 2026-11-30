@@ -22,6 +22,7 @@ files:
   - tests/column_groups/mod.rs
   - tests/tc_column_groups.rs
 symbols:
+  - set_table_grid
   - Step
   - TableSchema::sibling_key_column
   - write_side_rows
@@ -182,7 +183,7 @@ plusieurs familles n'est confirmé que si un **signal de données** (tableau ci-
 | Nom des tables de groupe | `group_table_name` (`naming.rs`), `avoid_taken_names` | non |
 | Tables proposées | `eligible`, puis les filtres de `suggest` et de `name_proposals` (§ 3) | non |
 | Échantillon | Pass 1 : `samples_of_rows`, lu par l'import et par `--suggest` (#152) ; stocké : `StoredSample` (§ 4). `sample_tables` (relecture du fichier) ne sert plus qu'au bench `tests/bench_column_groups.rs` | non pour le snapshot |
-| IHM | cases de Strategy → `set_table_groups` (TOML du projet) ; `derive` → `split_with_groups` ; `display_schemas`, `grouped_tables`, `group_preview` (`overrides.rs`) | non |
+| IHM | cases de Strategy → `set_table_groups` (TOML du projet) ; section « Suffix grid » → `set_table_grid`, qui lit les décisions de grille que `split_with_groups` renvoie (#199) ; `derive` → `split_with_groups` ; `display_schemas`, `grouped_tables`, `group_preview` (`overrides.rs`) | non |
 | Écriture en Pass 2 | `write_group_rows` (`insert.rs`) | non |
 | Stratégie qui accepte ou non les groupes | `TableSchema::takes_column_groups`, voir [ajouter-une-strategie.md](ajouter-une-strategie.md) | non |
 

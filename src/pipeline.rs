@@ -599,7 +599,7 @@ fn split_with_group_columns(pass1: &mut Pass1Result, cfg: &PipelineConfig) -> Re
         .map(crate::schema::config::SchemaConfig::from_file)
         .transpose()?;
     // shortcut: reads the small TOML a second time after apply_schema_config; pass the parsed config down if it grows.
-    let (overflow, warnings) = crate::schema::grouping::auto::split_with_groups(
+    let (overflow, warnings, _) = crate::schema::grouping::auto::split_with_groups(
         &mut pass1.schemas,
         &mut pass1.stats,
         &pass1.samples,

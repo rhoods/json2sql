@@ -245,7 +245,7 @@ fn choose_groups(state: Signal<AppState>, tables: &[String], on: bool) {
 /// Apply `edit` to the TOML of the project for each of `tables` (with the Setup switch of the column groups), then
 /// derive the schema again, off the render. The tables the TOML cannot set (a companion the split makes, a group table)
 /// are left out.
-fn edit_toml(
+pub fn edit_toml(
     mut state: Signal<AppState>,
     tables: &[String],
     edit: impl Fn(&mut toml_edit::Document, &str, bool),
@@ -1124,6 +1124,11 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
                                             }
                                             }
                                         }
+                                    }
+
+                                    // Suffix grid (#199): its state, its columns, the suffixes to type
+                                    if !is_group_row && !is_split_row {
+                                        crate::screens::strategy_grid::SuffixGridSection { key: "{sel_name}", state, table: sel_name.clone() }
                                     }
 
                                     // Auto-detected notice

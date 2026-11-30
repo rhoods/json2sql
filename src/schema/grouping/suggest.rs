@@ -33,7 +33,7 @@
 use super::embedding::StaticEmbedder;
 use std::collections::HashSet;
 
-use super::auto::{apply_confirmed_grids, grid_decisions, group_proposals};
+use super::auto::{apply_confirmed_grids, grid_decisions, group_proposals, GridDecisions};
 use super::lexical::LexicalParams;
 use super::placement::placements;
 use super::proposal::TableProposal;
@@ -95,7 +95,7 @@ pub fn suggest(
         )));
     }
     let mut found = grid_decisions(schemas, stats, samples, config, registry, (grids, true));
-    let mut proposals = proposals_after_grids(schemas, stats, samples, config, registry, grids)?;
+    let mut proposals = proposals_after_grids(schemas, stats, samples, registry, &found)?;
     for proposal in &mut proposals {
         proposal.suffixes = found
             .remove(&proposal.table)
@@ -119,19 +119,16 @@ pub fn suggest(
 }
 
 /// The group proposals of [`group_proposals`] on a copy of `schemas` where the grids the sample confirms are applied
-/// first when `grids`, as the import does (#243); their warnings are printed.
+/// first (those of `decisions` that apply), as the import does (#243); their warnings are printed.
 fn proposals_after_grids(
     schemas: &[TableSchema],
     stats: &[ColumnStats],
     samples: &[StoredSample],
-    config: Option<&SchemaConfig>,
     registry: &RegistryConfig,
-    grids: bool,
+    decisions: &GridDecisions,
 ) -> Result<Vec<TableProposal>> {
     let (mut after, mut after_stats) = (schemas.to_vec(), stats.to_vec());
-    if grids {
-        apply_confirmed_grids(&mut after, &mut after_stats, samples, config, registry);
-    }
+    apply_confirmed_grids(&mut after, &mut after_stats, decisions);
     let view = group_view(&after, &after_stats, registry);
     let (proposals, warnings) = group_proposals(&view, &after_stats, samples, registry, |_| true);
     for w in warnings {
