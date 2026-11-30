@@ -29,3 +29,6 @@ pub use guard::apply_column_limit_guard;
 #[cfg(test)]
 pub use guard::PG_MAX_COLUMNS;
 pub use guard::{exclude_absorbed_children, OverflowWarning};
+
+#[cfg(test)]
+mod tests;

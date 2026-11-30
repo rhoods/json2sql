@@ -60,7 +60,7 @@ symbols:
   - FinalizerConfig
   - build_finalizer_config
   - build_base_schemas
-  - is_scalar_column
+  - TableEntry::is_scalar_column
   - finalize_cascading
   - run_sibling_wave
   - drain_cascade_waves

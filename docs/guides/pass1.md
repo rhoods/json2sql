@@ -16,6 +16,8 @@ files:
   - docs/technical/schema-inference.md
   - tests/integration_schema.rs
 symbols:
+  - TableEntry::is_scalar_column
+  - apply_flatten
   - group_view
   - run_pipeline
   - load_or_infer_schema
@@ -299,7 +301,10 @@ Vues en écrivant la fiche, pas tranchées.
 
 1. ~~**Trois boucles de lecture**~~ Réglé par #110 : `read_rows`, `root_object` et `Progress`, partagés par les trois
    modes. La progression compte les lignes lues dans les deux modes.
-2. **`registry.rs` est surtout des tests du finaliseur** : environ 160 lignes de code pour 1 400 de tests, qui visent
-   la finalisation, les tables sœurs et les stratégies plutôt que la façade.
+2. ~~**`registry.rs` est surtout des tests du finaliseur**~~ Réglé par #113 : les tests de la finalisation sont dans
+   `finalizer/tests.rs`, ceux des tables sœurs dans `cascading/tests.rs`, ceux d'`apply_flatten` dans
+   `wide_strategies.rs` ; `registry.rs` garde ceux de la façade (observation, fusion des workers, ordre des tables).
+   Aides partagées : `schema/test_support.rs`. Le filtre « colonne scalaire » n'est plus écrit qu'une fois :
+   `TableEntry::is_scalar_column`, lu par la finalisation et par les statistiques.
 3. ~~**Docs décalées**~~ Réglé par #115 : architecture.md (`inspector.rs` au lieu de `SchemaReporter`), les en-têtes
    de `runner.rs`, `stats.rs`, `inspector.rs` et `row_sample.rs`, le commentaire de l'assertion `const`.
