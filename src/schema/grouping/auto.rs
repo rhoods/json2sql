@@ -11,7 +11,8 @@
 //!
 //! With the Pass 1 sample of a table (phase 2, kept in the snapshot), its data signals confirm the fusions of
 //! families too, as in `--suggest`; a table without a sample, or whose columns changed since Pass 1 (a TOML
-//! `flatten`, an older snapshot), is grouped by its names alone.
+//! `flatten`, an older snapshot), is grouped by its names alone; a table whose columns are some of the sampled ones
+//! (what a grid leaves, #199) reads their part of the sample.
 //!
 //! Fonctions :
 //! - fn `name_proposals` — propositions par les noms des tables à découper, dans l'ordre de leurs noms.
@@ -80,8 +81,9 @@ pub fn name_proposals(
         .collect()
 }
 
-/// The data signals of `table` from its Pass 1 sample, or why there are none: no sample, a sample whose columns are
-/// not the table's (they changed since Pass 1), or no sampled row with the table's object.
+/// The data signals of `table` from its Pass 1 sample, or why there are none: no sample, no sampled row with the
+/// table's object, or columns the sample does not hold (they changed since Pass 1). A table whose columns are some of
+/// the sampled ones (what a grid leaves, #199) gets their part of the sample.
 pub(super) fn signals_of(
     table: &TableSchema,
     samples: &[StoredSample],
@@ -92,18 +94,25 @@ pub(super) fn signals_of(
                 .to_string(),
         );
     };
-    if !stored
-        .columns
-        .iter()
-        .map(String::as_str)
-        .eq(data_columns_by_name(table).iter().map(|c| c.name.as_str()))
-    {
-        return Err("the columns of the table changed since Pass 1".to_string());
-    }
     if stored.sample.presence.rows() == 0 {
         return Err("no sampled row holds the table's object".to_string());
     }
-    Ok(DataSignals::new(&stored.sample))
+    let columns = data_columns_by_name(table);
+    if stored
+        .columns
+        .iter()
+        .map(String::as_str)
+        .eq(columns.iter().map(|c| c.name.as_str()))
+    {
+        return Ok(DataSignals::new(&stored.sample));
+    }
+    // What a grid or a TOML left of the table is some of the sampled columns: their part of the sample (#199).
+    let keep: Option<Vec<usize>> = columns
+        .iter()
+        .map(|c| stored.columns.iter().position(|s| *s == c.name))
+        .collect();
+    keep.map(|keep| DataSignals::new(&stored.sample.select(&keep)))
+        .ok_or_else(|| "the columns of the table changed since Pass 1".to_string())
 }
 
 /// Applies the confirmed groups of the tables of [`name_proposals`]; the warnings are those of
@@ -655,6 +664,17 @@ mod tests {
     }
 
     #[test]
+    fn a_table_left_with_some_of_the_sampled_columns_reads_their_part_of_the_sample() {
+        // #199: what a grid leaves of a table; its fusions are still judged on the data, with no warning
+        let mut wider = fused_columns();
+        wider.extend(["fat_100g", "salt_100g"].map(str::to_string));
+        let mut schemas = vec![table("t", &fused_columns())];
+        let warnings = apply_name_groups(&mut schemas, &[fused_sample(&wider)], |_| true).unwrap();
+        assert_eq!(warnings, []);
+        assert_eq!(names(&schemas), ["t", "t_nutriscore_nutrition"]);
+    }
+
+    #[test]
     fn a_sample_whose_columns_changed_since_pass_1_is_not_used() {
         // a TOML flatten or a dropped column: the signals would land on other columns
         let mut stale = fused_sample(&fused_columns());
@@ -688,7 +708,9 @@ mod tests {
             .collect();
         assert_eq!(messages.len(), 1, "{messages:?}");
         assert!(
-            messages[0].contains("'t' is grouped by its names alone"),
+            messages[0].contains(
+                "'t': 1 column group(s) that would merge several name families were not created"
+            ),
             "{}",
             messages[0]
         );

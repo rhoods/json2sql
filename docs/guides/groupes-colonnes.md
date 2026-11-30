@@ -22,6 +22,7 @@ files:
   - tests/column_groups/mod.rs
   - tests/tc_column_groups.rs
 symbols:
+  - TableSample::select
   - set_table_grid
   - Step
   - TableSchema::sibling_key_column
@@ -284,8 +285,8 @@ par `RowSampler` ; il est sauvé dans le snapshot (`SchemaSnapshot`, champ `samp
   automatiques pour cette table.
 - **La grille se décide sur la vue, s'applique au schéma** (#243). `apply_confirmed_grids` lit `group_view`, celle
   qu'a échantillonnée la Pass 1 : sur le schéma d'avant le split, `signals_of` refuserait chaque table large (« columns
-  changed »). La table d'identité d'une grille n'a plus les colonnes de son échantillon : ce qui en reste est groupé
-  par les noms seuls (`ColumnGroupFusionUnconfirmed` si une fusion restait à confirmer). Seule une grille de suffixes
+  changed »). La table d'identité d'une grille n'a plus que certaines colonnes de son échantillon : `signals_of` en
+  lit la part (`TableSample::select`, #199), et ses fusions restent jugées sur les données. Seule une grille de suffixes
   s'applique ; une grille à l'envers (`prefixes`) reste proposée.
 - **L'identité d'une grille n'est plus coupée** (#249). Après `apply_structured_pivot_split`, la table d'identité est
   `AutoSplit` et `may_split` la saute : toutes les clés hors grille restent des colonnes. `rest_fits` refuse donc une

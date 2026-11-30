@@ -283,8 +283,8 @@ pub enum ConfigWarning {
         table: String,
     },
     /// The automatic groups of the table have `fusions` fusions of families to confirm that its data signals could
-    /// not judge, because they are off for `reason` (no Pass 1 sample, columns changed since Pass 1…): the table is
-    /// grouped by its names alone, the fusions are not applied (#155).
+    /// not judge, because they are off for `reason` (no Pass 1 sample, columns the sample does not hold…): the table is
+    /// grouped by its names alone, the fusions are not applied (#155). The message says it in plain words (#199).
     ColumnGroupFusionUnconfirmed {
         table: String,
         fusions: usize,
@@ -359,7 +359,7 @@ impl ConfigWarning {
             Self::ColumnGroupTooManyKeys { table, keys } =>
                 format!("schema-config: '{table}' has {keys} keys above the group floor, more than the column groups read: not grouped, the split alone cuts it"),
             Self::ColumnGroupFusionUnconfirmed { table, fusions, reason } =>
-                format!("schema-config: '{table}' is grouped by its names alone, {fusions} fusion(s) of families not applied: no data signals ({reason})"),
+                format!("schema-config: '{table}': {fusions} column group(s) that would merge several name families were not created, because the Pass 1 sample cannot be used for this table ({reason}); each family of columns keeps its own group table"),
             Self::BothGrids { table } =>
                 format!("schema-config: table '{table}' has both 'suffix_columns' and 'prefix_columns' set — suffix_columns is applied, prefix_columns ignored"),
             Self::FlattenRefused { table, reason } =>

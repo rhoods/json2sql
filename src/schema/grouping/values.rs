@@ -12,6 +12,7 @@
 //! - struct `ValueProfile` — valeurs échantillonnées de toutes les colonnes d'une table.
 //! - fn `ValueProfile::new` — profil vide pour un nombre de colonnes et un pas de sous-échantillon des rangs.
 //! - fn `ValueProfile::observe_row` — ajoute une ligne : la valeur de chaque colonne, dans l'ordre.
+//! - fn `ValueProfile::select` — les valeurs de certaines colonnes, dans un ordre donné (#199).
 //! - fn `ValueProfile::columns` — nombre de colonnes.
 //! - fn `ValueProfile::nature` — nature d'une colonne.
 //! - fn `ValueProfile::vocabulary` — valeurs distinctes d'une colonne texte, si elles tiennent dans la borne.
@@ -170,6 +171,16 @@ impl ValueProfile {
             column.observe(cells.next().flatten(), ranked_row);
         }
         self.rows += 1;
+    }
+
+    /// The values of the columns `keep`, in that order (see `Presence::select`).
+    #[must_use]
+    pub fn select(&self, keep: &[usize]) -> Self {
+        Self {
+            columns: keep.iter().map(|&c| self.columns[c].clone()).collect(),
+            rank_step: self.rank_step,
+            rows: self.rows,
+        }
     }
 
     /// Number of columns.
