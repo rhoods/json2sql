@@ -343,10 +343,10 @@ async fn test_toml_group_keyed_pivot_fills_the_group_table() {
         let rows: Vec<(String, String, String, i64)> = client
             .query(
                 &format!(
-                    "SELECT p.name, g.key_id, g.city, g.floor::bigint \
+                    "SELECT p.name, g.key, g.city, g.floor::bigint \
                      FROM \"{schema}\".\"people_addresses\" g \
                      JOIN \"{schema}\".\"people\" p ON g.j2s_people_id = p.j2s_id \
-                     ORDER BY p.name, g.key_id"
+                     ORDER BY p.name, g.key"
                 ),
                 &[],
             )

@@ -336,7 +336,7 @@ Définit les types de données fondamentaux du schéma :
 - **`TableSchema`** : définition complète d'une table (nom, chemin JSON, colonnes, parent, profondeur, stratégie) ; `merged_from` liste les tables du Pass 1 dont une table fusionnée reprend les lignes, et dont le split lit les statistiques additionnées (#137)
 - **`ChildKind`** : `Object`, `ObjectArray`
 - **`KeyShape`** : forme des clés détectées (Numeric, IsoLang, Slug, Mixed) ; ne choisit plus le nom de la colonne clé ni le choix « ces clés sont-elles des données ? » (#200)
-- **`SuffixSchema`** / **`SiblingSchema`** : métadonnées pour StructuredPivot et SiblingCollapse. `SiblingSchema` contient le nom de la colonne clé (`key_col_name` : toujours `key`, `j2s_key` si un champ s'appelle déjà `key` ; `key_id` pour un groupe TOML `[group.*]`), la forme des clés (`KeyShape`) et le flag `array_children` (ObjectArray vs Object) ; il n'y a pas de colonne JSONB brute
+- **`SuffixSchema`** / **`SiblingSchema`** : métadonnées pour StructuredPivot et SiblingCollapse. `SiblingSchema` contient le nom de la colonne clé (`key_col_name` : toujours `key`, `j2s_key` si un champ s'appelle déjà `key`, y compris pour un groupe TOML `[group.*]` depuis #210), la forme des clés (`KeyShape`) et le flag `array_children` (ObjectArray vs Object) ; il n'y a pas de colonne JSONB brute
 
 ### `type_tracker.rs`
 

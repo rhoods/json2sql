@@ -4,6 +4,7 @@ sujet: Config TOML, overrides de l'IHM et snapshot du schéma
 verified_at: 7e65096
 files:
   - src/schema/config.rs
+  - src/schema/cascading/detection/mod.rs
   - src/schema/persistence.rs
   - src/schema/strategies.rs
   - src/schema/table_schema.rs
@@ -20,6 +21,7 @@ files:
   - tests/integration_overrides.rs
   - tests/fixtures/
 symbols:
+  - key_column_name
   - declared_suffixes
   - CheckedGrid::turn_if_upside_down
   - TomlStrategy
@@ -254,7 +256,8 @@ IHM : Pass 1 (AnalysisScreen : run_before_split) ou Load (setup.rs : persistence
   avant #130 (vérifié sur PostgreSQL, `test_ui_jsonb_on_root_does_not_duplicate_children`). L'IHM montre ces tables
   (`absorbed_names`) : badge « merged » dans Strategy, section « Removed with parent » dans Preview.
 - **Un groupe `keyed_pivot` n'est rempli que par les routes de son parent** (#171). `apply_keyed_pivot_merge`
-  remplace les membres par une seule table (chemin `[nom_du_groupe]`, colonne `key_id`) et note dans `child_routes`
+  remplace les membres par une seule table (chemin `[nom_du_groupe]`, colonne « key », ou `j2s_key` si un membre a déjà un champ « key », comme une fusion `sibling` :
+  `key_column_name`, #210) et note dans `child_routes`
   du parent la clé JSON de chaque membre vers cette table : la Pass 2 y écrit une ligne par objet membre, avec sa clé
   (`write_keyed_route_row`, voir [pass2.md](pass2.md)). Sans ces routes (avant #171), la table restait vide et chaque
   objet membre laissait une anomalie « table » sur le parent. Une ligne du groupe ne garde que les colonnes de

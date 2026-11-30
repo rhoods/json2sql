@@ -32,7 +32,7 @@
 //! - fn `apply_column_type_overrides` — applique les overrides de type par colonne.
 //! - fn `override_column_type` — change le type d'une colonne, ou dit pourquoi c'est impossible.
 //! - fn `apply_group_overrides` — applique les groupes de fusion (`[group.*]`, stratégie `keyed_pivot`).
-//! - fn `build_merged_keyed_pivot_schema` — construit le schéma fusionné (colonnes union + clé `key_id`).
+//! - fn `build_merged_keyed_pivot_schema` — construit le schéma fusionné (colonnes union + clé `key`, ou `j2s_key`, comme une fusion `sibling`).
 //! - fn `apply_keyed_pivot_merge` — fusionne N tables membres en une seule `SiblingCollapse`, routée depuis leur parent
 //!   (#171) ; refuse un membre qu'une ligne du groupe ne peut pas garder.
 //! - enum `TomlStrategy` — la valeur `strategy` d'une section, lue une fois (#132).
@@ -1055,20 +1055,21 @@ fn build_merged_keyed_pivot_schema(group_name: &str, cloned: &[TableSchema]) -> 
             .columns
             .push(ColumnSchema::generated("j2s_order", PgType::BigInt));
     }
+    let union_cols = build_union_columns(&refs);
+    // Same name as an automatic `sibling` fusion (#210).
+    let key_col_name = crate::schema::cascading::detection::key_column_name(&union_cols);
     merged.columns.push(ColumnSchema {
-        name: "key_id".to_string(),
-        original_name: "key_id".to_string(),
+        name: key_col_name.clone(),
+        original_name: key_col_name.clone(),
         pg_type: PgType::Text,
         not_null: true,
         is_generated: false,
         is_parent_fk: false,
         numeric_scale: None,
     });
-    for col in build_union_columns(&refs) {
-        merged.columns.push(col);
-    }
+    merged.columns.extend(union_cols);
     merged.inferred_strategy = InferredStrategy::SiblingCollapse(SiblingSchema {
-        key_col_name: "key_id".to_string(),
+        key_col_name,
         key_shape: KeyShape::Mixed,
         array_children: false,
         wide_table_name: None,
@@ -2679,6 +2680,28 @@ mod tests {
             (routes("a"), routes("b")),
             (Some("merged"), Some("merged")),
             "root routes a and b to the group (#171)"
+        );
+    }
+
+    /// The key column of a group has the name of an automatic `sibling` fusion (#210): `key`, or `j2s_key` when a
+    /// member already has a `key` field.
+    #[test]
+    fn a_keyed_pivot_group_names_its_key_column_like_a_sibling_fusion() {
+        let key_column = |field: &str| {
+            let mut schemas = vec![simple_table("root"), object_child("a"), object_child("b")];
+            schemas[1]
+                .columns
+                .push(ColumnSchema::data(field, PgType::Text, false));
+            let config: SchemaConfig = toml::from_str(MERGED_AB).unwrap();
+            assert_eq!(apply_group_overrides(&mut schemas, &config), []);
+            match &schemas[1].inferred_strategy {
+                InferredStrategy::SiblingCollapse(s) => s.key_col_name.clone(),
+                other => panic!("not a sibling table: {other:?}"),
+            }
+        };
+        assert_eq!(
+            (key_column("city"), key_column("key")),
+            ("key".to_string(), "j2s_key".to_string())
         );
     }
 

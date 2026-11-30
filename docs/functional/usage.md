@@ -384,8 +384,12 @@ members = ["people_home", "people_work"]
 ```
 
 - Avec `{"home": {"city": "Paris"}, "work": {"city": "Lyon"}}` dans une ligne de `people`, la table
-  `people_addresses` reçoit deux lignes : la colonne `key_id` donne la clé JSON du membre (`home`, `work`), la clé
+  `people_addresses` reçoit deux lignes : la colonne `key` donne la clé JSON du membre (`home`, `work`) ; elle s'appelle `j2s_key` si un membre a
+  déjà un champ `key`, comme pour une fusion automatique, la clé
   étrangère pointe vers la ligne de `people`, et les autres colonnes sont l'union de celles des membres.
+
+> **Changement (#210).** Cette colonne s'appelait `key_id`. Les requêtes sur `key_id` sont à reprendre, et un réimport
+> dans une base existante demande `--drop-existing` (ou un autre `--schema`).
 - Les membres sont des noms de tables PostgreSQL. Ce doivent être des objets (pas des tableaux) de la même table
   parente, en stratégie `columns`, sans tables enfants à eux (objet ou tableau imbriqué). Sinon, ou si moins de deux
   membres sont trouvés, la fusion est ignorée avec un avertissement, et les membres restent des tables séparées.
