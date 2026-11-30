@@ -22,9 +22,13 @@
 //! - fn `run` — `run_before_split`, puis le split des tables larges.
 //! - fn `run_before_split` — orchestre l'ouverture, le scan, la finalisation (sans le split).
 //! - fn `split` — split des tables larges d'un `Pass1Result` aux seuils de la config (#200).
-//! - fn `report_progress` — émet la progression (barre CLI et/ou canal IHM).
-//! - fn `flush_final_progress` — émet un dernier événement de progression si nécessaire.
-//! - fn `scan_json_rows` — boucle principale (observe chaque objet racine).
+//! - fn `observe_rows` — le scan séquentiel : chaque ligne racine observée, par `read_rows` (#110).
+//! - struct `Progress` — où va la progression de la lecture : barre CLI et/ou canal IHM.
+//! - fn `Progress<'_>::row` — une ligne de plus lue ; l'IHM en est avertie toutes les `PROGRESS_INTERVAL` lignes.
+//! - fn `Progress<'_>::finish` — le dernier compte, si la dernière ligne ne l'a pas déjà envoyé.
+//! - fn `Progress<'_>::send` — envoie un événement de progression à l'IHM, s'il y en a une.
+//! - fn `read_rows` — la seule boucle de lecture de la Pass 1 (#110) : lignes brutes, échantillon, progression ; chaque variante dit quoi faire d'une ligne.
+//! - fn `root_object` — l'objet d'une ligne racine brute ; toute autre valeur racine est une erreur.
 //! - fn `build_pass1_result` — finalise le registre (sans le split) et construit `Pass1Result`.
 //! - fn `samples_of` — échantillons par table des tables larges éligibles, à partir des lignes gardées par le thread de lecture (#91, phase 2).
 //!
@@ -32,7 +36,6 @@
 //! - struct `InspectResult` — résultat d'un run d'inspection (schéma brut, pas de guard ni stratégies).
 //! - fn `run_inspect` — scanne les N premiers objets sans guard ni stratégies wide.
 //! - fn `build_inspect_registry` — registre aux seuils désactivés.
-//! - fn `scan_objects_with_limit` — boucle bornée par `limit`, conserve les objets échantillonnés.
 //!
 //! Parallèle (`run_parallel`, N threads + merge) :
 //! - fn `effective_workers` — plafonne au nombre de CPU logiques.
@@ -158,15 +161,12 @@ pub fn run_before_split(
     let (mut reader, format) = JsonReader::open(path)?;
     emit_root_wrapper_warning(&format, progress_tx.as_ref());
     let mut sampler = RowSampler::new(total_bytes);
-    let total_rows = scan_json_rows(
-        &mut reader,
-        &mut registry,
-        config,
-        progress.as_ref(),
-        progress_tx.as_ref(),
+    let reading = Progress {
+        bar: progress.as_ref(),
+        tx: progress_tx.as_ref(),
         total_bytes,
-        &mut sampler,
-    )?;
+    };
+    let total_rows = observe_rows(&mut reader, &mut registry, config, &reading, &mut sampler)?;
     if let Some(ref bar) = progress {
         bar.finish();
     }
@@ -180,83 +180,110 @@ pub fn run_before_split(
     ))
 }
 
-fn report_progress(
-    progress: Option<&ProgressTracker>,
-    progress_tx: Option<&ProgressTx>,
-    total_rows: u64,
-    bytes_read: u64,
-    total_bytes: u64,
-) {
-    if let Some(bar) = progress {
-        bar.inc_rows(1);
-        bar.set_bytes(bytes_read);
-    }
-    if let Some(tx) = progress_tx {
-        if total_rows.is_multiple_of(PROGRESS_INTERVAL) {
-            let _ = tx.send(ProgressEvent::Pass1Progress {
-                rows_scanned: total_rows,
-                bytes_read,
-                total_bytes,
-            });
-        }
-    }
-}
-
-fn flush_final_progress(
-    progress_tx: Option<&ProgressTx>,
-    total_rows: u64,
-    bytes_read: u64,
-    total_bytes: u64,
-) {
-    if let Some(tx) = progress_tx {
-        if total_rows > 0 && !total_rows.is_multiple_of(PROGRESS_INTERVAL) {
-            let _ = tx.send(ProgressEvent::Pass1Progress {
-                rows_scanned: total_rows,
-                bytes_read,
-                total_bytes,
-            });
-        }
-    }
-}
-
-fn scan_json_rows(
+/// The sequential scan: every root row of `reader` observed by `registry` (#110: through [`read_rows`]).
+///
+/// # Errors
+/// A read error, or a root value that is not an object.
+fn observe_rows(
     reader: &mut JsonReader,
     registry: &mut SchemaRegistry,
     config: &Pass1Config,
-    progress: Option<&ProgressTracker>,
-    progress_tx: Option<&ProgressTx>,
-    total_bytes: u64,
+    progress: &Progress<'_>,
     sampler: &mut RowSampler,
 ) -> Result<u64> {
-    let mut total_rows = 0u64;
-    while let Some(item) = reader.next() {
-        let value = item?;
-        let Value::Object(ref obj) = value else {
-            return Err(crate::error::J2sError::InvalidInput(format!(
-                "Expected JSON object at root level, found: {value}"
-            )));
-        };
-        let root = reader.current_key().unwrap_or(&config.root_table);
-        registry.observe_root(root, obj);
-        total_rows += 1;
-        let end = reader.bytes_read();
-        if sampler.wants(end) {
-            sampler.keep(
-                end,
-                reader.current_key().map(str::to_string),
-                serde_json::to_vec(&value).unwrap_or_default(),
-            );
+    read_rows(reader, Some(sampler), progress, |_, key, mut bytes| {
+        let obj = root_object(&mut bytes)?;
+        registry.observe_root(key.as_deref().unwrap_or(&config.root_table), &obj);
+        Ok(true)
+    })
+}
+
+/// Where the progress of the reading goes: the terminal bar (CLI) and/or the channel of the UI.
+struct Progress<'a> {
+    bar: Option<&'a ProgressTracker>,
+    tx: Option<&'a ProgressTx>,
+    total_bytes: u64,
+}
+
+impl Progress<'_> {
+    /// No progress (the inspection).
+    const NONE: Progress<'static> = Progress {
+        bar: None,
+        tx: None,
+        total_bytes: 0,
+    };
+
+    /// One more row read, `bytes_read` into the file; the UI hears of it every `PROGRESS_INTERVAL` rows.
+    fn row(&self, rows: u64, bytes_read: u64) {
+        if let Some(bar) = self.bar {
+            bar.inc_rows(1);
+            bar.set_bytes(bytes_read);
         }
-        report_progress(
-            progress,
-            progress_tx,
-            total_rows,
-            reader.bytes_read(),
-            total_bytes,
-        );
+        if rows.is_multiple_of(PROGRESS_INTERVAL) {
+            self.send(rows, bytes_read);
+        }
     }
-    flush_final_progress(progress_tx, total_rows, reader.bytes_read(), total_bytes);
-    Ok(total_rows)
+
+    /// The last count, unless the last row already sent it.
+    fn finish(&self, rows: u64, bytes_read: u64) {
+        if rows > 0 && !rows.is_multiple_of(PROGRESS_INTERVAL) {
+            self.send(rows, bytes_read);
+        }
+    }
+
+    fn send(&self, rows_scanned: u64, bytes_read: u64) {
+        if let Some(tx) = self.tx {
+            let _ = tx.send(ProgressEvent::Pass1Progress {
+                rows_scanned,
+                bytes_read,
+                total_bytes: self.total_bytes,
+            });
+        }
+    }
+}
+
+/// The one read loop of Pass 1 (#110): each raw root row of `reader` with its index and its wrapper key goes to
+/// `handle`, which says whether to read on; the rows `sampler` wants are kept as read (the same bytes whatever the
+/// number of workers), and the progress follows the rows read. Returns the rows read.
+///
+/// # Errors
+/// A read error, or the first error of `handle`.
+fn read_rows(
+    reader: &mut JsonReader,
+    mut sampler: Option<&mut RowSampler>,
+    progress: &Progress<'_>,
+    mut handle: impl FnMut(u64, Option<String>, Vec<u8>) -> Result<bool>,
+) -> Result<u64> {
+    let mut rows = 0u64;
+    while let Some(item) = reader.next_raw() {
+        let bytes = item?;
+        let key = reader.current_key().map(str::to_string);
+        let end = reader.bytes_read();
+        if let Some(sampler) = sampler.as_deref_mut().filter(|s| s.wants(end)) {
+            sampler.keep(end, key.clone(), bytes.clone());
+        }
+        let more = handle(rows, key, bytes)?;
+        rows += 1;
+        progress.row(rows, end);
+        if !more {
+            break;
+        }
+    }
+    progress.finish(rows, reader.bytes_read());
+    Ok(rows)
+}
+
+/// The object of a raw root row, parsed in place; anything else at the root is an error.
+///
+/// # Errors
+/// Malformed JSON, or a root value that is not an object.
+fn root_object(bytes: &mut [u8]) -> Result<serde_json::Map<String, Value>> {
+    match simd_json::from_slice::<Value>(bytes).map_err(crate::io::reader::simd_err)? {
+        Value::Object(obj) => Ok(obj),
+        other => Err(crate::error::J2sError::InvalidInput(format!(
+            "Expected JSON object at root level, found: {other}"
+        ))),
+    }
 }
 
 fn build_pass1_result(
@@ -333,7 +360,7 @@ pub fn run_inspect(
     limit: usize,
 ) -> Result<InspectResult> {
     let mut registry = build_inspect_registry(config);
-    let (reader, format) = JsonReader::open(path)?;
+    let (mut reader, format) = JsonReader::open(path)?;
     emit_root_wrapper_warning(&format, None);
     if let JsonFormat::RootWrapper(keys) = &format {
         if keys.len() > 1 {
@@ -343,8 +370,17 @@ pub fn run_inspect(
             );
         }
     }
-    let (rows_scanned, sampled_objects) =
-        scan_objects_with_limit(reader, &mut registry, &config.root_table, limit)?;
+    let mut sampled_objects: Vec<Value> = Vec::new();
+    let rows_scanned = if limit == 0 {
+        0
+    } else {
+        read_rows(&mut reader, None, &Progress::NONE, |_, key, mut bytes| {
+            let obj = root_object(&mut bytes)?;
+            registry.observe_root(key.as_deref().unwrap_or(&config.root_table), &obj);
+            sampled_objects.push(Value::Object(obj));
+            Ok(sampled_objects.len() < limit)
+        })?
+    };
     let anomaly_count = registry.anomaly_iter().count();
     let schemas = registry.finalize();
     Ok(InspectResult {
@@ -367,36 +403,6 @@ fn build_inspect_registry(config: &Pass1Config) -> SchemaRegistry {
         group_floor: 0.01,
         disabled_strategies: HashSet::from([StrategyName::Sibling]),
     })
-}
-
-fn scan_objects_with_limit(
-    mut reader: JsonReader,
-    registry: &mut SchemaRegistry,
-    root_table: &str,
-    limit: usize,
-) -> Result<(u64, Vec<Value>)> {
-    let mut rows_scanned = 0u64;
-    let mut sampled_objects: Vec<Value> = Vec::new();
-    while rows_scanned < limit as u64 {
-        let value = match reader.next() {
-            None => break,
-            Some(item) => item?,
-        };
-        let effective_root = reader.current_key().unwrap_or(root_table);
-        match value {
-            Value::Object(ref obj) => {
-                registry.observe_root(effective_root, obj);
-                rows_scanned += 1;
-                sampled_objects.push(Value::Object(obj.clone()));
-            }
-            other => {
-                return Err(crate::error::J2sError::InvalidInput(format!(
-                    "Expected JSON object at root level, found: {other}"
-                )))
-            }
-        }
-    }
-    Ok((rows_scanned, sampled_objects))
 }
 
 /// Clamp `requested` workers to the number of logical CPUs available.
@@ -456,8 +462,12 @@ pub fn run_parallel_before_split(
     let worker_handles = spawn_worker_threads(rx, config, num_workers);
 
     let mut sampler = RowSampler::new(total_bytes);
-    let (total_rows, reader_err, format) =
-        read_and_dispatch(path, tx, progress.as_ref(), ptx, total_bytes, &mut sampler)?;
+    let reading = Progress {
+        bar: progress.as_ref(),
+        tx: ptx,
+        total_bytes,
+    };
+    let (total_rows, reader_err, format) = read_and_dispatch(path, tx, &reading, &mut sampler)?;
 
     let (merged, worker_err) = join_and_merge_workers(worker_handles, config);
 
@@ -470,7 +480,6 @@ pub fn run_parallel_before_split(
         return Err(e);
     }
 
-    flush_final_progress(ptx, total_rows, total_bytes, total_bytes);
     eprintln!(
         "Pass 1 complete (parallel, {num_workers} workers): {total_rows} rows, building schema..."
     );
@@ -500,19 +509,7 @@ fn spawn_worker_threads(
                 while let Ok((row, key, mut bytes)) = rx.recv() {
                     let root = key.as_deref().unwrap_or(&fallback_root);
                     // simd_json mutates the slice in-place (zero-copy parsing); bytes is owned here.
-                    match simd_json::from_slice::<serde_json::Value>(&mut bytes) {
-                        Ok(serde_json::Value::Object(obj)) => reg.observe_row(row, root, &obj),
-                        Ok(other) => {
-                            return Err(crate::error::J2sError::InvalidInput(format!(
-                                "Expected JSON object at root level, found: {other}"
-                            )))
-                        }
-                        Err(e) => {
-                            return Err(crate::error::J2sError::InvalidInput(format!(
-                                "JSON parse error in worker: {e}"
-                            )))
-                        }
-                    }
+                    reg.observe_row(row, root, &root_object(&mut bytes)?);
                 }
                 Ok(reg)
             })
@@ -532,54 +529,24 @@ fn spawn_worker_threads(
 fn read_and_dispatch(
     path: &Path,
     tx: crossbeam_channel::Sender<(u64, Option<String>, Vec<u8>)>,
-    progress: Option<&ProgressTracker>,
-    progress_tx: Option<&ProgressTx>,
-    total_bytes: u64,
+    progress: &Progress<'_>,
     sampler: &mut RowSampler,
 ) -> Result<(u64, Option<crate::error::J2sError>, JsonFormat)> {
-    const PROGRESS_INTERVAL: u64 = 1_000;
-    send_log(progress_tx, "Detecting JSON format…".to_string());
+    send_log(progress.tx, "Detecting JSON format…".to_string());
     let (mut reader, format) = JsonReader::open(path)?;
-    emit_root_wrapper_warning(&format, progress_tx);
-    let mut total_rows = 0u64;
-    let mut reader_err: Option<crate::error::J2sError> = None;
-
-    while let Some(item) = reader.next_raw() {
-        match item {
-            Ok(bytes) => {
-                let key = reader.current_key().map(str::to_string);
-                // the reading thread picks the sampled rows: the same sample whatever the number of workers
-                let end = reader.bytes_read();
-                if sampler.wants(end) {
-                    sampler.keep(end, key.clone(), bytes.clone());
-                }
-                // the row index lets the merge put the columns back in the order of the file (#90)
-                if tx.send((total_rows, key, bytes)).is_err() {
-                    break;
-                } // all workers died
-                total_rows += 1;
-            }
-            Err(e) => {
-                reader_err = Some(e);
-                break;
-            }
-        }
-        if let Some(bar) = progress {
-            bar.inc_rows(1);
-            bar.set_bytes(reader.bytes_read());
-        }
-        if let Some(tx_prog) = progress_tx {
-            if total_rows.is_multiple_of(PROGRESS_INTERVAL) {
-                let _ = tx_prog.send(ProgressEvent::Pass1Progress {
-                    rows_scanned: total_rows,
-                    bytes_read: reader.bytes_read(),
-                    total_bytes,
-                });
-            }
-        }
-    }
+    emit_root_wrapper_warning(&format, progress.tx);
+    let mut sent = 0u64;
+    // the row index lets the merge put the columns back in the order of the file (#90); a failed send means every
+    // worker died, and their error comes out of the join
+    let read = read_rows(&mut reader, Some(sampler), progress, |row, key, bytes| {
+        sent = row + 1;
+        Ok(tx.send((row, key, bytes)).is_ok())
+    });
     // tx dropped here — signals workers that reading is done.
-    Ok((total_rows, reader_err, format))
+    Ok(match read {
+        Ok(rows) => (rows, None, format),
+        Err(e) => (sent, Some(e), format),
+    })
 }
 
 /// Join all worker threads and merge their `SchemaRegistry` results.
@@ -820,6 +787,78 @@ mod tests {
                 "column {c}"
             );
         }
+    }
+
+    /// 2 000 rows of a dense table of 24 columns, as an indented JSON array: a row is longer as read than as compact JSON.
+    fn indented_file() -> tempfile::NamedTempFile {
+        use std::io::Write;
+        let rows: Vec<Value> = (0..2_000_u32)
+            .map(|i| {
+                Value::Object(
+                    (0..24)
+                        .map(|c| {
+                            (
+                                format!("k{c:02}"),
+                                serde_json::json!(format!("v{}", (i + c) % 7)),
+                            )
+                        })
+                        .collect(),
+                )
+            })
+            .collect();
+        let mut f = tempfile::NamedTempFile::new().unwrap();
+        write!(f, "{}", serde_json::to_string_pretty(&rows).unwrap()).unwrap();
+        f
+    }
+
+    #[test]
+    fn the_sample_keeps_the_rows_as_read_whatever_the_number_of_workers() {
+        // #110: one read loop; the sequential run kept the row rewritten as compact JSON, the parallel one the bytes
+        // read, so the byte budget was reached at other rows
+        let f = indented_file();
+        let mut sampler = RowSampler::with_budgets(file_size(f.path()).unwrap(), 2_000, 40_000);
+        let (mut reader, _) = JsonReader::open(f.path()).unwrap();
+        let rows = read_rows(
+            &mut reader,
+            Some(&mut sampler),
+            &Progress::NONE,
+            |_, _, _| Ok(true),
+        )
+        .unwrap();
+        assert_eq!(rows, 2_000);
+        let kept = sampler.into_rows();
+        assert!(
+            kept.iter().all(|r| r.bytes.contains(&b'\n')),
+            "the rows as read, indented"
+        );
+        assert!(kept.len() < 2_000, "the byte budget halved the sample");
+
+        let config = Pass1Config {
+            num_workers: Some(4),
+            ..run_config_for("users")
+        };
+        let (one, four) = (
+            run(f.path(), &config, None).unwrap(),
+            run_parallel(f.path(), &config, None).unwrap(),
+        );
+        let (a, b) = (&one.samples[0], &four.samples[0]);
+        assert_eq!(a.sample.presence.rows(), b.sample.presence.rows());
+        for c in 0..24 {
+            assert_eq!(
+                a.sample.values.vocabulary(c),
+                b.sample.values.vocabulary(c),
+                "column {c}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_inspection_stops_at_its_limit_and_a_zero_limit_reads_nothing() {
+        let f = indented_file();
+        let config = run_config_for("users");
+        assert_eq!(run_inspect(f.path(), &config, 3).unwrap().rows_scanned, 3);
+        let none = run_inspect(f.path(), &config, 0).unwrap();
+        assert_eq!((none.rows_scanned, none.sampled_objects.len()), (0, 0));
     }
 
     /// #90: the columns come in the order of the file whatever the number of workers, so two runs give the same DDL.
