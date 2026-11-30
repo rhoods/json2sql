@@ -23,6 +23,7 @@
 //! - fn `confirmed_grids` — la section `suffix_columns` de chaque table dont la grille s'applique (#243).
 //! - fn `toml_grid_tables` — tables dont le TOML décide déjà la forme : `suffix_columns`, `prefix_columns`, `strategy` ou ses propres `column_groups`.
 //! - fn `apply_auto_groups` — groupes automatiques des tables voulues, proposés sur la vue au plancher et appliqués avant le split (#238).
+//! - fn `group_proposals` — propositions des groupes automatiques sur la vue au plancher, avec l'échantillon de la Pass 1 : la même règle pour l'import et pour `--suggest` (#152).
 //! - fn `drop_column_less_groups` — retire les groupes que le split laisserait sans colonne (larges, aucune clé stable) : leurs clés vont au `_wide` de la table (#238).
 //! - fn `confirmed_config` — la config `column_groups` des groupes confirmés d'une liste de propositions.
 //! - fn `signals_of` — signaux de données d'une table depuis son échantillon du Pass 1, ou la raison de leur absence.
@@ -75,13 +76,13 @@ pub fn name_proposals(
 
 /// The data signals of `table` from its Pass 1 sample, or why there are none: no sample, a sample whose columns are
 /// not the table's (they changed since Pass 1), or no sampled row with the table's object.
-fn signals_of(
+pub(super) fn signals_of(
     table: &TableSchema,
     samples: &[StoredSample],
 ) -> std::result::Result<DataSignals, String> {
     let Some(stored) = samples.iter().find(|s| s.table == table.name) else {
         return Err(
-            "no Pass 1 sample of this table (under an array of objects, or an older snapshot)"
+            "no Pass 1 sample of this table (under an array of objects, an older snapshot, or --limit 0)"
                 .to_string(),
         );
     };
@@ -188,9 +189,8 @@ pub fn split_with_groups(
     (overflow, warnings)
 }
 
-/// The automatic groups of the tables `wanted` keeps, proposed on [`group_view`] and applied to `schemas` before its
-/// split; the statistics of the columns that move go with them. A table past `MAX_COLUMNS` keys is left to the split,
-/// with a warning.
+/// The automatic groups of the tables `wanted` keeps, proposed on [`group_view`] ([`group_proposals`]) and applied to
+/// `schemas` before its split; the statistics of the columns that move go with them.
 fn apply_auto_groups(
     schemas: &mut Vec<TableSchema>,
     stats: &mut Vec<ColumnStats>,
@@ -199,6 +199,28 @@ fn apply_auto_groups(
     wanted: impl Fn(&TableSchema) -> bool,
 ) -> Vec<ConfigWarning> {
     let view = group_view(schemas, stats, registry);
+    let (proposals, mut warnings) = group_proposals(&view, stats, samples, registry, wanted);
+    // Neither fails but on a hand-edited snapshot (a table past MAX_COLUMNS, a group table with other columns):
+    // the split alone then, as without groups.
+    match proposals.and_then(|p| apply_column_groups(schemas, &confirmed_config(&p))) {
+        Ok(applied) => warnings.extend(applied),
+        Err(e) => eprintln!("WARNING: column groups not applied: {e}"),
+    }
+    crate::schema::column_groups::reindex_stats(schemas, stats);
+    warnings
+}
+
+/// The proposals of the automatic groups on `view` ([`group_view`]) for the tables `wanted` keeps, with the Pass 1
+/// `samples`, without the groups the split would leave without a column: what the import applies and what
+/// `--suggest` reports (#152), from one rule. A table past `MAX_COLUMNS` keys is left out, with a warning; so are the
+/// fusions the data signals, off, could not confirm (#155).
+pub(super) fn group_proposals(
+    view: &[TableSchema],
+    stats: &[ColumnStats],
+    samples: &[StoredSample],
+    registry: &RegistryConfig,
+    wanted: impl Fn(&TableSchema) -> bool,
+) -> (Result<Vec<TableProposal>>, Vec<ConfigWarning>) {
     let fits = |t: &TableSchema| t.data_columns().count() <= MAX_COLUMNS;
     let mut warnings: Vec<ConfigWarning> = view
         .iter()
@@ -208,18 +230,12 @@ fn apply_auto_groups(
             keys: t.data_columns().count(),
         })
         .collect();
-    // Neither fails but on a hand-edited snapshot (a table past MAX_COLUMNS, a group table with other columns):
-    // the split alone then, as without groups.
-    match name_proposals(&view, samples, |t| wanted(t) && fits(t)).and_then(|mut proposals| {
+    let proposals = name_proposals(view, samples, |t| wanted(t) && fits(t)).map(|mut proposals| {
         warnings.extend(proposals.iter().filter_map(unconfirmed_fusions));
-        drop_column_less_groups(&mut proposals, &view, stats, registry);
-        apply_column_groups(schemas, &confirmed_config(&proposals))
-    }) {
-        Ok(applied) => warnings.extend(applied),
-        Err(e) => eprintln!("WARNING: column groups not applied: {e}"),
-    }
-    crate::schema::column_groups::reindex_stats(schemas, stats);
-    warnings
+        drop_column_less_groups(&mut proposals, view, stats, registry);
+        proposals
+    });
+    (proposals, warnings)
 }
 
 /// Applies the suffix grids of the wide tables that the Pass 1 sample confirms over enough bases (#243,
@@ -228,7 +244,7 @@ fn apply_auto_groups(
 /// same checks (never at the root, #172), `_pivot` name and statistics. A table without a sample, or whose TOML section
 /// decides its shape ([`toml_grid_tables`]), keeps its grid proposed only. Fails nothing: an error leaves the tables as
 /// they were, with a message.
-fn apply_confirmed_grids(
+pub(super) fn apply_confirmed_grids(
     schemas: &mut Vec<TableSchema>,
     stats: &mut Vec<ColumnStats>,
     samples: &[StoredSample],
@@ -287,7 +303,7 @@ fn confirmed_grids(
 /// The tables whose TOML section already decides their shape: a grid of its own (`suffix_columns`, `prefix_columns`),
 /// a `strategy` or its own `column_groups` (or `{}`); `"auto"` asks for the automatic shape. The automatic grid leaves
 /// them alone (#243).
-fn toml_grid_tables(config: &SchemaConfig) -> HashSet<String> {
+pub(super) fn toml_grid_tables(config: &SchemaConfig) -> HashSet<String> {
     const KEYS: [&str; 3] = ["suffix_columns", "prefix_columns", "strategy"];
     let (mut owned, _) = toml_group_tables(config);
     owned.extend(

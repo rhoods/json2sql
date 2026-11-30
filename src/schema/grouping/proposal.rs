@@ -500,7 +500,7 @@ fn ungrouped_columns(groups: &[Group], count: usize) -> Vec<usize> {
 }
 
 /// What the report says about the data signals.
-fn data_status(data: std::result::Result<&DataSignals, &str>) -> DataStatus {
+pub(super) fn data_status(data: std::result::Result<&DataSignals, &str>) -> DataStatus {
     match data {
         Ok(signals) => DataStatus::On {
             rows: signals.rows(),

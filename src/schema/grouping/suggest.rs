@@ -1,10 +1,10 @@
 //! The `--suggest` run on a finalized schema (#78, T1e): propose a split for every table that can take one.
 //!
 //! A table is eligible when its effective strategy is `Columns` or `AutoSplit` and it has at least
-//! [`MIN_TABLE_COLUMNS`] data columns (a number of its own, not the wide-table threshold). All the eligible tables
-//! are analysed in one run, from ONE reread of the input: the sampler reads every table from the same sampled
-//! rows. The data signals need a table reachable through objects only from its root rows; under an array, or with
-//! an unknown root row count, a table is proposed from its names alone and the report says why. Columns are read
+//! [`MIN_TABLE_COLUMNS`] data columns (a number of its own, not the wide-table threshold). The proposals follow the
+//! rule of the automatic groups (`auto.rs`, #152): the same view (`group_view`), the same Pass 1 sample, the grids
+//! the sample confirms first; the input is not read again. A table without a sample (under an array, an older
+//! snapshot, `--limit 0`) is proposed from its names alone and the report says why. Pass 1 reads the columns
 //! like Pass 2 does (`push_data_col`): through `flatten_sources` when the column was inlined from a child, else by
 //! its original name. Both the sample and the proposal take a table's columns sorted by name, so that the proposal
 //! does not depend on the order Pass 1 gave them (it varies with several workers, #90) and the signals of a column
@@ -15,14 +15,14 @@
 //!
 //! Fonctions :
 //! - struct `Suggestion` — les tables analysées, le TOML et le rapport.
-//! - fn `suggest` — propose un découpage pour chaque table éligible du schéma finalisé : échantillon, propositions, sorties.
+//! - fn `suggest` — propose un découpage pour chaque table éligible, par la règle des groupes automatiques et l'échantillon de la Pass 1 (#152) : grilles, propositions, sorties.
+//! - fn `proposals_after_grids` — les propositions de groupes sur une copie du schéma où les grilles confirmées sont appliquées d'abord, comme à l'import.
+//! - fn `grids_found` — la grille de chaque table éligible avant toute application, et si l'import l'applique (#243).
+//! - fn `grid_candidates` — les tables éligibles dont `--suggest` cherche la grille, sans celles qu'une config a déjà découpées.
+//! - fn `grid_only` — la proposition sans groupe d'une table éligible que les groupes ne prennent pas (pivotée par le split, ou trop étroite après sa grille), pour le rapport.
 //! - fn `proposal_for` — proposition d'une table, à partir de ses colonnes et de ses signaux de données.
 //! - fn `suffix_grid` — la grille que forment les clés d'une table, sans ses suffixes alternatifs (#199) : proposée (#200, T8), appliquée seule quand l'échantillon la confirme sur assez de bases (#243).
 //! - fn `alternatives_left_out` — la grille sans les suffixes alternatifs que trouve l'échantillon (#199).
-//! - fn `most_frequent_columns` — une table réduite à ses `MAX_COLUMNS` clés les plus fréquentes quand elle en a plus (#200).
-//! - struct `ReadPlan` — où lire une table : chemin vers son objet, s'il est atteignable, et chemins de ses colonnes.
-//! - fn `ReadPlan::target` — la cible de l'échantillonneur pour cette table, si son objet est atteignable.
-//! - fn `read_plans` — où lire chacune des tables.
 //! - fn `eligible` — vrai pour une table de stratégie `Columns` ou `AutoSplit` avec assez de colonnes de données.
 //! - fn `samples_of_rows` — échantillons gardés par le Pass 1 : présence et valeurs de chaque table éligible dans les lignes de sa racine (#91, phase 2).
 //! - fn `root_of` — table racine d'une table, en remontant ses parents.
@@ -31,27 +31,24 @@
 //! - fn `key_path` — chemin de clés d'une colonne dans l'objet de sa table, comme `push_data_col`.
 //! - fn `object_path` — pas à suivre depuis une ligne racine jusqu'aux objets de la table, si aucun tableau n'est traversé (tous les objets sœurs d'une table fusionnée, #238).
 //! - fn `ancestry` — la table et ses parents, la racine d'abord.
-//! - fn `samplable_root` — la table racine, si les signaux de données peuvent être calculés.
-//! - fn `data_signals` — signaux de données de chaque table en un seul passage, ou la raison pour laquelle ils sont éteints.
-//! - fn `signals_of` — signaux d'un échantillon, éteints s'il est vide.
-
-use std::path::Path;
 
 use super::embedding::StaticEmbedder;
 use std::collections::{HashMap, HashSet};
 
-use super::lexical::{LexicalParams, MAX_COLUMNS};
+use super::auto::{apply_confirmed_grids, group_proposals, signals_of, toml_grid_tables};
+use super::lexical::LexicalParams;
 use super::placement::placements;
 use super::proposal::TableProposal;
-use super::proposal::{avoid_taken_names, propose, ColumnName, DataSignals};
-use super::render::{to_markdown, to_toml};
-use super::sample::{
-    empty_sample, observe_row, sample_tables, SampleSource, SampleTarget, Step, StoredSample,
-    TableSample, DEFAULT_BUDGET,
+use super::proposal::{
+    avoid_taken_names, data_status, propose, ColumnName, DataSignals, DataStatus,
 };
+use super::render::{to_markdown, to_toml};
+use super::sample::{empty_sample, observe_row, SampleTarget, Step, StoredSample, TableSample};
 use super::suffixes::{split_alternatives, CheckedGrid};
 use super::values::RANK_SAMPLE;
 use crate::error::{J2sError, Result};
+use crate::schema::config::SchemaConfig;
+use crate::schema::registry::{group_view, sample_view, RegistryConfig};
 use crate::schema::stats::{observed_keys_by_table, ColumnStats};
 use crate::schema::suffix_detector::{
     build_suffix_schema_from_list, detect_suffix_schema, SUFFIX_MIN_COVERAGE,
@@ -66,28 +63,10 @@ pub const MIN_TABLE_COLUMNS: usize = 20;
 /// The data signals of a table, or why they are off.
 type Signals = std::result::Result<DataSignals, String>;
 
-/// Where to read one table in the input.
-struct ReadPlan {
-    /// Steps from a root row to the table's objects; `None` when an array lies on the way.
-    path: Option<Vec<Step>>,
-    /// One key path per data column.
-    columns: Vec<Vec<String>>,
-}
-
-impl ReadPlan {
-    /// What the sampler reads for this table; `None` when an array lies on the way.
-    fn target(&self) -> Option<SampleTarget<'_>> {
-        Some(SampleTarget {
-            path: self.path.as_ref()?,
-            columns: &self.columns,
-        })
-    }
-}
-
 /// The files of a suggestion.
 #[derive(Debug)]
 pub struct Suggestion {
-    /// The tables that were analysed, in schema order.
+    /// The tables that were analysed, by name (#152: the order of the automatic groups).
     pub tables: Vec<String>,
     /// The `column_groups` TOML, one section per table that got a group.
     pub toml: String,
@@ -95,50 +74,151 @@ pub struct Suggestion {
     pub report: String,
 }
 
-/// A proposal for every eligible table of the finalized `schemas`, from the rows of `input`; `limit` is
-/// `--limit`: only the first rows of the root table take part in the sample. With an `embedder`, the columns left
-/// in a table also get the two groups nearest to their name. The tables are not split yet (#200): a table of more
-/// than `MAX_COLUMNS` columns is proposed from its most frequent keys only, counted in the Pass 1 `stats`.
+/// A proposal for every eligible table of the finalized `schemas`, by the rule of the automatic groups (#152): the
+/// suffix grids the sample confirms applied first when `grids` (as the import does, #243), then the groups of
+/// [`group_proposals`] on [`group_view`], with the Pass 1 `samples` (none: the names alone, with the reason). The
+/// TOML is not changed: every table is proposed, except those it already split. `config` tells which tables decide
+/// their own grid. With an `embedder`, the columns left in a table also get the two groups nearest to their name.
+/// The input is not read again.
 ///
 /// # Errors
 /// No table is eligible. Problems with the data signals are not errors: they turn them off, with a reason.
 pub fn suggest(
     schemas: &[TableSchema],
     stats: &[ColumnStats],
-    input: &Path,
-    limit: Option<u64>,
+    samples: &[StoredSample],
+    config: Option<&SchemaConfig>,
+    registry: &RegistryConfig,
+    grids: bool,
     embedder: Option<&StaticEmbedder>,
 ) -> Result<Suggestion> {
-    let made: HashSet<&str> = schemas
-        .iter()
-        .flat_map(|s| s.column_groups.iter().map(String::as_str))
-        .collect();
-    let trimmed: Vec<TableSchema> = schemas
-        .iter()
-        .filter(|s| eligible(s) && !made.contains(s.name.as_str()))
-        .map(|t| most_frequent_columns(t, stats))
-        .collect();
-    if trimmed.is_empty() {
+    let view = group_view(schemas, stats, registry);
+    if !schemas.iter().chain(&view).any(eligible) {
         return Err(J2sError::InvalidInput(format!(
             "no table to split: it needs a Columns or AutoSplit strategy and at least {MIN_TABLE_COLUMNS} data columns"
         )));
     }
-    let tables: Vec<&TableSchema> = trimmed.iter().collect();
-    let signals = data_signals(schemas, &tables, input, limit);
-    let mut taken: HashSet<String> = schemas.iter().map(|s| s.name.clone()).collect();
-    let observed = observed_keys_by_table(stats);
-    let mut proposals = Vec::with_capacity(tables.len());
-    for (table, data) in tables.iter().zip(&signals) {
-        let mut proposal = proposal_for(table, data, embedder, &mut taken)?;
-        proposal.suffixes =
-            suffix_grid(table, observed.get(table.name.as_str()), data.as_ref().ok());
-        proposals.push(proposal);
+    let mut found = grids_found(schemas, &view, stats, samples, config, registry, grids);
+    let mut proposals = proposals_after_grids(schemas, stats, samples, config, registry, grids)?;
+    for proposal in &mut proposals {
+        proposal.suffixes = found
+            .remove(&proposal.table)
+            .map_or_default(|(grid, _)| grid);
+        if let Some(embedder) = embedder {
+            proposal.placements = placements(proposal, embedder);
+        }
     }
+    // The other eligible tables (pivoted by the split, or left too narrow by their grid) keep their line and their
+    // grid in the report, as before #152.
+    proposals.extend(found.into_iter().filter_map(|(table, (grid, data))| {
+        let table = schemas.iter().find(|t| t.name == table)?;
+        Some(grid_only(table, grid, data))
+    }));
+    proposals.sort_by(|a, b| a.table.cmp(&b.table));
     Ok(Suggestion {
-        tables: tables.iter().map(|t| t.name.clone()).collect(),
+        tables: proposals.iter().map(|p| p.table.clone()).collect(),
         toml: to_toml(&proposals),
         report: to_markdown(&proposals),
     })
+}
+
+/// The group proposals of [`group_proposals`] on a copy of `schemas` where the grids the sample confirms are applied
+/// first when `grids`, as the import does (#243); their warnings are printed.
+fn proposals_after_grids(
+    schemas: &[TableSchema],
+    stats: &[ColumnStats],
+    samples: &[StoredSample],
+    config: Option<&SchemaConfig>,
+    registry: &RegistryConfig,
+    grids: bool,
+) -> Result<Vec<TableProposal>> {
+    let (mut after, mut after_stats) = (schemas.to_vec(), stats.to_vec());
+    if grids {
+        apply_confirmed_grids(&mut after, &mut after_stats, samples, config, registry);
+    }
+    let view = group_view(&after, &after_stats, registry);
+    let (proposals, warnings) = group_proposals(&view, &after_stats, samples, registry, |_| true);
+    for w in warnings {
+        eprintln!("WARNING: {}", w.to_message());
+    }
+    proposals
+}
+
+/// The suffix grid of each eligible table of the pre-split `schemas`, before any is applied, as `--suggest` always
+/// looked for them (#200): on its table of [`group_view`] with the Pass 1 sample when the view keeps it eligible; when
+/// the view pivots it (one type of values), on its cut of [`sample_view`], which Pass 1 samples too; on the pre-split
+/// table from its names alone without either (an older snapshot). `applies`
+/// only for the grids the import applies: `grids`, not decided by the TOML, still `Columns` and eligible in the view.
+fn grids_found(
+    schemas: &[TableSchema],
+    view: &[TableSchema],
+    stats: &[ColumnStats],
+    samples: &[StoredSample],
+    config: Option<&SchemaConfig>,
+    registry: &RegistryConfig,
+    grids: bool,
+) -> HashMap<String, (CheckedGrid, DataStatus)> {
+    let owned = config.map_or_default(toml_grid_tables);
+    let observed = observed_keys_by_table(stats);
+    let cuts = sample_view(schemas, stats, registry);
+    grid_candidates(schemas)
+        .map(|pre| {
+            let in_view = view
+                .iter()
+                .find(|t| t.name == pre.name)
+                .filter(|t| eligible(t));
+            // a table the split pivots is sampled cut to its keys above the floor (#152)
+            let cut = cuts
+                .iter()
+                .find(|t| t.name == pre.name)
+                .filter(|t| eligible(t));
+            let table = in_view.or(cut).unwrap_or(pre);
+            let data = signals_of(table, samples);
+            let seen = data_status(data.as_ref().map_err(String::as_str));
+            let mut grid =
+                suffix_grid(table, observed.get(table.name.as_str()), data.as_ref().ok());
+            grid.applies &= grids
+                && in_view.is_some()
+                && matches!(pre.inferred_strategy, InferredStrategy::Columns)
+                && !owned.contains(&pre.name);
+            (pre.name.clone(), (grid, seen))
+        })
+        .collect()
+}
+
+/// The eligible tables of `schemas` whose grid `--suggest` looks for: as [`name_proposals`](super::auto::name_proposals),
+/// not a table a config already split, nor its group tables.
+fn grid_candidates(schemas: &[TableSchema]) -> impl Iterator<Item = &TableSchema> {
+    let made: HashSet<&str> = schemas
+        .iter()
+        .flat_map(|s| s.column_groups.iter().map(String::as_str))
+        .collect();
+    schemas.iter().filter(move |t| {
+        eligible(t) && t.column_groups.is_empty() && !made.contains(t.name.as_str())
+    })
+}
+
+/// The proposal of a table with its grid and no group, for the report: its columns, and what its data signals saw.
+fn grid_only(table: &TableSchema, grid: CheckedGrid, data: DataStatus) -> TableProposal {
+    let columns: Vec<ColumnName> = data_columns_by_name(table)
+        .into_iter()
+        .map(|c| ColumnName {
+            name: c.name.clone(),
+            original: c.original_name.clone(),
+        })
+        .collect();
+    TableProposal {
+        table: table.name.clone(),
+        ungrouped: (0..columns.len()).collect(),
+        columns,
+        stems: Vec::new(),
+        groups: Vec::new(),
+        families: Vec::new(),
+        data,
+        placements: Vec::new(),
+        attachments: Vec::new(),
+        suffixes: grid,
+    }
 }
 
 /// The proposal for one table: its columns, its data signals or why they are off, groups named so that their tables
@@ -168,38 +248,6 @@ pub(super) fn proposal_for(
         proposal.placements = placements(&proposal, embedder);
     }
     Ok(proposal)
-}
-
-/// `table` with only its `MAX_COLUMNS` most frequent data columns when it has more: the lexical grouping is cubic in
-/// the number of columns. The other keys stay out of the proposal; the split sends them to the key/value table.
-fn most_frequent_columns(table: &TableSchema, stats: &[ColumnStats]) -> TableSchema {
-    let count = table.data_columns().count();
-    if count <= MAX_COLUMNS {
-        return table.clone();
-    }
-    let seen: HashMap<&str, u64> = stats
-        .iter()
-        .filter(|s| s.table_name == table.name)
-        .map(|s| (s.original_name.as_str(), s.total_count))
-        .collect();
-    let mut ranked: Vec<&ColumnSchema> = table.data_columns().collect();
-    // A stable sort: keys seen as often keep the table's order.
-    ranked.sort_by_key(|c| {
-        std::cmp::Reverse(seen.get(c.original_name.as_str()).copied().unwrap_or(0))
-    });
-    let kept: HashSet<&str> = ranked[..MAX_COLUMNS]
-        .iter()
-        .map(|c| c.name.as_str())
-        .collect();
-    eprintln!(
-        "  {}: {count} columns, only its {MAX_COLUMNS} most frequent keys are proposed in groups",
-        table.name
-    );
-    let mut trimmed = table.clone();
-    trimmed
-        .columns
-        .retain(|c| c.is_generated || kept.contains(c.name.as_str()));
-    trimmed
 }
 
 /// The suffixes of the grid the keys of `table` form, read from its Pass 1 keys; none at the root, where the TOML
@@ -441,123 +489,42 @@ fn ancestry<'s>(
     Some(chain)
 }
 
-/// The root table, when the data signals can be computed at all: its row count is known and `--limit` is not 0.
-fn samplable_root(
-    schemas: &[TableSchema],
-    limit: Option<u64>,
-) -> std::result::Result<&TableSchema, String> {
-    let root = schemas
-        .iter()
-        .find(|s| s.is_root())
-        .ok_or("the root table is not in the schema")?;
-    if root.row_count == 0 {
-        return Err("unknown root row count (schema snapshot without row counts)".to_string());
-    }
-    if limit == Some(0) {
-        return Err("--limit 0 leaves no row to sample".to_string());
-    }
-    Ok(root)
-}
-
-/// The data signals of each table, in the order of `tables`, from ONE sample of `input`; or why they are off.
-fn data_signals(
-    schemas: &[TableSchema],
-    tables: &[&TableSchema],
-    input: &Path,
-    limit: Option<u64>,
-) -> Vec<Signals> {
-    let root = match samplable_root(schemas, limit) {
-        Ok(root) => root,
-        Err(reason) => return tables.iter().map(|_| Err(reason.clone())).collect(),
-    };
-    let plans = read_plans(schemas, tables);
-    let targets: Vec<SampleTarget<'_>> = plans.iter().filter_map(ReadPlan::target).collect();
-    let source = SampleSource {
-        input,
-        root: &root.path[0],
-        root_rows: root.row_count,
-        limit,
-        budget: DEFAULT_BUDGET,
-    };
-    // The samples come in the order of the targets, which are the readable tables in order.
-    let mut samples = sample_tables(&source, &targets)
-        .map(Vec::into_iter)
-        .map_err(|e| e.to_string());
-    plans
-        .iter()
-        .map(|plan| match (&plan.path, &mut samples) {
-            (None, _) => {
-                Err("the table lies under an array: its rows cannot be sampled".to_string())
-            }
-            (Some(_), Err(reason)) => Err(reason.clone()),
-            (Some(_), Ok(next)) => signals_of(next.next()),
-        })
-        .collect()
-}
-
-/// Where to read each of `tables`.
-fn read_plans(schemas: &[TableSchema], tables: &[&TableSchema]) -> Vec<ReadPlan> {
-    tables
-        .iter()
-        .map(|table| ReadPlan {
-            path: object_path(schemas, table),
-            columns: data_columns_by_name(table)
-                .into_iter()
-                .map(|c| key_path(table, c))
-                .collect(),
-        })
-        .collect()
-}
-
-/// The signals of a sample, off when no sampled row held the table's object.
-fn signals_of(sample: Option<TableSample>) -> Signals {
-    match sample {
-        Some(sample) if sample.presence.rows() > 0 => Ok(DataSignals::new(&sample)),
-        _ => Err("no sampled row holds the table's object".to_string()),
-    }
-}
-
 #[cfg(test)]
 #[cfg_attr(test, allow(clippy::disallowed_methods))]
 mod tests {
     use std::io::Write;
+    use std::path::Path;
 
     use serde_json::{json, Value};
 
     use super::*;
     use crate::schema::type_tracker::PgType;
 
-    /// Past `MAX_COLUMNS` columns, the proposal keeps the most frequent keys; the rarest stay out (#200).
-    #[test]
-    fn a_table_past_the_lexical_limit_keeps_its_most_frequent_keys() {
-        let mut table = TableSchema::new("t".to_string(), vec!["t".to_string()], 0);
-        let mut stats = Vec::new();
-        for i in 0..MAX_COLUMNS + 2 {
-            let key = format!("k{i}");
-            table
-                .columns
-                .push(ColumnSchema::data(&key, PgType::Text, false));
-            stats.push(ColumnStats {
-                table_name: "t".to_string(),
-                column_name: key.clone(),
-                original_name: key,
-                pg_type: PgType::Text,
-                total_count: if i < 2 { 1 } else { 5 },
-                null_count: 0,
-                type_histogram: Vec::new(),
-            });
-        }
-        let trimmed = most_frequent_columns(&table, &stats);
-        let names: Vec<&str> = trimmed.data_columns().map(|c| c.name.as_str()).collect();
-        assert_eq!(names.len(), MAX_COLUMNS);
-        assert_eq!(
-            names[0], "k2",
-            "the two rare keys are left out, the order kept"
-        );
+    fn run(schemas: &[TableSchema], input: &Path, limit: Option<u64>) -> Result<Suggestion> {
+        run_with(schemas, input, limit, None)
     }
 
-    fn run(schemas: &[TableSchema], input: &Path, limit: Option<u64>) -> Result<Suggestion> {
-        suggest(schemas, &[], input, limit, None)
+    /// `--suggest` on `schemas` with the sample Pass 1 keeps of the rows of `input` (#152): none for a missing input
+    /// or `--limit 0`, as the pipeline passes it.
+    fn run_with(
+        schemas: &[TableSchema],
+        input: &Path,
+        limit: Option<u64>,
+        embedder: Option<&StaticEmbedder>,
+    ) -> Result<Suggestion> {
+        let rows: Vec<(Option<String>, Value)> =
+            std::fs::read_to_string(input).ok().map_or_default(|text| {
+                text.lines()
+                    .map(|l| (None, serde_json::from_str(l).unwrap()))
+                    .collect()
+            });
+        let samples = if limit == Some(0) {
+            Vec::new()
+        } else {
+            samples_of_rows(schemas, rows.iter().cloned(), rows.len())
+        };
+        let registry = RegistryConfig::default();
+        suggest(schemas, &[], &samples, None, &registry, true, embedder)
     }
 
     const KIWI: [&str; 6] = ["kiwi_a", "kiwi_b", "kiwi_c", "kiwi_d", "kiwi_e", "kiwi_f"];
@@ -653,12 +620,12 @@ mod tests {
     }
 
     #[test]
-    fn every_eligible_table_is_proposed_from_one_read_of_the_file() {
+    fn every_eligible_table_is_proposed_from_the_sample_of_pass_1() {
         let mut schemas = schemas(60, ChildKind::Object);
         schemas.push(wide_child("more", ChildKind::Object));
         let f = jsonl(60);
         let s = run(&schemas, f.path(), None).unwrap();
-        assert_eq!(s.tables, ["items_props", "items_more"]);
+        assert_eq!(s.tables, ["items_more", "items_props"]);
         let toml = parsed(&s.toml);
         for table in &s.tables {
             let groups = toml[table.as_str()]["column_groups"].as_table().unwrap();
@@ -688,12 +655,12 @@ mod tests {
             report.find("Table `items_props`").unwrap(),
             report.find("Table `items_more`").unwrap(),
         );
-        assert!(props < more, "{report}");
+        assert!(more < props, "by name, as the import: {report}");
         assert!(
-            report[props..more].contains("on, 60 rows sampled"),
+            report[more..props].contains("on, 30 rows sampled"),
             "{report}"
         );
-        assert!(report[more..].contains("on, 30 rows sampled"), "{report}");
+        assert!(report[props..].contains("on, 60 rows sampled"), "{report}");
     }
 
     #[test]
@@ -736,9 +703,9 @@ mod tests {
         ]);
         let f = jsonl(60);
         let schemas = schemas(60, ChildKind::Object);
-        let plain = suggest(&schemas, &[], f.path(), None, None).unwrap().report;
+        let plain = run(&schemas, f.path(), None).unwrap().report;
         assert!(!plain.contains("Where the other columns"), "{plain}");
-        let report = suggest(&schemas, &[], f.path(), None, Some(&embedder))
+        let report = run_with(&schemas, f.path(), None, Some(&embedder))
             .unwrap()
             .report;
         assert!(
@@ -772,7 +739,8 @@ mod tests {
     }
 
     #[test]
-    fn a_group_table_that_a_config_already_made_is_not_proposed_again() {
+    fn a_table_a_config_already_split_and_its_group_tables_are_not_proposed_again() {
+        // #152: as the automatic groups, which never split a table twice
         let mut schemas = schemas(60, ChildKind::Object);
         let mut group = table(
             "items_props_kiwi",
@@ -787,11 +755,7 @@ mod tests {
             .push("items_props_kiwi".to_string());
         schemas.push(group);
         let s = run(&schemas, jsonl(60).path(), None).unwrap();
-        assert_eq!(
-            s.tables,
-            ["items_props"],
-            "its columns are read from the parent's object, not from its own path"
-        );
+        assert_eq!(s.tables, Vec::<String>::new());
     }
 
     /// Two prefix families whose columns `i` and `i + 4` hold the same six values, then twelve fillers with values of
@@ -979,21 +943,7 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_root_row_count_turns_every_table_data_signals_off_and_says_why() {
-        let mut schemas = schemas(0, ChildKind::Object);
-        schemas.push(wide_child("more", ChildKind::Object));
-        let f = jsonl(60);
-        let s = run(&schemas, f.path(), None).unwrap();
-        assert_eq!(
-            s.report.matches("snapshot without row counts").count(),
-            2,
-            "{}",
-            s.report
-        );
-    }
-
-    #[test]
-    fn an_unreadable_input_turns_the_data_signals_off_with_the_reason_and_still_proposes() {
+    fn without_a_sample_the_data_signals_are_off_with_the_reason_and_the_names_still_propose() {
         let missing = Path::new("/nonexistent/dir/input.json");
         let s = run(&schemas(60, ChildKind::Object), missing, None).unwrap();
         assert!(s.report.contains("Data signals: off ("), "{}", s.report);
@@ -1011,17 +961,6 @@ mod tests {
         let s = run(&schemas(60, ChildKind::Object), f.path(), Some(0)).unwrap();
         assert!(
             s.report.contains("Data signals: off") && s.report.contains("--limit 0"),
-            "{}",
-            s.report
-        );
-    }
-
-    #[test]
-    fn a_limit_bounds_the_rows_of_every_table() {
-        let f = jsonl(60);
-        let s = run(&schemas(60, ChildKind::Object), f.path(), Some(25)).unwrap();
-        assert!(
-            s.report.contains("Data signals: on, 25 rows sampled"),
             "{}",
             s.report
         );

@@ -56,6 +56,8 @@ symbols:
   - SchemaRegistry::finalize_before_split
   - split_wide_tables
   - SchemaRegistry::split_view
+  - sample_view
+  - floor_cut
   - SchemaRegistry::collect_stats
   - SchemaFinalizer
   - SchemaObserver
@@ -105,8 +107,11 @@ de colonnes, #91). Elle ne décide rien elle-même : à la fin, `SchemaRegistry:
 la finalisation (`SchemaFinalizer` : noms, tables sœurs), qui produit les `TableSchema` **avant le split des tables
 larges** (#200). `run` et `run_parallel` coupent ensuite les tables larges (`split_wide_tables`) ; la CLI et l'IHM (#217) appellent
 `run_before_split` / `run_parallel_before_split` et ne coupent qu'après le TOML (et, en CLI, le snapshot). Les échantillons sont pris
-sur la vue des groupes (`SchemaRegistry::split_view`, `group_view`) : chaque table que le split couperait garde ses
+sur la vue des groupes (`SchemaRegistry::split_view`, `sample_view`) : chaque table que le split couperait garde ses
 clés au-dessus du plancher `group_floor`, celles que les groupes automatiques peuvent prendre avant le split (#238).
+Une table que le split pivote (valeurs d'un seul type) y est sa table d'avant le split, réduite à ses clés au-dessus
+du plancher (`floor_cut`, 2 000 au plus) : `--suggest` y vérifie la grille de suffixes sur les données sans relire le
+fichier (#152).
 
 `registry.rs` est la **frontière** : `SchemaRegistry` réunit l'observation (`SchemaObserver`) et la finalisation. Cette
 fiche le décrit comme point d'entrée ; ce qui se passe après `finalize_before_split` relève de la finalisation.
@@ -164,7 +169,7 @@ run_parallel
   ├─ spawn_worker_threads : N threads, un SchemaRegistry chacun, parse puis observe_root
   └─ join_and_merge_workers : SchemaRegistry::merge → TableEntry::merge → TypeTracker::merge
 
-build_pass1_result (les deux) : finalize_before_split, collect_stats, samples_of (sur split_view), noms tronqués, collisions
+build_pass1_result (les deux) : finalize_before_split, collect_stats, samples_of (sur split_view : sample_view), noms tronqués, collisions
   → Pass1Result, tables larges pas encore coupées
 
 run / run_parallel : le même, puis split (split_wide_tables, guard des 1 600 colonnes)

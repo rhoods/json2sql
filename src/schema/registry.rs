@@ -17,9 +17,11 @@
 //! - fn `SchemaRegistry::observe_row` — délègue à `SchemaObserver::observe_row` (Pass 1 parallèle, #90).
 //! - fn `SchemaRegistry::finalize` — `finalize_before_split`, puis le split d'après les stats, sans le guard 1600-colonnes.
 //! - fn `SchemaRegistry::finalize_before_split` — le schéma avant le split des tables larges (#200).
-//! - fn `SchemaRegistry::split_view` — la vue des groupes au seuil du registre, celle qu'échantillonne la Pass 1 (#200, #238).
+//! - fn `SchemaRegistry::split_view` — `sample_view` au seuil du registre, celle qu'échantillonne la Pass 1 (#200, #238, #152).
 //! - fn `SchemaRegistry::finalizer` — le `SchemaFinalizer` aux seuils du registre.
 //! - fn `group_view` — le schéma coupé comme si les clés stables étaient celles au-dessus du plancher des groupes : ce que voient les groupes automatiques (#238).
+//! - fn `sample_view` — les tables qu'échantillonne la Pass 1 : `group_view`, une table pivotée y étant sa table d'avant le split réduite au plancher (#152).
+//! - fn `floor_cut` — une table réduite à ses colonnes présentes dans au moins le plancher de ses lignes.
 //! - fn `split_wide_tables` — split des tables larges et guard 1600-colonnes, après les surcharges et les groupes (#200).
 //! - fn `SchemaRegistry::collect_stats` — délègue à `inspector::collect_stats`.
 //! - fn `SchemaRegistry::truncated_names` — accesseur des noms tronqués.
@@ -129,6 +131,54 @@ pub fn group_view(
     view
 }
 
+/// The tables the Pass 1 samples (#152): [`group_view`], where a table the split pivots (no data column left, its
+/// values of one type) is its pre-split table cut to its keys above `group_floor`, so that `--suggest` checks its suffix
+/// grid on data (#199) without reading the file again. A cut with more keys than the grouping reads stays a pivot.
+#[must_use]
+pub fn sample_view(
+    schemas: &[crate::schema::table_schema::TableSchema],
+    stats: &[ColumnStats],
+    config: &RegistryConfig,
+) -> Vec<crate::schema::table_schema::TableSchema> {
+    let mut view = group_view(schemas, stats, config);
+    for table in &mut view {
+        let Some(pre) = schemas.iter().find(|s| s.name == table.name) else {
+            continue;
+        };
+        let pivoted = table.data_columns().next().is_none()
+            && matches!(
+                pre.inferred_strategy,
+                crate::schema::table_schema::InferredStrategy::Columns
+            );
+        if let Some(cut) = pivoted
+            .then(|| floor_cut(pre, stats, config.group_floor))
+            .flatten()
+        {
+            *table = cut;
+        }
+    }
+    view
+}
+
+/// `table` with only its data columns present in at least `floor` of its rows; `None` past the columns the grouping
+/// reads (`MAX_COLUMNS`).
+fn floor_cut(
+    table: &crate::schema::table_schema::TableSchema,
+    stats: &[ColumnStats],
+    floor: f64,
+) -> Option<crate::schema::table_schema::TableSchema> {
+    let keys = crate::schema::finalizer::table_keys(table, stats);
+    #[allow(clippy::cast_precision_loss)] // row counts are far below 2^52
+    let rows = table.row_count.max(1) as f64;
+    let mut cut = table.clone();
+    cut.columns.retain(|c| {
+        #[allow(clippy::cast_precision_loss)]
+        let above = |k: &ColumnStats| k.total_count as f64 / rows >= floor;
+        c.is_generated || c.is_parent_fk || keys.get(&c.original_name).is_some_and(above)
+    });
+    (cut.data_columns().count() <= crate::schema::grouping::lexical::MAX_COLUMNS).then_some(cut)
+}
+
 pub fn split_wide_tables(
     schemas: &mut Vec<crate::schema::table_schema::TableSchema>,
     stats: &[ColumnStats],
@@ -184,7 +234,7 @@ impl SchemaRegistry {
         schemas: &[crate::schema::table_schema::TableSchema],
         stats: &[ColumnStats],
     ) -> Vec<crate::schema::table_schema::TableSchema> {
-        group_view(schemas, stats, &self.config)
+        sample_view(schemas, stats, &self.config)
     }
 
     fn finalizer(&self, apply_pg_guard: bool) -> SchemaFinalizer {

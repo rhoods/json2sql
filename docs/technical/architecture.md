@@ -50,7 +50,7 @@ Séquence de `run_pipeline()` :
 10. Sinon : se connecte à PostgreSQL, crée les tables, lance la Pass 2
 11. Affiche le résumé d'import et les anomalies
 
-Avec `--suggest` (incompatible avec `--group-columns`), `main.rs` appelle `pipeline::suggest_groups()` à la place : les étapes 1 à 5 (partagées via `finalized_schema()`, sans le split : les propositions voient toutes les clés, au plus les 2000 plus fréquentes d'une table), puis la proposition de découpage de toutes les tables larges, depuis un seul échantillon du fichier (`schema::grouping::suggest`), et, avec `--embedding-model`, les deux groupes les plus proches de chaque colonne laissée dans la table (`placement`) ; aucune base n'est touchée (#78).
+Avec `--suggest` (incompatible avec `--group-columns`), `main.rs` appelle `pipeline::suggest_groups()` à la place : les étapes 1 à 5 (partagées via `finalized_schema()`, sans le split), puis la proposition de découpage de toutes les tables larges par la règle des groupes automatiques, avec l'échantillon de la Pass 1, sans relire le fichier (`schema::grouping::suggest`, #152), et, avec `--embedding-model`, les deux groupes les plus proches de chaque colonne laissée dans la table (`placement`) ; aucune base n'est touchée (#78).
 
 ---
 
@@ -402,7 +402,7 @@ Application des stratégies de stockage wide sur les `TableSchema`.
 
 Façade publique (~200 lignes de code prod) qui délègue à `SchemaObserver` (observation), `SchemaFinalizer` (finalisation) et `inspector` (statistiques).
 
-- **`SchemaRegistry`** : agrège observer + finalizer et garde le `RegistryConfig` (#112). Expose `observe_root()`, `observe_row()`, `merge()`, `finalize()`, `finalize_before_split()`, `split_view()`, `collect_stats()`, `anomaly_iter()`, `truncated_names()`, `column_collisions()` ; `split_wide_tables()` coupe les tables larges après le TOML et les groupes
+- **`SchemaRegistry`** : agrège observer + finalizer et garde le `RegistryConfig` (#112). Expose `observe_root()`, `observe_row()`, `merge()`, `finalize()`, `finalize_before_split()`, `split_view()` (`sample_view` : la vue des groupes, une table pivotée y étant échantillonnée sur ses clés au-dessus du plancher, #152), `collect_stats()`, `anomaly_iter()`, `truncated_names()`, `column_collisions()` ; `split_wide_tables()` coupe les tables larges après le TOML et les groupes
 - Conservé pour la compatibilité de l'API publique — ne contient plus de logique métier
 
 ### `naming.rs`

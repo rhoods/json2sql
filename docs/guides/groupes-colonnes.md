@@ -60,7 +60,6 @@ symbols:
   - eligible
   - data_columns_by_name
   - key_path
-  - data_signals
   - samples_of_rows
   - samples_of
   - RowSampler
@@ -97,6 +96,12 @@ symbols:
   - to_toml
   - to_markdown
   - sample_tables
+  - group_proposals
+  - apply_auto_groups
+  - proposals_after_grids
+  - grids_found
+  - grid_only
+  - sample_view
   - observe_row
   - is_present
   - TableSample
@@ -171,7 +176,7 @@ plusieurs familles n'est confirmé que si un **signal de données** (tableau ci-
 | Règles d'un groupe appliqué | `apply_column_groups`, `judge`, `check_group`, `forbid_emptying`, `MIN_GROUP_COLUMNS` | non |
 | Nom des tables de groupe | `group_table_name` (`naming.rs`), `avoid_taken_names` | non |
 | Tables proposées | `eligible`, puis les filtres de `suggest` et de `name_proposals` (§ 3) | non |
-| Échantillon | Pass 1 : `samples_of_rows` ; `--suggest` : `sample_tables` ; stocké : `StoredSample` (§ 4) | non pour le snapshot |
+| Échantillon | Pass 1 : `samples_of_rows`, lu par l'import et par `--suggest` (#152) ; stocké : `StoredSample` (§ 4). `sample_tables` (relecture du fichier) ne sert plus qu'au bench `tests/bench_column_groups.rs` | non pour le snapshot |
 | IHM | cases de Strategy → `set_table_groups` (TOML du projet) ; `derive` → `split_with_groups` ; `display_schemas`, `grouped_tables`, `group_preview` (`overrides.rs`) | non |
 | Écriture en Pass 2 | `write_group_rows` (`insert.rs`) | non |
 | Stratégie qui accepte ou non les groupes | `TableSchema::takes_column_groups`, voir [ajouter-une-strategie.md](ajouter-une-strategie.md) | non |
@@ -212,10 +217,15 @@ CLI : post_process_schema (pipeline.rs)
        └─ split_wide_tables : le reste de chaque table et chaque table de groupe encore large et creuse, par
           fréquence seulement, chacun avec son _wide (Pass 2 : write_group_rows, rare_keys)
 
---suggest : suggest_groups → finalized_schema (sans le split : toutes les clés) → suggest (suggest.rs)
-  ├─ data_signals : relit le fichier (sample_tables, DEFAULT_BUDGET lignes à pas régulier)
-  ├─ proposal_for pour chaque table eligible (+ placements avec un modèle)
-  └─ Suggestion { toml: to_toml, report: to_markdown }
+--suggest : suggest_groups → finalized_schema (sans le split) → suggest (suggest.rs), avec l'échantillon de la
+  Pass 1 (aucun pour --limit 0), sans relire le fichier (#152)
+  ├─ grids_found : la grille de chaque table eligible d'avant le split, lue sur group_view, ou sur sample_view
+  │  pour une table que le split pivote (échantillonnée réduite au plancher) ; applies comme à l'import
+  ├─ proposals_after_grids : sur une copie, apply_confirmed_grids (sauf --no-suffix-grids), group_view, puis
+  │  group_proposals (auto.rs) : name_proposals + drop_column_less_groups, la même règle que l'import
+  ├─ placements avec un modèle ; grid_only pour les autres tables eligible (pivotées, ou trop étroites après
+  │  leur grille) : leur grille et leurs signaux dans le rapport
+  └─ Suggestion { toml: to_toml, report: to_markdown }, tables par nom
 
 IHM : build_effective_schemas (overrides.rs)
   └─ apply_user_overrides, puis apply_name_groups sur les tables cochées
@@ -247,9 +257,10 @@ par `RowSampler` ; il est sauvé dans le snapshot (`SchemaSnapshot`, champ `samp
   `flatten` du TOML) ; aucune fusion n'est alors appliquée. La raison est dans `TableProposal::data`
   (`DataStatus::Off`) : `unconfirmed_fusions` en fait l'avertissement `ColumnGroupFusionUnconfirmed` (CLI, bandeau de
   l'IHM) quand une fusion restait à confirmer, et `group_preview` la donne dans l'aperçu (`names_only`), #155.
-- **Deux échantillons différents.** `--suggest` relit le fichier (`sample_tables`, pas régulier sur les lignes
-  racine, `DEFAULT_BUDGET`) ; `--group-columns` et l'IHM lisent l'échantillon de la Pass 1. Le TOML proposé et les
-  groupes appliqués peuvent donc confirmer des fusions différentes sur le même fichier.
+- **Une seule règle pour proposer et appliquer** (#152). `--suggest` et l'import passent par `group_proposals` sur
+  la même vue, avec l'échantillon de la Pass 1 : le TOML proposé confirme les fusions que l'import applique (test
+  `group_columns_applies_the_active_groups_suggest_groups_proposes` de `pipeline.rs`). Une règle ajoutée d'un seul
+  côté (avant `group_proposals` dans `apply_auto_groups`, ou après dans `suggest`) recrée l'écart.
 - **Lire une colonne comme la Pass 2.** `key_path` (`suggest.rs`) et `column_value` (`insert.rs`) lisent tous deux
   `TableSchema::column_keys` (#153) : par `flatten_sources` si la colonne vient d'un enfant aplati, sinon par son nom
   d'origine. L'échantillon lit donc la valeur que la Pass 2 importe.
@@ -330,7 +341,7 @@ Les endroits prévus sont listés au § 1. Trois changements demandent des étap
 
 - [ ] tout champ ajouté prend `#[serde(default)]`, sinon les snapshots existants deviennent illisibles ;
 - [ ] les tableaux de nombres passent par `packed.rs` (forme hexadécimale), sinon le snapshot grossit d'un facteur dix ;
-- [ ] remplir le champ à la fois dans `observe_row` (`sample.rs`), utilisé par la Pass 1 et par `sample_tables`.
+- [ ] remplir le champ dans `observe_row` (`sample.rs`), utilisé par la Pass 1 (et par `sample_tables`, pour le bench).
 
 ## 5. Vérifier
 
@@ -352,9 +363,8 @@ tables de groupe. Les autres ne demandent pas de base.
 
 Vues en écrivant la fiche, pas tranchées.
 
-1. **Deux échantillonneurs** (#152). `--suggest` relit le fichier avec sa propre règle (`sample_tables`), alors que
-   `--group-columns` et l'IHM utilisent l'échantillon de la Pass 1 : deux codes, et un TOML proposé qui peut confirmer
-   d'autres fusions que celles appliquées.
+1. ~~**Deux échantillonneurs**~~ Réglé par #152 : `--suggest` lit l'échantillon de la Pass 1 et propose par
+   `group_proposals`, comme l'import. `sample_tables` reste pour le bench seul.
 2. ~~**La lecture d'une colonne est écrite deux fois**~~ Réglé par #153 : `TableSchema::column_keys`.
 3. ~~**La liste des signaux est écrite en dur**~~ Réglé par #154 : `Signal::ALL`, gardée par `Signal::place`.
 4. ~~**La raison des signaux éteints se perd**~~ Réglé par #155 : avertissement `ColumnGroupFusionUnconfirmed` (CLI,
