@@ -243,6 +243,9 @@ Le worker de l'IHM (`json2sql-worker`) ne fait jamais de Pass 1 : il reçoit les
   `JSONB[]` dès que le compte `Array` du `TypeTracker` des éléments n'est pas nul, avant l'élargissement par les
   occurrences scalaires (#48), sans seuil de rareté : un seuil ferait revenir la perte de #83. Un objet n'y arrive
   jamais : il fait du tableau une table enfant.
+- **Un tableau de chaînes est toujours `TEXT[]`** (#87) : `array_column_type` remplace un `VARCHAR(n)` d'éléments
+  par `TEXT`, pour que `tags @> ARRAY['x']` marche sans cast et qu'aucun élément ne déborde. Un snapshot enregistré
+  avant garde son `VARCHAR(n)[]`.
 - **La Pass 1 ne s'annule pas.** Dans l'IHM, l'annulation fait `abort()` sur une tâche `spawn_blocking`, sans effet
   une fois lancée : la lecture va jusqu'au bout du fichier.
 

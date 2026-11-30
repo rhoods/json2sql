@@ -66,7 +66,7 @@ CREATE TABLE products (
     j2s_id UUID NOT NULL,
     code VARCHAR(5),
     name VARCHAR(8),
-    tags VARCHAR(6)[]          -- ["bio", "vegan"]
+    tags TEXT[]                -- ["bio", "vegan"]
 );
 CREATE TABLE products_brand (  -- l'objet "brand"
     j2s_id UUID NOT NULL,
@@ -482,7 +482,7 @@ CREATE TABLE products (
     j2s_id UUID NOT NULL,
     code VARCHAR(5),
     name VARCHAR(8),
-    tags VARCHAR(6)[],
+    tags TEXT[],
     brand_country VARCHAR(3),
     brand_name VARCHAR(9)
 );

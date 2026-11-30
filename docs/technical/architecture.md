@@ -352,7 +352,7 @@ Observation mutable row-by-row pendant le streaming JSON.
 
 - **`SchemaObserver`** : accumule les observations dans un `IndexMap<String, TableEntry>` indexé par `path_key` (chemin JSON joint par `\x00`)
 - **`TableEntry`** (privé) : état d'observation d'une table (colonnes `IndexMap<String, TypeTracker>`, compteurs, type d'enfants)
-- **`observe_root()`** : parcours d'un objet racine avec une pile explicite, sans récursion (pas de dépassement de pile sur une imbrication profonde) — un champ scalaire passe par `TableEntry::observe_field` (son `TypeTracker`), un tableau par `observe_array_field` (objets → table enfant, scalaires → colonne PG array ; `TableEntry::array_column_type` en fait un `JSONB[]` si un élément est un tableau), un objet est empilé comme table enfant
+- **`observe_root()`** : parcours d'un objet racine avec une pile explicite, sans récursion (pas de dépassement de pile sur une imbrication profonde) — un champ scalaire passe par `TableEntry::observe_field` (son `TypeTracker`), un tableau par `observe_array_field` (objets → table enfant, scalaires → colonne PG array ; `TableEntry::array_column_type` en fait un `JSONB[]` si un élément est un tableau, un `TEXT[]` pour des chaînes, #87), un objet est empilé comme table enfant
 - **`merge()`** : fusionne deux `SchemaObserver` (parallélisme de la Pass 1)
 
 ### `finalizer/`
