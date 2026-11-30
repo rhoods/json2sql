@@ -22,6 +22,8 @@ files:
   - tests/column_groups/mod.rs
   - tests/tc_column_groups.rs
 symbols:
+  - TableSample::select
+  - set_table_grid
   - Step
   - TableSchema::sibling_key_column
   - write_side_rows
@@ -182,7 +184,7 @@ plusieurs familles n'est confirmé que si un **signal de données** (tableau ci-
 | Nom des tables de groupe | `group_table_name` (`naming.rs`), `avoid_taken_names` | non |
 | Tables proposées | `eligible`, puis les filtres de `suggest` et de `name_proposals` (§ 3) | non |
 | Échantillon | Pass 1 : `samples_of_rows`, lu par l'import et par `--suggest` (#152) ; stocké : `StoredSample` (§ 4). `sample_tables` (relecture du fichier) ne sert plus qu'au bench `tests/bench_column_groups.rs` | non pour le snapshot |
-| IHM | cases de Strategy → `set_table_groups` (TOML du projet) ; `derive` → `split_with_groups` ; `display_schemas`, `grouped_tables`, `group_preview` (`overrides.rs`) | non |
+| IHM | cases de Strategy → `set_table_groups` (TOML du projet) ; section « Suffix grid » → `set_table_grid`, qui lit les décisions de grille que `split_with_groups` renvoie (#199) ; `derive` → `split_with_groups` ; `display_schemas`, `grouped_tables`, `group_preview` (`overrides.rs`) | non |
 | Écriture en Pass 2 | `write_group_rows` (`insert.rs`) | non |
 | Stratégie qui accepte ou non les groupes | `TableSchema::takes_column_groups`, voir [ajouter-une-strategie.md](ajouter-une-strategie.md) | non |
 
@@ -283,8 +285,8 @@ par `RowSampler` ; il est sauvé dans le snapshot (`SchemaSnapshot`, champ `samp
   automatiques pour cette table.
 - **La grille se décide sur la vue, s'applique au schéma** (#243). `apply_confirmed_grids` lit `group_view`, celle
   qu'a échantillonnée la Pass 1 : sur le schéma d'avant le split, `signals_of` refuserait chaque table large (« columns
-  changed »). La table d'identité d'une grille n'a plus les colonnes de son échantillon : ce qui en reste est groupé
-  par les noms seuls (`ColumnGroupFusionUnconfirmed` si une fusion restait à confirmer). Seule une grille de suffixes
+  changed »). La table d'identité d'une grille n'a plus que certaines colonnes de son échantillon : `signals_of` en
+  lit la part (`TableSample::select`, #199), et ses fusions restent jugées sur les données. Seule une grille de suffixes
   s'applique ; une grille à l'envers (`prefixes`) reste proposée.
 - **L'identité d'une grille n'est plus coupée** (#249). Après `apply_structured_pivot_split`, la table d'identité est
   `AutoSplit` et `may_split` la saute : toutes les clés hors grille restent des colonnes. `rest_fits` refuse donc une

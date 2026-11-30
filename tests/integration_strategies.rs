@@ -2125,7 +2125,7 @@ async fn test_column_groups_come_before_the_split() {
             num_workers: None,
         };
         let mut p1 = pass1::runner::run_before_split(&path, &p1_config, None).unwrap();
-        let (_, warnings) = json2sql::schema::grouping::auto::split_with_groups(
+        let (_, warnings, _) = json2sql::schema::grouping::auto::split_with_groups(
             &mut p1.schemas,
             &mut p1.stats,
             &p1.samples,
@@ -2229,7 +2229,7 @@ async fn test_confirmed_suffix_grid_comes_before_the_groups() {
                 json2sql::schema::config::apply_config(&mut p1.schemas, &mut p1.stats, config)
                     .unwrap();
             }
-            let (_, warnings) = json2sql::schema::grouping::auto::split_with_groups(
+            let (_, warnings, _) = json2sql::schema::grouping::auto::split_with_groups(
                 &mut p1.schemas,
                 &mut p1.stats,
                 &p1.samples,
@@ -2303,7 +2303,7 @@ async fn test_camel_case_suffix_grid_is_imported() {
             num_workers: None,
         };
         let mut p1 = pass1::runner::run_before_split(&path, &p1_config, None).unwrap();
-        let (_, warnings) = json2sql::schema::grouping::auto::split_with_groups(
+        let (_, warnings, _) = json2sql::schema::grouping::auto::split_with_groups(
             &mut p1.schemas,
             &mut p1.stats,
             &p1.samples,

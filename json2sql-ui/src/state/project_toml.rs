@@ -8,6 +8,8 @@
 //!   disparaît
 //! - fn `toml_strategies` — les tables dont la section a une `strategy` que l'écran Strategy sait montrer
 //! - fn `set_table_groups` — coche ou décoche les groupes de colonnes d'une table dans le TOML, selon le réglage global
+//! - fn `set_table_grid` — écrit `suffix_columns` dans la section d'une table (`[]` : pas de grille, même confirmée), ou la retire (décision automatique, #199)
+//! - fn `toml_grid` — les suffixes que la section d'une table donne dans `suffix_columns`, s'il y en a une (#199)
 //! - fn `remove_if_empty` — retire une section vidée
 //! - fn `project_snapshot` — le snapshot que nomme la clé `snapshot` d'un TOML, s'il existe : ce qu'ouvrir le projet charge (#217 U4)
 //! - fn `new_project_toml` — le TOML d'un nouveau projet : un dossier à son nom, créé, avec le TOML dedans
@@ -37,6 +39,41 @@ pub fn set_table_strategy(doc: &mut toml_edit::Document, table: &str, strategy: 
         section.remove("strategy");
     }
     remove_if_empty(doc, table);
+}
+
+/// Write `suffix_columns = suffixes` in the section of `table` (#199): a grid of the user, or `[]` to keep the table in
+/// columns even when the sample confirms its grid (the opt-out, as `column_groups = {}`); `None` removes the key, and
+/// the grid is decided automatically again. A section left with no key is removed.
+pub fn set_table_grid(doc: &mut toml_edit::Document, table: &str, suffixes: Option<&[String]>) {
+    if let Some(suffixes) = suffixes {
+        let section = doc
+            .entry(table)
+            .or_insert_with(toml_edit::table)
+            .as_table_like_mut();
+        if let Some(section) = section {
+            let list: toml_edit::Array = suffixes.iter().map(String::as_str).collect();
+            section.insert("suffix_columns", toml_edit::value(list));
+        }
+        return;
+    }
+    if let Some(section) = doc
+        .get_mut(table)
+        .and_then(toml_edit::Item::as_table_like_mut)
+    {
+        section.remove("suffix_columns");
+    }
+    remove_if_empty(doc, table);
+}
+
+/// The suffixes `suffix_columns` gives `table` in the TOML, `[]` included; `None` without the key (#199).
+#[must_use]
+pub fn toml_grid(doc: &toml_edit::Document, table: &str) -> Option<Vec<String>> {
+    let list = doc.get(table)?.get("suffix_columns")?.as_array()?;
+    Some(
+        list.iter()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .collect(),
+    )
 }
 
 /// Tick (`on`) or untick the column groups of `table` in the TOML (#217 U3). With the Setup switch (`all`, every
@@ -171,6 +208,30 @@ mod tests {
 
     fn doc(text: &str) -> toml_edit::Document {
         text.parse().expect("valid TOML")
+    }
+
+    #[test]
+    fn a_grid_is_written_kept_in_columns_and_given_back_to_the_automatic_decision() {
+        // #199: suffix_columns from the Strategy screen; [] is the opt-out; None removes the key and the section
+        let mut d = doc("# hand comment\n[nut]\nfat = \"TEXT\"\n");
+        let list = ["_100g".to_string(), "_unit".to_string()];
+        set_table_grid(&mut d, "nut", Some(&list));
+        assert_eq!(toml_grid(&d, "nut"), Some(list.to_vec()));
+        set_table_grid(&mut d, "nut", Some(&[]));
+        assert_eq!(toml_grid(&d, "nut"), Some(Vec::new()));
+        assert!(d.to_string().contains("suffix_columns = []"), "{d}");
+        set_table_grid(&mut d, "nut", None);
+        assert_eq!(toml_grid(&d, "nut"), None);
+        assert!(
+            d.to_string().contains("# hand comment") && d.to_string().contains("fat = \"TEXT\""),
+            "{d}"
+        );
+        set_table_grid(&mut d, "other", Some(&list));
+        set_table_grid(&mut d, "other", None);
+        assert!(
+            !d.to_string().contains("[other]"),
+            "an emptied section goes: {d}"
+        );
     }
 
     #[test]

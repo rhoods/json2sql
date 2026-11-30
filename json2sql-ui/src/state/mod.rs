@@ -75,8 +75,8 @@ use crate::worker_client::WorkerKillHandle;
 mod project_toml;
 mod selection;
 pub use project_toml::{
-    new_project_toml, project_pass1_path, project_snapshot, save_project, set_table_groups,
-    set_table_strategy, toml_strategies,
+    new_project_toml, project_pass1_path, project_snapshot, save_project, set_table_grid,
+    set_table_groups, set_table_strategy, toml_grid, toml_strategies,
 };
 pub use selection::select_children_visible;
 
@@ -191,6 +191,8 @@ pub struct Derived {
     pub overflow: Vec<OverflowWarning>,
     /// The warnings of the TOML, or why it did not apply (the split ran anyway).
     pub warnings: Result<Vec<ConfigWarning>, String>,
+    /// The suffix grid decided for each table, applied or not (#199): what the Strategy screen shows.
+    pub grids: json2sql::schema::grouping::auto::GridDecisions,
 }
 
 /// The Pass 1 schema (before the TOML and the split), then the TOML of the project, then the automatic column groups
@@ -214,7 +216,7 @@ pub fn derive(
             .map_err(|e| e.to_string())
     });
     // The automatic groups, then the split, as in the CLI (#91, #217 U3, #238).
-    let (overflow, more) = json2sql::schema::grouping::auto::split_with_groups(
+    let (overflow, more, grids) = json2sql::schema::grouping::auto::split_with_groups(
         &mut schemas,
         &mut stats,
         pass1.samples,
@@ -231,6 +233,7 @@ pub fn derive(
         stats,
         overflow,
         warnings,
+        grids,
     }
 }
 
@@ -457,6 +460,8 @@ pub struct SchemaState {
     pub stats: Vec<ColumnStats>,
     /// Tables auto-converted to JSONB (exceeded `PostgreSQL` 1600-column limit).
     pub overflow_warnings: Vec<OverflowWarning>,
+    /// The suffix grid decided for each table by the last `derive` (#199).
+    pub grids: json2sql::schema::grouping::auto::GridDecisions,
     /// Number of the last recompute asked (`rederive`): a result for an older one is dropped (#217 U3).
     pub generation: u64,
     /// Number of the last recompute whose result is shown: below `generation`, a recompute is running (#217).
@@ -543,6 +548,7 @@ impl SchemaState {
         self.schemas = derived.schemas;
         self.stats = derived.stats;
         self.overflow_warnings = derived.overflow;
+        self.grids = derived.grids;
         match derived.warnings {
             Ok(warnings) => {
                 self.config_warnings = warnings;

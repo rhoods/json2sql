@@ -11,7 +11,8 @@
 //!
 //! With the Pass 1 sample of a table (phase 2, kept in the snapshot), its data signals confirm the fusions of
 //! families too, as in `--suggest`; a table without a sample, or whose columns changed since Pass 1 (a TOML
-//! `flatten`, an older snapshot), is grouped by its names alone.
+//! `flatten`, an older snapshot), is grouped by its names alone; a table whose columns are some of the sampled ones
+//! (what a grid leaves, #199) reads their part of the sample.
 //!
 //! Fonctions :
 //! - fn `name_proposals` — propositions par les noms des tables à découper, dans l'ordre de leurs noms.
@@ -19,8 +20,7 @@
 //! - fn `unconfirmed_fusions` — l'avertissement d'une table dont les fusions restent à confirmer faute de signaux de données, avec la raison (#155).
 //! - fn `toml_group_tables` — tables du TOML avec une clé `column_groups` : groupes propres (ou `{}`), puis `"auto"`.
 //! - fn `split_with_groups` — groupes automatiques puis split, partagés par la CLI et l'IHM : groupes proposés sur la vue au plancher, appliqués avant le split ; réglage global, tables cochées, `"auto"` du TOML, jamais une table aux groupes propres (#217, #238).
-//! - fn `apply_confirmed_grids` — applique, avant les groupes, les grilles de suffixes que l'échantillon confirme sur assez de bases, comme un `suffix_columns` du TOML (#243).
-//! - fn `confirmed_grids` — la section `suffix_columns` de chaque table dont la grille s'applique (#243).
+//! - fn `apply_confirmed_grids` — applique, avant les groupes, les grilles décidées qui s'appliquent, comme un `suffix_columns` du TOML (#243).
 //! - fn `grid_decisions` — la grille de chaque table éligible et ses signaux : une seule décision pour l'import et `--suggest`, tables pivotées comprises (#152, #249).
 //! - fn `keys_read` — les clés où chercher la grille d'une table : toutes pour une table coupée par fréquence, les siennes pour une table pivotée réduite au plancher (#249).
 //! - fn `grid_candidates` — les tables éligibles dont la grille est décidée, sans celles qu'une config a déjà découpées.
@@ -81,8 +81,9 @@ pub fn name_proposals(
         .collect()
 }
 
-/// The data signals of `table` from its Pass 1 sample, or why there are none: no sample, a sample whose columns are
-/// not the table's (they changed since Pass 1), or no sampled row with the table's object.
+/// The data signals of `table` from its Pass 1 sample, or why there are none: no sample, no sampled row with the
+/// table's object, or columns the sample does not hold (they changed since Pass 1). A table whose columns are some of
+/// the sampled ones (what a grid leaves, #199) gets their part of the sample.
 pub(super) fn signals_of(
     table: &TableSchema,
     samples: &[StoredSample],
@@ -93,18 +94,25 @@ pub(super) fn signals_of(
                 .to_string(),
         );
     };
-    if !stored
-        .columns
-        .iter()
-        .map(String::as_str)
-        .eq(data_columns_by_name(table).iter().map(|c| c.name.as_str()))
-    {
-        return Err("the columns of the table changed since Pass 1".to_string());
-    }
     if stored.sample.presence.rows() == 0 {
         return Err("no sampled row holds the table's object".to_string());
     }
-    Ok(DataSignals::new(&stored.sample))
+    let columns = data_columns_by_name(table);
+    if stored
+        .columns
+        .iter()
+        .map(String::as_str)
+        .eq(columns.iter().map(|c| c.name.as_str()))
+    {
+        return Ok(DataSignals::new(&stored.sample));
+    }
+    // What a grid or a TOML left of the table is some of the sampled columns: their part of the sample (#199).
+    let keep: Option<Vec<usize>> = columns
+        .iter()
+        .map(|c| stored.columns.iter().position(|s| *s == c.name))
+        .collect();
+    keep.map(|keep| DataSignals::new(&stored.sample.select(&keep)))
+        .ok_or_else(|| "the columns of the table changed since Pass 1".to_string())
 }
 
 /// Applies the confirmed groups of the tables of [`name_proposals`]; the warnings are those of
@@ -178,22 +186,20 @@ pub fn split_with_groups(
     registry: &RegistryConfig,
     asked: (bool, &[String]),
     grids: bool,
-) -> (Vec<OverflowWarning>, Vec<ConfigWarning>) {
+) -> (Vec<OverflowWarning>, Vec<ConfigWarning>, GridDecisions) {
     let (all, ticked) = asked;
     let (own, auto) = config.map_or_default(toml_group_tables);
     let wanted = |t: &TableSchema| {
         (all || ticked.contains(&t.name) || auto.contains(&t.name)) && !own.contains(&t.name)
     };
-    let mut warnings = if grids {
-        apply_confirmed_grids(schemas, stats, samples, config, registry)
-    } else {
-        Vec::new()
-    };
+    // decided even when `grids` is off: the UI shows the grid each table would get (#199)
+    let decisions = grid_decisions(schemas, stats, samples, config, registry, (grids, false));
+    let mut warnings = apply_confirmed_grids(schemas, stats, &decisions);
     if all || !ticked.is_empty() || !auto.is_empty() {
         warnings.extend(apply_auto_groups(schemas, stats, samples, registry, wanted));
     }
     let overflow = split_wide_tables(schemas, stats, registry);
-    (overflow, warnings)
+    (overflow, warnings, decisions)
 }
 
 /// The automatic groups of the tables `wanted` keeps, proposed on [`group_view`] ([`group_proposals`]) and applied to
@@ -245,20 +251,28 @@ pub(super) fn group_proposals(
     (proposals, warnings)
 }
 
-/// Applies the suffix grids of the wide tables that the Pass 1 sample confirms over enough bases (#243,
-/// [`super::suffixes::CheckedGrid::confirm_repeated`]), as `--suggest` finds them on [`group_view`], where the sample was
-/// taken. They go through [`apply_config`](crate::schema::config::apply_config) as a `suffix_columns` of the TOML would:
-/// same checks (never at the root, #172), `_pivot` name and statistics. A table without a sample, or whose TOML section
-/// decides its shape ([`toml_grid_tables`]), keeps its grid proposed only. Fails nothing: an error leaves the tables as
-/// they were, with a message.
+/// Applies the grids of `decisions` that apply ([`grid_decisions`]), as a `suffix_columns` of the TOML would, through
+/// [`apply_config`](crate::schema::config::apply_config): same checks (never at the root, #172), `_pivot` name and
+/// statistics. Fails nothing: an error leaves the tables as they were, with a message.
 pub(super) fn apply_confirmed_grids(
     schemas: &mut Vec<TableSchema>,
     stats: &mut Vec<ColumnStats>,
-    samples: &[StoredSample],
-    config: Option<&SchemaConfig>,
-    registry: &RegistryConfig,
+    decisions: &GridDecisions,
 ) -> Vec<ConfigWarning> {
-    let tables = confirmed_grids(schemas, stats, samples, config, registry);
+    let tables: HashMap<String, HashMap<String, toml::Value>> = decisions
+        .iter()
+        .filter(|(_, (grid, _))| grid.applies)
+        .map(|(table, (grid, _))| {
+            let list = grid
+                .aspects
+                .iter()
+                .cloned()
+                .map(toml::Value::String)
+                .collect();
+            let section = HashMap::from([("suffix_columns".to_string(), toml::Value::Array(list))]);
+            (table.clone(), section)
+        })
+        .collect();
     if tables.is_empty() {
         return Vec::new();
     }
@@ -273,24 +287,8 @@ pub(super) fn apply_confirmed_grids(
     })
 }
 
-/// The `suffix_columns` section of each table of [`apply_confirmed_grids`] whose grid applies ([`grid_decisions`]).
-fn confirmed_grids(
-    schemas: &[TableSchema],
-    stats: &[ColumnStats],
-    samples: &[StoredSample],
-    config: Option<&SchemaConfig>,
-    registry: &RegistryConfig,
-) -> HashMap<String, HashMap<String, toml::Value>> {
-    grid_decisions(schemas, stats, samples, config, registry, (true, false))
-        .into_iter()
-        .filter(|(_, (grid, _))| grid.applies)
-        .map(|(table, (grid, _))| {
-            let list = grid.aspects.into_iter().map(toml::Value::String).collect();
-            let section = HashMap::from([("suffix_columns".to_string(), toml::Value::Array(list))]);
-            (table, section)
-        })
-        .collect()
-}
+/// The grid decided for each table by name, with what its data signals saw ([`grid_decisions`]).
+pub type GridDecisions = HashMap<String, (CheckedGrid, DataStatus)>;
 
 /// The suffix grid of each eligible table of the pre-split `schemas` and what its data signals saw: ONE decision for
 /// the import and for `--suggest` (#152). The grid is read on the table of [`sample_view`], with its Pass 1 sample:
@@ -298,14 +296,14 @@ fn confirmed_grids(
 /// the pre-split table from its names alone. `applies` when `grids`, the table is still `Columns`, the TOML does not
 /// decide it, the sample confirms the grid ([`CheckedGrid::confirm_repeated`]) and what the grid leaves fits as
 /// columns ([`rest_fits`]).
-pub(super) fn grid_decisions(
+pub fn grid_decisions(
     schemas: &[TableSchema],
     stats: &[ColumnStats],
     samples: &[StoredSample],
     config: Option<&SchemaConfig>,
     registry: &RegistryConfig,
     (grids, report): (bool, bool),
-) -> HashMap<String, (CheckedGrid, DataStatus)> {
+) -> GridDecisions {
     let owned = config.map_or_default(toml_grid_tables);
     let observed = observed_keys_by_table(stats.iter());
     let view = sample_view(schemas, stats, registry);
@@ -666,6 +664,17 @@ mod tests {
     }
 
     #[test]
+    fn a_table_left_with_some_of_the_sampled_columns_reads_their_part_of_the_sample() {
+        // #199: what a grid leaves of a table; its fusions are still judged on the data, with no warning
+        let mut wider = fused_columns();
+        wider.extend(["fat_100g", "salt_100g"].map(str::to_string));
+        let mut schemas = vec![table("t", &fused_columns())];
+        let warnings = apply_name_groups(&mut schemas, &[fused_sample(&wider)], |_| true).unwrap();
+        assert_eq!(warnings, []);
+        assert_eq!(names(&schemas), ["t", "t_nutriscore_nutrition"]);
+    }
+
+    #[test]
     fn a_sample_whose_columns_changed_since_pass_1_is_not_used() {
         // a TOML flatten or a dropped column: the signals would land on other columns
         let mut stale = fused_sample(&fused_columns());
@@ -699,7 +708,9 @@ mod tests {
             .collect();
         assert_eq!(messages.len(), 1, "{messages:?}");
         assert!(
-            messages[0].contains("'t' is grouped by its names alone"),
+            messages[0].contains(
+                "'t': 1 column group(s) that would merge several name families were not created"
+            ),
             "{}",
             messages[0]
         );

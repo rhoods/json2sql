@@ -17,6 +17,7 @@ pub mod preview;
 pub mod resume;
 pub mod setup;
 pub mod strategy;
+pub mod strategy_grid;
 pub mod table_list;
 
 mod common;

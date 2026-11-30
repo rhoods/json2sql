@@ -19,6 +19,7 @@
 //! - enum `Step` — un pas du chemin d'une ligne racine vers les objets d'une table : une clé, ou tous les objets sœurs d'une table fusionnée (#238).
 //! - struct `SampleTarget` — où sont les colonnes d'une table : chemin vers son objet et chemins des colonnes.
 //! - struct `TableSample` — présence et valeurs des colonnes d'une table, issues d'un seul passage.
+//! - fn `TableSample::select` — l'échantillon de certaines colonnes, dans un ordre donné : le reste d'une table dont une grille a pris des clés (#199).
 //! - fn `sample_tables` — présence et valeurs des colonnes de plusieurs tables, en un seul passage sur un échantillon à pas régulier.
 //! - struct `StoredSample` — l'échantillon d'une table pris au Pass 1, avec les noms de ses colonnes (#91, phase 2).
 //! - fn `observe_row` — ajoute une ligne racine à l'échantillon d'une table (sans l'objet de la table, rien n'est ajouté).
@@ -87,6 +88,17 @@ pub enum Step {
 pub struct TableSample {
     pub presence: Presence,
     pub values: ValueProfile,
+}
+
+impl TableSample {
+    /// The sample of the columns `keep` (indices into this sample), in that order (#199).
+    #[must_use]
+    pub fn select(&self, keep: &[usize]) -> Self {
+        Self {
+            presence: self.presence.select(keep),
+            values: self.values.select(keep),
+        }
+    }
 }
 
 /// Presence and values of the columns of every target, from ONE pass over the input: a regular-stride sample of

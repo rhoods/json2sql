@@ -199,7 +199,8 @@ Pass 1 la confirme, avant les groupes de colonnes :
 - une table enfant, jamais la racine (#172), avec un échantillon de la Pass 1 (pas sous un tableau d'objets).
 
 Aucun suffixe connu n'est codé dans l'outil : seuls les noms et les données décident. `--no-suffix-grids` (ou la case
-« Suffix grids » de Setup) laisse la grille proposée par `--suggest`. Une section du TOML qui a `suffix_columns`,
+« Suffix grids » de Setup) laisse la grille proposée par `--suggest` ; `suffix_columns = []` dans la section d'une table
+la garde en colonnes (« Keep as columns » de l'écran Strategy, #199). Une section du TOML qui a `suffix_columns`,
 `prefix_columns`, `strategy` ou ses propres `column_groups` décide seule. L'exemple ci-dessous est trop petit pour la
 grille automatique (moins de 20 colonnes) : le TOML la demande.
 

@@ -12,6 +12,7 @@
 //! - struct `Presence` — présence (valeur non vide) de chaque colonne dans les lignes échantillonnées.
 //! - fn `Presence::new` — présence vide pour un nombre de colonnes donné.
 //! - fn `Presence::push_row` — ajoute une ligne : une présence par colonne, les colonnes manquantes sont absentes.
+//! - fn `Presence::select` — la présence de certaines colonnes, dans un ordre donné ; la richesse ne compte qu'elles (#199).
 //! - fn `Presence::rows` — nombre de lignes échantillonnées.
 //! - fn `Presence::present_count` — nombre de lignes où une colonne est présente.
 //! - fn `Presence::together` — nombre de lignes où deux colonnes sont présentes ensemble (#199).
@@ -74,6 +75,28 @@ impl Presence {
             }
         }
         self.richness.push(count);
+    }
+
+    /// The presence of the columns `keep`, in that order: a table whose columns are some of the sampled ones (the
+    /// rest of a table a grid took keys from, #199). The richness of a row counts the kept columns only.
+    #[must_use]
+    pub fn select(&self, keep: &[usize]) -> Self {
+        let bits: Vec<Vec<u64>> = keep.iter().map(|&c| self.bits[c].clone()).collect();
+        let richness = (0..self.rows())
+            .map(|row| {
+                let (word, bit) = (row / 64, row % 64);
+                let present = bits
+                    .iter()
+                    .filter(|column| column[word] >> bit & 1 == 1)
+                    .count();
+                u32::try_from(present).unwrap_or(u32::MAX)
+            })
+            .collect();
+        Self {
+            columns: keep.len(),
+            bits,
+            richness,
+        }
     }
 
     /// Number of sampled rows.
@@ -296,6 +319,21 @@ mod tests {
     use super::*;
 
     const EPS: f64 = 1e-12;
+
+    #[test]
+    fn a_selection_keeps_the_rows_of_its_columns_and_counts_their_richness() {
+        // #199: the part of the sample of what a grid leaves of a table
+        let mut presence = Presence::new(3);
+        presence.push_row([true, false, true]);
+        presence.push_row([false, true, true]);
+        let kept = presence.select(&[2, 0]);
+        assert_eq!(
+            (kept.rows(), kept.present_count(0), kept.present_count(1)),
+            (2, 2, 1)
+        );
+        assert_eq!(kept.together(0, 1), 1);
+        assert_eq!(kept.richness, [2, 1]);
+    }
 
     /// 200 rows of 10 filler columns filled at random (same richness everywhere), then `b` (30 % of the rows), `rare`
     /// (5 %, always with `b`) and `spread` (10 %, independent of `b`).

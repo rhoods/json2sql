@@ -484,6 +484,20 @@ fn f_dense_name_suffix_grid_is_applied_when_the_sample_confirms_it() {
     let toml = "[nutri_score]\nstrategy = \"structured_pivot\"\nsuffix_columns = [\"_points\", \"_value\"]\n";
     let forced = dry_run("nutri", &rows, &["--no-suffix-grids"], Some(toml));
     assert_eq!(forced.shape(), grid);
+
+    // #199 : `suffix_columns = []` garde la table en colonnes, même avec la grille confirmée (le « Keep as columns » de l'IHM)
+    let kept = dry_run(
+        "nutri",
+        &rows,
+        &[],
+        Some("[nutri_score]\nsuffix_columns = []\n"),
+    );
+    assert_eq!(kept.shape()["nutri_score"].len(), 21);
+    assert!(
+        !kept.stderr.contains("suffix"),
+        "no warning on the grid: {}",
+        kept.stderr
+    );
 }
 
 /// 300 lignes `{"id": i, "obj": {…}}` : l'objet de la ligne `i` est donné par `obj(i)`.
