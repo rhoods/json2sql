@@ -18,6 +18,7 @@
 //! - fn `suggest` — propose un découpage pour chaque table éligible, par la règle des groupes automatiques et l'échantillon de la Pass 1 (#152) : grilles, propositions, sorties.
 //! - fn `proposals_after_grids` — les propositions de groupes sur une copie du schéma où les grilles confirmées sont appliquées d'abord, comme à l'import.
 //! - fn `grids_found` — la grille de chaque table éligible avant toute application, et si l'import l'applique (#243).
+//! - fn `grid_candidates` — les tables éligibles dont `--suggest` cherche la grille, sans celles qu'une config a déjà découpées.
 //! - fn `grid_only` — la proposition sans groupe d'une table éligible que les groupes ne prennent pas (pivotée par le split, ou trop étroite après sa grille), pour le rapport.
 //! - fn `proposal_for` — proposition d'une table, à partir de ses colonnes et de ses signaux de données.
 //! - fn `suffix_grid` — la grille que forment les clés d'une table, sans ses suffixes alternatifs (#199) : proposée (#200, T8), appliquée seule quand l'échantillon la confirme sur assez de bases (#243).
@@ -160,9 +161,7 @@ fn grids_found(
     let owned = config.map_or_default(toml_grid_tables);
     let observed = observed_keys_by_table(stats);
     let cuts = sample_view(schemas, stats, registry);
-    schemas
-        .iter()
-        .filter(|t| eligible(t))
+    grid_candidates(schemas)
         .map(|pre| {
             let in_view = view
                 .iter()
@@ -185,6 +184,18 @@ fn grids_found(
             (pre.name.clone(), (grid, seen))
         })
         .collect()
+}
+
+/// The eligible tables of `schemas` whose grid `--suggest` looks for: as [`name_proposals`](super::auto::name_proposals),
+/// not a table a config already split, nor its group tables.
+fn grid_candidates(schemas: &[TableSchema]) -> impl Iterator<Item = &TableSchema> {
+    let made: HashSet<&str> = schemas
+        .iter()
+        .flat_map(|s| s.column_groups.iter().map(String::as_str))
+        .collect();
+    schemas.iter().filter(move |t| {
+        eligible(t) && t.column_groups.is_empty() && !made.contains(t.name.as_str())
+    })
 }
 
 /// The proposal of a table with its grid and no group, for the report: its columns, and what its data signals saw.
