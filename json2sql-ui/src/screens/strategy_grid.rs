@@ -1,14 +1,17 @@
 //! La grille de suffixes d'une table dans l'écran Strategy (#199, point 1) : son état (appliquée seule, fixée dans le
-//! TOML, proposée, aucune), les colonnes de sa table `_pivot`, les suffixes écartés, et la saisie des suffixes, écrite
-//! dans le TOML du projet (`suffix_columns`).
+//! TOML, proposée, aucune), les colonnes de sa table `_pivot`, les suffixes écartés, et le choix des suffixes (une case par
+//! suffixe trouvé ou écarté, un champ pour en ajouter un), écrit dans le TOML du projet (`suffix_columns`).
 //!
 //! Fonctions :
 //! - struct `GridView` — ce que la section montre d'une grille : son état, ses suffixes, les suffixes écartés, les préfixes d'une grille à l'envers.
 //! - fn `grid_view` — l'état de la grille d'une table, d'après le TOML, la décision du dernier recalcul et le réglage de Setup.
 //! - fn `not_applied` — pourquoi une grille trouvée n'est pas appliquée : réglage de Setup, pas de signaux, règles de la grille automatique.
+//! - fn `candidates` — les suffixes à cocher : ceux de la grille, puis ceux écartés.
 //! - fn `parse_suffixes` — les suffixes d'une saisie, séparés par des virgules ou des espaces.
-//! - fn `SuffixGridSection` — la section du panneau de droite : état, colonnes `_pivot`, saisie et boutons Apply / Keep as columns / Automatic.
+//! - fn `SuffixGridSection` — la section du panneau de droite : état, colonnes `_pivot`, cases des suffixes, ajout d'un suffixe, boutons Apply / Keep as columns / Automatic.
 #![allow(clippy::disallowed_methods)] // rsx! expands to unwraps, as in the other screens
+
+use std::collections::HashSet;
 
 use dioxus::prelude::*;
 use json2sql::schema::grouping::proposal::DataStatus;
@@ -80,6 +83,19 @@ fn not_applied(data: &DataStatus, grids_on: bool) -> String {
     }
 }
 
+/// The suffixes to tick or untick: those of the grid, then those left out (never filled together with the others).
+#[must_use]
+pub fn candidates(view: &GridView) -> Vec<String> {
+    let mut list = view.suffixes.clone();
+    list.extend(
+        view.alternatives
+            .iter()
+            .filter(|s| !view.suffixes.contains(s))
+            .cloned(),
+    );
+    list
+}
+
 /// The suffixes typed in the field, separated by commas or spaces; the TOML adds the `_` they lack.
 #[must_use]
 pub fn parse_suffixes(text: &str) -> Vec<String> {
@@ -114,7 +130,13 @@ pub fn SuffixGridSection(state: Signal<AppState>, table: String) -> Element {
         )
     };
     let view = grid_view(in_toml.as_deref(), decided.as_ref(), grids_on);
-    let mut draft = use_signal(|| view.as_ref().map_or_default(|v| v.suffixes.join(", ")));
+    // one box per suffix found or left out; the grid ones are ticked, the field adds one the detection missed
+    let mut listed = use_signal(|| view.as_ref().map_or_default(candidates));
+    let mut ticked = use_signal(|| {
+        view.as_ref()
+            .map_or_default(|v| v.suffixes.iter().cloned().collect::<HashSet<String>>())
+    });
+    let mut extra = use_signal(String::new);
     let Some(view) = view else {
         return rsx! {};
     };
@@ -125,10 +147,19 @@ pub fn SuffixGridSection(state: Signal<AppState>, table: String) -> Element {
         });
     };
     let (apply, keep, automatic) = (set.clone(), set.clone(), set);
-    let typed = parse_suffixes(&draft.read());
-    let can_apply = !typed.is_empty();
+    let chosen = move || -> Vec<String> {
+        let on = ticked.read();
+        listed
+            .read()
+            .iter()
+            .filter(|s| on.contains(*s))
+            .cloned()
+            .collect()
+    };
+    let can_apply = !chosen().is_empty();
     let has_key = in_toml.is_some();
-    let (alternatives, prefixes) = (view.alternatives.join(", "), view.prefixes.join(", "));
+    let left_out: HashSet<String> = view.alternatives.iter().cloned().collect();
+    let prefixes = view.prefixes.join(", ");
     rsx! {
         div { style: "margin-top:16px;padding-top:12px;border-top:1px solid var(--bd);",
             div { style: "font-size:var(--fs-sm);margin-bottom:4px;",
@@ -142,31 +173,73 @@ pub fn SuffixGridSection(state: Signal<AppState>, table: String) -> Element {
                     " : {columns.join(\", \")}"
                 }
             }
-            if !alternatives.is_empty() {
-                p {
-                    style: "font-size:var(--fs-xs);color:var(--fg-4);font-style:italic;line-height:1.4;",
-                    title: "never filled together with the others: they stay in the key/value table",
-                    "Left out, never filled together: {alternatives}"
-                }
-            }
             if !prefixes.is_empty() {
                 p { style: "font-size:var(--fs-xs);color:var(--fg-4);font-style:italic;line-height:1.4;",
                     "Grid upside down, to set by hand in the TOML: prefix_columns = {prefixes}"
                 }
             }
-            input {
-                r#type: "text",
-                value: "{draft}",
-                placeholder: "_100g, _unit, _serving",
-                style: "width:100%;font-family:'JetBrains Mono',monospace;font-size:var(--fs-xs);margin:6px 0;",
-                oninput: move |e: Event<FormData>| draft.set(e.value()),
+            div { style: "display:flex;flex-wrap:wrap;gap:4px 12px;margin:6px 0;",
+                for suffix in listed.read().clone() {
+                    {
+                    let on = ticked.read().contains(&suffix);
+                    let was_left_out = left_out.contains(&suffix);
+                    rsx! {
+                    label {
+                        key: "{suffix}",
+                        style: "display:flex;align-items:center;gap:4px;cursor:pointer;font-size:var(--fs-xs);",
+                        title: if was_left_out { "never filled together with the others: left out of the grid, in the key/value table" } else { "a column of the _pivot table" },
+                        input {
+                            r#type: "checkbox",
+                            checked: on,
+                            onchange: {
+                                move |e: Event<FormData>| {
+                                    if e.value() == "true" {
+                                        ticked.write().insert(suffix.clone());
+                                    } else {
+                                        ticked.write().remove(&suffix);
+                                    }
+                                }
+                            },
+                        }
+                        span { style: "font-family:'JetBrains Mono',monospace;", "{suffix}" }
+                        if was_left_out {
+                            span { style: "color:var(--fg-4);font-style:italic;", "left out" }
+                        }
+                    }
+                    }
+                    }
+                }
+            }
+            div { style: "display:flex;gap:6px;margin-bottom:6px;",
+                input {
+                    r#type: "text",
+                    value: "{extra}",
+                    placeholder: "another suffix, e.g. _serving",
+                    style: "flex:1;font-family:'JetBrains Mono',monospace;font-size:var(--fs-xs);",
+                    oninput: move |e: Event<FormData>| extra.set(e.value()),
+                }
+                button {
+                    class: "btn",
+                    disabled: parse_suffixes(&extra.read()).is_empty(),
+                    title: "add a suffix the detection did not find, ticked",
+                    onclick: move |_| {
+                        for suffix in parse_suffixes(&extra.read()) {
+                            if !listed.read().contains(&suffix) {
+                                listed.write().push(suffix.clone());
+                            }
+                            ticked.write().insert(suffix);
+                        }
+                        extra.set(String::new());
+                    },
+                    "Add"
+                }
             }
             div { style: "display:flex;gap:6px;flex-wrap:wrap;",
                 button {
                     class: "btn",
                     disabled: !can_apply,
-                    title: "write these suffixes in the TOML (suffix_columns)",
-                    onclick: move |_| apply(Some(parse_suffixes(&draft.read()))),
+                    title: "write the ticked suffixes in the TOML (suffix_columns)",
+                    onclick: move |_| apply(Some(chosen())),
                     "Apply"
                 }
                 button {
@@ -245,6 +318,17 @@ mod tests {
             grid_view(None, Some(&decided(&[], false, on())), true),
             None
         );
+    }
+
+    #[test]
+    fn the_suffixes_left_out_follow_those_of_the_grid() {
+        let view = GridView {
+            status: String::new(),
+            suffixes: vec!["_100g".to_string(), "_unit".to_string()],
+            alternatives: vec!["_de".to_string(), "_unit".to_string()],
+            prefixes: Vec::new(),
+        };
+        assert_eq!(candidates(&view), ["_100g", "_unit", "_de"]);
     }
 
     #[test]
