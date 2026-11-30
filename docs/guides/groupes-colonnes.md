@@ -34,6 +34,12 @@ symbols:
   - CheckedGrid::confirm_repeated
   - MIN_REPEATED_BASES
   - apply_confirmed_grids
+  - grid_decisions
+  - rest_fits
+  - keys_read
+  - grid_candidates
+  - may_split
+  - apply_structured_pivot_split
   - toml_grid_tables
   - suffix_grid
   - TomlStrategy::rebuilds_columns
@@ -99,7 +105,6 @@ symbols:
   - group_proposals
   - apply_auto_groups
   - proposals_after_grids
-  - grids_found
   - grid_only
   - sample_view
   - observe_row
@@ -172,7 +177,7 @@ plusieurs familles n'est confirmé que si un **signal de données** (tableau ci-
 | Découpe des noms | `normalize` (`names.rs`) | non |
 | Sorties de `--suggest` | `to_toml`, `to_markdown` (`render.rs`) | non |
 | Grille proposée par `--suggest` : suffixes alternatifs, grille à l'envers (#199) | `split_alternatives`, `ASPECT_MIN_OVERLAP`, `CheckedGrid::turn_if_upside_down` (`suffixes.rs`), appelés par `suffix_grid` (`suggest.rs`) | non |
-| Grille appliquée seule avant les groupes (#243) | `CheckedGrid::confirm_repeated`, `MIN_REPEATED_BASES` (`suffixes.rs`) ; `apply_confirmed_grids`, `toml_grid_tables` (`auto.rs`) | non |
+| Grille appliquée seule avant les groupes (#243, #249) | `CheckedGrid::confirm_repeated`, `MIN_REPEATED_BASES` (`suffixes.rs`) ; `grid_decisions`, `rest_fits`, `keys_read`, `apply_confirmed_grids`, `toml_grid_tables` (`auto.rs`) | non |
 | Règles d'un groupe appliqué | `apply_column_groups`, `judge`, `check_group`, `forbid_emptying`, `MIN_GROUP_COLUMNS` | non |
 | Nom des tables de groupe | `group_table_name` (`naming.rs`), `avoid_taken_names` | non |
 | Tables proposées | `eligible`, puis les filtres de `suggest` et de `name_proposals` (§ 3) | non |
@@ -203,9 +208,12 @@ CLI : post_process_schema (pipeline.rs)
      par défaut (sauf --no-group-columns ; IHM : la case de Setup), tables cochées dans un ancien snapshot de l'IHM,
      ou column_groups = "auto" (is_auto, 217b) ; sauf tables dont le TOML a leurs propres column_groups ou {}
      (toml_group_tables)
-       ├─ apply_confirmed_grids (sauf --no-suffix-grids, #243) : sur group_view, suffix_grid de chaque table eligible
-       │  encore Columns, avec ses signaux ; une grille qui applies (confirm_repeated) devient un suffix_columns passé à
-       │  apply_config ; sauf toml_grid_tables (suffix_columns, prefix_columns, strategy, column_groups propres)
+       ├─ apply_confirmed_grids (sauf --no-suffix-grids, #243) → confirmed_grids → grid_decisions (#249) : sur
+       │  sample_view (group_view, une table pivotée y étant réduite au plancher), suffix_grid de chaque table eligible
+       │  d'avant le split encore Columns, avec ses signaux (keys_read : ses propres clés pour une table réduite) ; une
+       │  grille qui applies (confirm_repeated, et rest_fits : ce qu'elle laisse n'est pas une table large) devient un
+       │  suffix_columns passé à apply_config ; sauf toml_grid_tables (suffix_columns, prefix_columns, strategy,
+       │  column_groups propres)
        ├─ group_view (registry.rs), recalculée après les grilles : le split au vrai seuil (un pivot reste un pivot), chaque table coupée gardant
        │  ses clés au-dessus de group_floor (keep_threshold) : la vue qu'a échantillonnée la Pass 1
        ├─ name_proposals sur la vue : tables eligible, pas déjà découpées, au plus MAX_COLUMNS clés
@@ -219,8 +227,8 @@ CLI : post_process_schema (pipeline.rs)
 
 --suggest : suggest_groups → finalized_schema (sans le split) → suggest (suggest.rs), avec l'échantillon de la
   Pass 1 (aucun pour --limit 0), sans relire le fichier (#152)
-  ├─ grids_found : la grille de chaque table eligible d'avant le split, lue sur group_view, ou sur sample_view
-  │  pour une table que le split pivote (échantillonnée réduite au plancher) ; applies comme à l'import
+  ├─ grid_decisions (auto.rs, la même décision que l'import, #249) : la grille de chaque table eligible et ses
+  │  signaux ; les tables sans échantillon y sont lues aux noms seuls, pour le rapport
   ├─ proposals_after_grids : sur une copie, apply_confirmed_grids (sauf --no-suffix-grids), group_view, puis
   │  group_proposals (auto.rs) : name_proposals + drop_column_less_groups, la même règle que l'import
   ├─ placements avec un modèle ; grid_only pour les autres tables eligible (pivotées, ou trop étroites après
@@ -278,6 +286,10 @@ par `RowSampler` ; il est sauvé dans le snapshot (`SchemaSnapshot`, champ `samp
   changed »). La table d'identité d'une grille n'a plus les colonnes de son échantillon : ce qui en reste est groupé
   par les noms seuls (`ColumnGroupFusionUnconfirmed` si une fusion restait à confirmer). Seule une grille de suffixes
   s'applique ; une grille à l'envers (`prefixes`) reste proposée.
+- **L'identité d'une grille n'est plus coupée** (#249). Après `apply_structured_pivot_split`, la table d'identité est
+  `AutoSplit` et `may_split` la saute : toutes les clés hors grille restent des colonnes. `rest_fits` refuse donc une
+  grille qui laisserait plus de `wide_column_threshold` colonnes ; la table garde alors ses groupes et son split. Une
+  seule décision (`grid_decisions`) sert l'import et `--suggest` : un critère ajouté ailleurs recrée l'écart de #152.
 - **Deux `_wide` ne prennent jamais la même clé** (#238). Le `_wide` d'un groupe ne prend que ses clés rares
   (`rare_keys` : les `medium_keys` de son `AutoSplit`) ; celui de la table laisse les colonnes et les clés rares de
   ses groupes (`written_as_column`) et prend tout le reste, même une clé que la Pass 1 n'a pas vue. La ligne d'un

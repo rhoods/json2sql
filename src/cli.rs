@@ -221,8 +221,9 @@ pub struct Cli {
     /// Do not apply the suffix grids by themselves (#243): they stay proposed by --suggest, as before. By default, the
     /// grid of a child table (`x`, `x_100g`, `x_unit`…: one `_pivot` row per base) is applied before the column groups
     /// when the Pass 1 sample confirms it: at least two suffixes filled together, carried by at least three bases, and
-    /// at least 30 % of the table's keys. A `suffix_columns`, `prefix_columns`, `strategy` or `column_groups` key in
-    /// the --schema-config section of a table wins.
+    /// at least 30 % of the table's keys; and what it leaves makes no wide table (at most --wide-column-threshold
+    /// columns). A table the split would pivot (values of one type) gets its grid too (#249). A `suffix_columns`,
+    /// `prefix_columns`, `strategy` or `column_groups` key in the --schema-config section of a table wins.
     #[arg(long, default_value_t = false)]
     pub no_suffix_grids: bool,
 
