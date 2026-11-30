@@ -21,6 +21,10 @@
 //! - fn `split_with_groups` — groupes automatiques puis split, partagés par la CLI et l'IHM : groupes proposés sur la vue au plancher, appliqués avant le split ; réglage global, tables cochées, `"auto"` du TOML, jamais une table aux groupes propres (#217, #238).
 //! - fn `apply_confirmed_grids` — applique, avant les groupes, les grilles de suffixes que l'échantillon confirme sur assez de bases, comme un `suffix_columns` du TOML (#243).
 //! - fn `confirmed_grids` — la section `suffix_columns` de chaque table dont la grille s'applique (#243).
+//! - fn `grid_decisions` — la grille de chaque table éligible et ses signaux : une seule décision pour l'import et `--suggest`, tables pivotées comprises (#152, #249).
+//! - fn `keys_read` — les clés où chercher la grille d'une table : toutes pour une table coupée par fréquence, les siennes pour une table pivotée réduite au plancher (#249).
+//! - fn `grid_candidates` — les tables éligibles dont la grille est décidée, sans celles qu'une config a déjà découpées.
+//! - fn `rest_fits` — vrai si les colonnes que laisse la grille ne font pas une table large : l'identité d'une grille n'est plus coupée.
 //! - fn `toml_grid_tables` — tables dont le TOML décide déjà la forme : `suffix_columns`, `prefix_columns`, `strategy` ou ses propres `column_groups`.
 //! - fn `apply_auto_groups` — groupes automatiques des tables voulues, proposés sur la vue au plancher et appliqués avant le split (#238).
 //! - fn `group_proposals` — propositions des groupes automatiques sur la vue au plancher, avec l'échantillon de la Pass 1 : la même règle pour l'import et pour `--suggest` (#152).
@@ -31,16 +35,19 @@
 use std::collections::{HashMap, HashSet};
 
 use super::lexical::MAX_COLUMNS;
+use super::proposal::data_status;
 use super::proposal::{DataSignals, DataStatus, Status, TableProposal};
 use super::sample::StoredSample;
+use super::suffixes::CheckedGrid;
 use super::suggest::{data_columns_by_name, eligible, proposal_for, suffix_grid};
 use crate::error::Result;
 use crate::schema::column_groups::apply_column_groups;
 use crate::schema::config::{ConfigWarning, SchemaConfig};
 use crate::schema::finalizer::OverflowWarning;
-use crate::schema::registry::{group_view, split_wide_tables, RegistryConfig};
-use crate::schema::stats::{observed_keys_by_table, ColumnStats};
-use crate::schema::table_schema::{InferredStrategy, TableSchema};
+use crate::schema::registry::{group_view, sample_view, split_wide_tables, RegistryConfig};
+use crate::schema::stats::{observed_keys_by_table, ColumnStats, ObservedKeys};
+use crate::schema::suffix_detector::build_suffix_schema_from_list;
+use crate::schema::table_schema::{GridSide, InferredStrategy, TableSchema};
 
 /// The proposals of the tables to split that `wanted` keeps, in the order of their names: an eligible table, not
 /// split yet, that is not a group table. Each uses the data signals of its Pass 1 sample in `samples` when it has
@@ -266,8 +273,7 @@ pub(super) fn apply_confirmed_grids(
     })
 }
 
-/// The `suffix_columns` section of each table of [`apply_confirmed_grids`] whose grid applies: an eligible table of
-/// [`group_view`] still `Columns` in `schemas`, with a Pass 1 sample, not in [`toml_grid_tables`].
+/// The `suffix_columns` section of each table of [`apply_confirmed_grids`] whose grid applies ([`grid_decisions`]).
 fn confirmed_grids(
     schemas: &[TableSchema],
     stats: &[ColumnStats],
@@ -275,29 +281,109 @@ fn confirmed_grids(
     config: Option<&SchemaConfig>,
     registry: &RegistryConfig,
 ) -> HashMap<String, HashMap<String, toml::Value>> {
-    let owned = config.map_or_default(toml_grid_tables);
-    let columns_strategy: HashSet<&str> = schemas
-        .iter()
-        .filter(|t| matches!(t.inferred_strategy, InferredStrategy::Columns))
-        .map(|t| t.name.as_str())
-        .collect();
-    let observed = observed_keys_by_table(stats.iter());
-    group_view(schemas, stats, registry)
-        .iter()
-        .filter(|t| {
-            eligible(t) && columns_strategy.contains(t.name.as_str()) && !owned.contains(&t.name)
-        })
-        .filter_map(|t| {
-            let data = signals_of(t, samples).ok()?;
-            let grid = suffix_grid(t, observed.get(t.name.as_str()), Some(&data));
-            grid.applies.then(|| {
-                let list = grid.aspects.into_iter().map(toml::Value::String).collect();
-                let section =
-                    HashMap::from([("suffix_columns".to_string(), toml::Value::Array(list))]);
-                (t.name.clone(), section)
-            })
+    grid_decisions(schemas, stats, samples, config, registry, (true, false))
+        .into_iter()
+        .filter(|(_, (grid, _))| grid.applies)
+        .map(|(table, (grid, _))| {
+            let list = grid.aspects.into_iter().map(toml::Value::String).collect();
+            let section = HashMap::from([("suffix_columns".to_string(), toml::Value::Array(list))]);
+            (table, section)
         })
         .collect()
+}
+
+/// The suffix grid of each eligible table of the pre-split `schemas` and what its data signals saw: ONE decision for
+/// the import and for `--suggest` (#152). The grid is read on the table of [`sample_view`], with its Pass 1 sample:
+/// the table of the group view, or the cut of a table the split pivots (#249); without either (an older snapshot), on
+/// the pre-split table from its names alone. `applies` when `grids`, the table is still `Columns`, the TOML does not
+/// decide it, the sample confirms the grid ([`CheckedGrid::confirm_repeated`]) and what the grid leaves fits as
+/// columns ([`rest_fits`]).
+pub(super) fn grid_decisions(
+    schemas: &[TableSchema],
+    stats: &[ColumnStats],
+    samples: &[StoredSample],
+    config: Option<&SchemaConfig>,
+    registry: &RegistryConfig,
+    (grids, report): (bool, bool),
+) -> HashMap<String, (CheckedGrid, DataStatus)> {
+    let owned = config.map_or_default(toml_grid_tables);
+    let observed = observed_keys_by_table(stats.iter());
+    let view = sample_view(schemas, stats, registry);
+    grid_candidates(schemas)
+        .filter_map(|pre| {
+            let table = view
+                .iter()
+                .find(|t| t.name == pre.name)
+                .filter(|t| eligible(t))
+                .unwrap_or(pre);
+            let data = signals_of(table, samples);
+            // without a sample nothing applies: only the report of --suggest reads the names alone
+            if !report && data.is_err() {
+                return None;
+            }
+            let seen = data_status(data.as_ref().map_err(String::as_str));
+            let keys = observed.get(pre.name.as_str());
+            let read = keys.map(|keys| keys_read(table, keys));
+            let mut grid = suffix_grid(table, read.as_deref(), data.as_ref().ok());
+            grid.applies &= grids
+                && matches!(pre.inferred_strategy, InferredStrategy::Columns)
+                && !owned.contains(&pre.name)
+                && keys.is_some_and(|keys| rest_fits(pre, &grid, keys, registry));
+            Some((pre.name.clone(), (grid, seen)))
+        })
+        .collect()
+}
+
+/// The keys the grid of `table` is looked for in: all of `keys` for a table the split cuts by frequency, as in #243;
+/// only its own columns for a `Columns` table, which is the cut of a table the split pivots (#249, `sample_view`): its
+/// grid is checked on the keys its sample holds, not on the tens of thousands of rare ones (81 622 on OFF).
+fn keys_read<'k>(
+    table: &TableSchema,
+    keys: &'k ObservedKeys,
+) -> std::borrow::Cow<'k, ObservedKeys> {
+    if !matches!(table.inferred_strategy, InferredStrategy::Columns) {
+        return std::borrow::Cow::Borrowed(keys);
+    }
+    let columns: HashSet<&str> = table
+        .data_columns()
+        .map(|c| c.original_name.as_str())
+        .collect();
+    std::borrow::Cow::Owned(
+        keys.iter()
+            .filter(|(k, _)| columns.contains(k.as_str()))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect(),
+    )
+}
+
+/// The eligible tables of `schemas` whose grid is decided: as [`name_proposals`], not a table a config already
+/// split, nor its group tables.
+fn grid_candidates(schemas: &[TableSchema]) -> impl Iterator<Item = &TableSchema> {
+    let made: HashSet<&str> = schemas
+        .iter()
+        .flat_map(|s| s.column_groups.iter().map(String::as_str))
+        .collect();
+    schemas.iter().filter(move |t| {
+        eligible(t) && t.column_groups.is_empty() && !made.contains(t.name.as_str())
+    })
+}
+
+/// The data columns `grid` leaves in `table` make no wide table (`registry.wide_column_threshold`, 0: no limit): the
+/// identity of a grid is never split again, so they would all stay columns, rare or not. Failing that, the table gets
+/// its groups and the split, as without the grid. shortcut: a second companion of the identity would let the split
+/// cut what is left; add one if large grids beside many rare keys come up.
+fn rest_fits(
+    table: &TableSchema,
+    grid: &CheckedGrid,
+    keys: &ObservedKeys,
+    registry: &RegistryConfig,
+) -> bool {
+    let (_, grid_keys) = build_suffix_schema_from_list(&grid.aspects, GridSide::Suffix, keys);
+    let rest = table
+        .data_columns()
+        .filter(|c| !grid_keys.contains(&c.original_name))
+        .count();
+    registry.wide_column_threshold == 0 || rest <= registry.wide_column_threshold
 }
 
 /// The tables whose TOML section already decides their shape: a grid of its own (`suffix_columns`, `prefix_columns`),

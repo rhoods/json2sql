@@ -559,8 +559,9 @@ const METEO: [&str; 12] = [
     "solar_radiation",
 ];
 
-// Suffixes « aspects » remplis ensemble : la grille est bonne. Elle n'est plus appliquée sans TOML (T8) ; elle est
-// proposée, commentée, dans le fichier de `--suggest`.
+// Suffixes « aspects » remplis ensemble : la grille est bonne. Les valeurs sont d'un seul type, le split pivoterait
+// la table ; l'échantillon de la Pass 1 la confirme : elle s'applique seule (#249). `--no-suffix-grids` la laisse
+// proposée, commentée, dans le fichier de `--suggest`, et la table en clé/valeur.
 #[test]
 fn suffix_grid_of_statistics() {
     let rows = rows_with_obj(|i| {
@@ -569,7 +570,18 @@ fn suffix_grid_of_statistics() {
             json!(1.5)
         })
     });
-    assert_split(&dry_run("t", &rows, &[], None), "t_obj_pivot");
+    assert_eq!(
+        dry_run("t", &rows, &[], None).shape(),
+        expected(&[
+            ("t", &["id"]),
+            ("t_obj", &[]),
+            ("t_obj_pivot", &["name", "avg", "max", "min"]),
+        ])
+    );
+    assert_split(
+        &dry_run("t", &rows, &["--no-suffix-grids"], None),
+        "t_obj_pivot",
+    );
     let proposed = suggest_toml("t", &rows);
     assert!(
         proposed.contains("[t_obj]\n")
@@ -796,12 +808,13 @@ fn meteo_stats() -> Vec<Value> {
     })
 }
 
-// Point réservé 1 : `suffix_columns` s'applique à une table large et creuse, que le split aurait coupée. Sans la
-// grille automatique, la table passe en clé/valeur ; avec la grille du TOML, elle a ses colonnes de suffixes.
+// Point réservé 1 : `suffix_columns` s'applique à une table large et creuse, que le split aurait coupée. Sans grille
+// (`--no-suffix-grids`, sinon l'échantillon la confirme et l'applique seul, #249), la table passe en clé/valeur ; avec
+// la grille du TOML, elle a ses colonnes de suffixes.
 #[test]
 fn t9_suffix_columns_apply_to_a_wide_sparse_table() {
     let rows = meteo_stats();
-    let args: [&str; 0] = [];
+    let args = ["--no-suffix-grids"];
     let split = dry_run("t", &rows, &args, None);
     assert_eq!(
         split.shape(),
@@ -875,5 +888,36 @@ fn t9_a_snapshot_reloads_with_another_toml() {
             ("events_metrics", &["m_4", "m_5", "m_6"]),
             ("events_wide", &["key", "value"]),
         ])
+    );
+}
+
+// #249 : une grille confirmée qui laisserait une table large (60 clés rares à côté de 12 bases × `x`, `x_100g`,
+// `x_unit`) ne s'applique pas seule : l'identité d'une grille n'est plus coupée, ses clés rares resteraient toutes en
+// colonnes. La table garde ses groupes par base et son `_wide`, comme sans la grille.
+#[test]
+fn a_grid_that_leaves_a_wide_table_is_not_applied_by_itself() {
+    let bases = [
+        "ca", "fe", "mg", "na", "zn", "cu", "se", "k", "p", "i", "mn", "cr",
+    ];
+    let rows: Vec<Value> = (0..400)
+        .map(|i| {
+            let mut obj = serde_json::Map::new();
+            for b in bases {
+                obj.insert(b.to_string(), json!(i));
+                obj.insert(format!("{b}_100g"), json!(f64::from(i) / 10.0));
+                obj.insert(format!("{b}_unit"), json!("mg"));
+            }
+            for r in [i % 60, (i * 7 + 3) % 60] {
+                obj.insert(format!("rare{r}"), json!(1.5));
+            }
+            json!({"id": i, "obj": obj})
+        })
+        .collect();
+    let run = dry_run("t", &rows, &[], None);
+    let shape = run.shape();
+    assert!(!shape.contains_key("t_obj_pivot"), "{shape:?}");
+    assert!(
+        shape.contains_key("t_obj_wide") && shape.contains_key("t_obj_ca"),
+        "{shape:?}"
     );
 }

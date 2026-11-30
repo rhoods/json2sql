@@ -141,8 +141,10 @@ pub fn sample_view(
     config: &RegistryConfig,
 ) -> Vec<crate::schema::table_schema::TableSchema> {
     let mut view = group_view(schemas, stats, config);
+    let by_name: std::collections::HashMap<&str, &crate::schema::table_schema::TableSchema> =
+        schemas.iter().map(|s| (s.name.as_str(), s)).collect();
     for table in &mut view {
-        let Some(pre) = schemas.iter().find(|s| s.name == table.name) else {
+        let Some(&pre) = by_name.get(table.name.as_str()) else {
             continue;
         };
         let pivoted = table.data_columns().next().is_none()

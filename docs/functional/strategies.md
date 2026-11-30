@@ -191,6 +191,11 @@ Pass 1 la confirme, avant les groupes de colonnes :
   jamais sont des alternatives (`title_fr` / `title_en`, `temp_c` / `temp_f`) et restent hors de la grille ;
 - au moins trois noms qui portent deux de ces suffixes ou plus : `new_cases` et `new_deaths` seuls ne suffisent pas ;
 - au moins 30 % des clés de la table dans la grille ;
+- ce que la grille laisse dans la table n'en fait pas une table large (au plus `--wide-column-threshold` colonnes) :
+  la table d'une grille n'est plus coupée par le split, ses clés rares resteraient toutes en colonnes. Sinon, la
+  table garde ses groupes et son split, comme sans la grille (#249) ;
+- une table que le split pivoterait (valeurs d'un seul type, `x_min`, `x_max`, `x_avg` en nombres) reçoit aussi sa
+  grille, vérifiée sur ses clés présentes dans au moins `--group-floor` des lignes (#249) ;
 - une table enfant, jamais la racine (#172), avec un échantillon de la Pass 1 (pas sous un tableau d'objets).
 
 Aucun suffixe connu n'est codé dans l'outil : seuls les noms et les données décident. `--no-suffix-grids` (ou la case
