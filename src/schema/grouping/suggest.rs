@@ -18,7 +18,7 @@
 //! - fn `suggest` — propose un découpage pour chaque table éligible, par la règle des groupes automatiques et l'échantillon de la Pass 1 (#152) : grilles, propositions, sorties.
 //! - fn `proposals_after_grids` — les propositions de groupes sur une copie du schéma où les grilles confirmées sont appliquées d'abord, comme à l'import.
 //! - fn `grids_found` — la grille de chaque table éligible avant toute application, et si l'import l'applique (#243).
-//! - fn `grid_only` — la proposition d'une table qui n'a que sa grille, pour le rapport.
+//! - fn `grid_only` — la proposition sans groupe d'une table éligible que les groupes ne prennent pas (pivotée par le split, ou trop étroite après sa grille), pour le rapport.
 //! - fn `proposal_for` — proposition d'une table, à partir de ses colonnes et de ses signaux de données.
 //! - fn `suffix_grid` — la grille que forment les clés d'une table, sans ses suffixes alternatifs (#199) : proposée (#200, T8), appliquée seule quand l'échantillon la confirme sur assez de bases (#243).
 //! - fn `alternatives_left_out` — la grille sans les suffixes alternatifs que trouve l'échantillon (#199).
@@ -38,14 +38,16 @@ use super::auto::{apply_confirmed_grids, group_proposals, signals_of, toml_grid_
 use super::lexical::LexicalParams;
 use super::placement::placements;
 use super::proposal::TableProposal;
-use super::proposal::{avoid_taken_names, propose, ColumnName, DataSignals, DataStatus};
+use super::proposal::{
+    avoid_taken_names, data_status, propose, ColumnName, DataSignals, DataStatus,
+};
 use super::render::{to_markdown, to_toml};
 use super::sample::{empty_sample, observe_row, SampleTarget, Step, StoredSample, TableSample};
 use super::suffixes::{split_alternatives, CheckedGrid};
 use super::values::RANK_SAMPLE;
 use crate::error::{J2sError, Result};
 use crate::schema::config::SchemaConfig;
-use crate::schema::registry::{group_view, RegistryConfig};
+use crate::schema::registry::{group_view, sample_view, RegistryConfig};
 use crate::schema::stats::{observed_keys_by_table, ColumnStats};
 use crate::schema::suffix_detector::{
     build_suffix_schema_from_list, detect_suffix_schema, SUFFIX_MIN_COVERAGE,
@@ -95,18 +97,21 @@ pub fn suggest(
             "no table to split: it needs a Columns or AutoSplit strategy and at least {MIN_TABLE_COLUMNS} data columns"
         )));
     }
-    let mut found = grids_found(schemas, &view, stats, samples, config, grids);
+    let mut found = grids_found(schemas, &view, stats, samples, config, registry, grids);
     let mut proposals = proposals_after_grids(schemas, stats, samples, config, registry, grids)?;
     for proposal in &mut proposals {
-        proposal.suffixes = found.remove(&proposal.table).unwrap_or_default();
+        proposal.suffixes = found
+            .remove(&proposal.table)
+            .map_or_default(|(grid, _)| grid);
         if let Some(embedder) = embedder {
             proposal.placements = placements(proposal, embedder);
         }
     }
-    // A table whose grid leaves too few columns for the groups keeps its grid in the report.
-    proposals.extend(found.into_iter().filter_map(|(table, grid)| {
+    // The other eligible tables (pivoted by the split, or left too narrow by their grid) keep their line and their
+    // grid in the report, as before #152.
+    proposals.extend(found.into_iter().filter_map(|(table, (grid, data))| {
         let table = schemas.iter().find(|t| t.name == table)?;
-        (!grid.aspects.is_empty() || !grid.prefixes.is_empty()).then(|| grid_only(table, grid))
+        Some(grid_only(table, grid, data))
     }));
     proposals.sort_by(|a, b| a.table.cmp(&b.table));
     Ok(Suggestion {
@@ -139,8 +144,9 @@ fn proposals_after_grids(
 }
 
 /// The suffix grid of each eligible table of the pre-split `schemas`, before any is applied, as `--suggest` always
-/// looked for them (#200): on its table of [`group_view`] with the Pass 1 sample when the view keeps it eligible, on
-/// the pre-split table from its names alone when the view pivots it (one type of values: no sample of it). `applies`
+/// looked for them (#200): on its table of [`group_view`] with the Pass 1 sample when the view keeps it eligible; when
+/// the view pivots it (one type of values), on its cut of [`sample_view`], which Pass 1 samples too; on the pre-split
+/// table from its names alone without either (an older snapshot). `applies`
 /// only for the grids the import applies: `grids`, not decided by the TOML, still `Columns` and eligible in the view.
 fn grids_found(
     schemas: &[TableSchema],
@@ -148,10 +154,12 @@ fn grids_found(
     stats: &[ColumnStats],
     samples: &[StoredSample],
     config: Option<&SchemaConfig>,
+    registry: &RegistryConfig,
     grids: bool,
-) -> HashMap<String, CheckedGrid> {
+) -> HashMap<String, (CheckedGrid, DataStatus)> {
     let owned = config.map_or_default(toml_grid_tables);
     let observed = observed_keys_by_table(stats);
+    let cuts = sample_view(schemas, stats, registry);
     schemas
         .iter()
         .filter(|t| eligible(t))
@@ -160,20 +168,27 @@ fn grids_found(
                 .iter()
                 .find(|t| t.name == pre.name)
                 .filter(|t| eligible(t));
-            let table = in_view.unwrap_or(pre);
-            let data = signals_of(table, samples).ok();
-            let mut grid = suffix_grid(table, observed.get(table.name.as_str()), data.as_ref());
+            // a table the split pivots is sampled cut to its keys above the floor (#152)
+            let cut = cuts
+                .iter()
+                .find(|t| t.name == pre.name)
+                .filter(|t| eligible(t));
+            let table = in_view.or(cut).unwrap_or(pre);
+            let data = signals_of(table, samples);
+            let seen = data_status(data.as_ref().map_err(String::as_str));
+            let mut grid =
+                suffix_grid(table, observed.get(table.name.as_str()), data.as_ref().ok());
             grid.applies &= grids
                 && in_view.is_some()
                 && matches!(pre.inferred_strategy, InferredStrategy::Columns)
                 && !owned.contains(&pre.name);
-            (pre.name.clone(), grid)
+            (pre.name.clone(), (grid, seen))
         })
         .collect()
 }
 
-/// The proposal of a table with its grid and no group: its columns, for the report.
-fn grid_only(table: &TableSchema, grid: CheckedGrid) -> TableProposal {
+/// The proposal of a table with its grid and no group, for the report: its columns, and what its data signals saw.
+fn grid_only(table: &TableSchema, grid: CheckedGrid, data: DataStatus) -> TableProposal {
     let columns: Vec<ColumnName> = data_columns_by_name(table)
         .into_iter()
         .map(|c| ColumnName {
@@ -188,7 +203,7 @@ fn grid_only(table: &TableSchema, grid: CheckedGrid) -> TableProposal {
         stems: Vec::new(),
         groups: Vec::new(),
         families: Vec::new(),
-        data: DataStatus::Off("its suffix grid leaves too few columns for groups".to_string()),
+        data,
         placements: Vec::new(),
         attachments: Vec::new(),
         suffixes: grid,

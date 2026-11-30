@@ -101,6 +101,7 @@ symbols:
   - proposals_after_grids
   - grids_found
   - grid_only
+  - sample_view
   - observe_row
   - is_present
   - TableSample
@@ -218,10 +219,12 @@ CLI : post_process_schema (pipeline.rs)
 
 --suggest : suggest_groups → finalized_schema (sans le split) → suggest (suggest.rs), avec l'échantillon de la
   Pass 1 (aucun pour --limit 0), sans relire le fichier (#152)
-  ├─ group_view, grids_found : la grille de chaque table eligible, applies comme à l'import
+  ├─ grids_found : la grille de chaque table eligible d'avant le split, lue sur group_view, ou sur sample_view
+  │  pour une table que le split pivote (échantillonnée réduite au plancher) ; applies comme à l'import
   ├─ proposals_after_grids : sur une copie, apply_confirmed_grids (sauf --no-suffix-grids), group_view, puis
   │  group_proposals (auto.rs) : name_proposals + drop_column_less_groups, la même règle que l'import
-  ├─ placements avec un modèle ; grid_only pour une table qui n'a plus que sa grille
+  ├─ placements avec un modèle ; grid_only pour les autres tables eligible (pivotées, ou trop étroites après
+  │  leur grille) : leur grille et leurs signaux dans le rapport
   └─ Suggestion { toml: to_toml, report: to_markdown }, tables par nom
 
 IHM : build_effective_schemas (overrides.rs)
