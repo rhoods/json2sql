@@ -267,6 +267,12 @@ d'un préfixe qui n'en a pas (`min` devient `min_`) ; un préfixe qui finit par 
 à l'envers en camelCase (`minTemp`, `maxTemp`…) n'est pas proposée : `min` se relirait `min_`. Avec `suffix_columns` dans la même section, `suffix_columns`
 s'applique et `prefix_columns` est ignoré, avec un avertissement.
 
+**Une grille à l'envers n'est jamais appliquée seule** (#250), ni une grille de langues qui laisserait une table
+large : `--suggest` les propose, le TOML décide. Les noms ne disent pas si des clés sont des champs ou des données.
+Sur OpenFoodFacts, `owner_fields` a des clés en `{champ}_{langue}` (`product_name_fr`, `generic_name_nl`…), mais ses
+valeurs sont des horodatages : la date à laquelle le producteur a rempli chaque champ. Ses clés sont des données, et
+le pivot `(key, value)` est la bonne forme ; une grille rangerait des dates dans une colonne par langue.
+
 **La proposer.** `--suggest FICHIER` cherche une grille dans chaque table d'au moins 20 colonnes de données et l'écrit
 **en commentaire** sous la section de la table : `# suffix_columns = ["_100g", "_serving"]`. Enlever le `#` l'applique.
 L'ancienne forme `strategy = "structured_pivot"` avec `suffix_columns` est toujours lue. Une grille n'est proposée que
