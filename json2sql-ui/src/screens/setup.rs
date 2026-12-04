@@ -7,6 +7,7 @@
 //! - fn `SetupScreen` — composant : les 4 accordéons (source, sorties optionnelles, cible PG, options avancées), lance le picker de fichier et déclenche le test de connexion
 //! - fn `load_snapshot_into` — charge un snapshot comme Pass 1 de l'état et dérive le schéma avec le TOML du projet (groupes automatiques compris) ; l'erreur du TOML à afficher (#217)
 //! - fn `TlsSettings` — réglages TLS de la connexion : `sslmode`, fichier de CA des modes verify, channel binding (#247, #259).
+//! - const `DEFAULT_ROOT_HINT` — l'aide du champ de CA : le fichier de CA par défaut de libpq selon le système (#259).
 //! - fn `relative_path` — un chemin de CA relatif, qui dépendrait du dossier de lancement de l'IHM (#259).
 //! - fn `connection_changed` — un champ de connexion a changé : efface le résultat du dernier test et sauve le projet (#247).
 //! - fn `PgConnectionForm` — composant : formulaire de connexion `PostgreSQL` (hôte/port/base/identifiants)
@@ -985,7 +986,7 @@ fn TlsSettings(mut state: Signal<AppState>) -> Element {
                 if verify {
                     "The server certificate is checked against the CA below. verify-full also checks the host name: only it stops a server posing as another."
                 } else {
-                    "The server certificate is not checked, as with libpq's prefer and require: use verify-full to check it."
+                    "The server certificate is not checked, as with libpq's prefer and require (unless PGSSLROOTCERT is set, then require checks it like verify-ca): use verify-full to check it."
                 }
             }
         }
@@ -997,7 +998,7 @@ fn TlsSettings(mut state: Signal<AppState>) -> Element {
                         class: "input",
                         r#type: "text",
                         value: "{root_cert}",
-                        placeholder: "empty: .postgresql/root.crt in your home; a full file path; or system (verify-full only)",
+                        placeholder: "{DEFAULT_ROOT_HINT}",
                         oninput: move |e| {
                             state.write().project.pg.ssl_root_cert = e.value();
                             connection_changed(state);
@@ -1048,6 +1049,14 @@ fn TlsSettings(mut state: Signal<AppState>) -> Element {
         }
     }
 }
+
+/// The CA field's hint: libpq's default CA file is not at the same place on Windows.
+#[cfg(windows)]
+const DEFAULT_ROOT_HINT: &str =
+    "empty: %APPDATA%\\postgresql\\root.crt; a full file path; or system (verify-full only)";
+#[cfg(not(windows))]
+const DEFAULT_ROOT_HINT: &str =
+    "empty: ~/.postgresql/root.crt; a full file path; or system (verify-full only)";
 
 /// A CA path that is neither empty, `system` nor absolute: it would be read from the folder the app starts in.
 fn relative_path(root_cert: &str) -> bool {

@@ -1,18 +1,19 @@
-//! Connecteurs TLS de `connect` (#247, #259) : sans vérification du certificat pour `prefer` et `require`, comme libpq ;
-//! avec vérification pour `verify-ca` et `verify-full`, sur les racines d'un fichier (`sslrootcert`) ou du système.
+//! Connecteurs TLS de `connect` (#247, #259) : sans vérification du certificat pour `prefer` et `require` sans fichier de
+//! CA, comme libpq ; avec vérification pour `verify-ca`, `verify-full` et `require` avec `sslrootcert`, sur les racines
+//! d'un fichier ou du système.
 //!
 //! Fonctions :
 //! - enum `Roots` — d'où viennent les autorités de confiance : le magasin du système ou un fichier PEM.
 //! - struct `CertCheck` — ce que `verify-ca` / `verify-full` demandent : les racines, et le nom d'hôte ou non.
-//! - fn `any_cert` — le connecteur de `prefer` et `require` (et des demandes d'annulation) : chiffre sans vérifier le
-//!   certificat ; construit une fois.
-//! - fn `checking` — le connecteur de `verify-ca` / `verify-full` : vérifie la chaîne sur les racines de `check`, et le
+//! - fn `any_cert` — le connecteur de `prefer` et de `require` sans fichier de CA (et des demandes d'annulation) :
+//!   chiffre sans vérifier le certificat ; construit une fois.
+//! - fn `checking` — le connecteur de `verify-ca` / `verify-full` et de `require` avec `sslrootcert` : vérifie la chaîne sur les racines de `check`, et le
 //!   nom d'hôte pour `verify-full`.
 //! - fn `checking_config` — la configuration rustls de `checking`.
 //! - fn `provider` — le fournisseur `ring`, partagé par tous les connecteurs.
 //! - fn `client_config` — la configuration rustls commune : versions sûres, ALPN `postgresql`, vérificateur donné.
 //! - fn `root_store` — les autorités de confiance de `Roots`, une erreur claire si aucune n'est lisible.
-//! - fn `system_certs` — les certificats du magasin du système, lus une fois.
+//! - fn `system_certs` — les certificats du magasin du système, gardés une fois lus ; un échec est retenté.
 //! - struct `AcceptAnyCert` — vérificateur qui accepte tout certificat mais contrôle les signatures de la poignée de main.
 //! - fn `AcceptAnyCert::verify_server_cert` — accepte le certificat du serveur sans le vérifier.
 //! - fn `AcceptAnyCert::verify_tls12_signature` — vérifie la signature TLS 1.2 avec les algorithmes de `ring`.
@@ -54,7 +55,7 @@ pub struct CertCheck {
     pub host_name: bool,
 }
 
-/// The connector of `prefer` and `require`, and of every cancel request. Like libpq, it encrypts without checking the
+/// The connector of `prefer`, of `require` without a CA file, and of every cancel request. Like libpq, it encrypts without checking the
 /// certificate, so a local server with a self-signed certificate still works (#247).
 pub fn any_cert() -> MakeRustlsConnect {
     static TLS: LazyLock<MakeRustlsConnect> = LazyLock::new(|| {
@@ -127,22 +128,22 @@ fn root_store(roots: &Roots) -> Result<RootCertStore> {
     Ok(store)
 }
 
-/// The certificates of the system's store (`SSL_CERT_FILE` / `SSL_CERT_DIR` taken into account), read once.
+/// The certificates of the system's store (`SSL_CERT_FILE` / `SSL_CERT_DIR` taken into account), kept once read; a
+/// failure is not kept, so that the UI sees CAs installed after it started.
 fn system_certs() -> Result<Vec<CertificateDer<'static>>> {
-    static SYSTEM: LazyLock<std::result::Result<Vec<CertificateDer<'static>>, String>> =
-        LazyLock::new(|| {
-            let found = rustls_native_certs::load_native_certs();
-            if found.certs.is_empty() {
-                let errors: Vec<String> = found.errors.iter().map(ToString::to_string).collect();
-                Err(format!(
-                    "sslrootcert=system: no CA certificate in the system store ({})",
-                    errors.join("; ")
-                ))
-            } else {
-                Ok(found.certs)
-            }
-        });
-    SYSTEM.clone().map_err(J2sError::DbContext)
+    static SYSTEM: std::sync::OnceLock<Vec<CertificateDer<'static>>> = std::sync::OnceLock::new();
+    if let Some(certs) = SYSTEM.get() {
+        return Ok(certs.clone());
+    }
+    let found = rustls_native_certs::load_native_certs();
+    if found.certs.is_empty() {
+        let errors: Vec<String> = found.errors.iter().map(ToString::to_string).collect();
+        return Err(J2sError::DbContext(format!(
+            "sslrootcert=system: no CA certificate in the system store ({})",
+            errors.join("; ")
+        )));
+    }
+    Ok(SYSTEM.get_or_init(|| found.certs).clone())
 }
 
 /// Accepts any server certificate, but still checks that the handshake is signed with its key.

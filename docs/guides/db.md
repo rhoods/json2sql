@@ -228,12 +228,12 @@ Les deux points d'entrée (CLI et worker de l'IHM) créent les tables chacun de 
   chargement, `VACUUM`, l'autovacuum, `open_constraints_conn` (qui règle ensuite sa session), le worker et le bouton de
   test de l'IHM y passent (#149). Un nouvel appel direct à `tokio_postgres::connect` perdrait le délai, le TLS et la
   tâche de fond qui pilote la connexion.
-- **TLS : chiffré, certificat vérifié en `verify-*` seulement** (#247, #259). `db::tls` construit les connecteurs
+- **TLS : chiffré, certificat vérifié en `verify-*` et en `require` avec `sslrootcert`** (#247, #259). `db::tls` construit les connecteurs
   rustls (fournisseur `ring`, pas d'OpenSSL, ALPN `postgresql` que PostgreSQL 17 exige en `sslnegotiation=direct`).
-  `any_cert`, construit une fois, sert `prefer`, `require` et le `cancel_query` de `cancel_on_drop` : son vérificateur
+  `any_cert`, construit une fois, sert `prefer`, `require` sans fichier de CA et le `cancel_query` de `cancel_on_drop` : son vérificateur
   `AcceptAnyCert` accepte tout certificat (comme libpq, pour qu'un serveur local auto-signé marche) mais vérifie les
-  signatures de la poignée de main. `checking` sert `verify-ca` / `verify-full` : le vérificateur webpki de rustls sur
-  les racines `Roots` (fichier PEM, ou magasin du système lu une fois par `rustls-native-certs`, qui suit
+  signatures de la poignée de main. `checking` sert `verify-ca` / `verify-full` et `require` avec `sslrootcert` (vérifié comme `verify-ca`) : le vérificateur webpki de rustls sur
+  les racines `Roots` (fichier PEM, ou magasin du système lu par `rustls-native-certs`, gardé une fois lu, un échec retenté, qui suit
   `SSL_CERT_FILE`) ; `verify-ca` l'enveloppe dans `IgnoreName`, qui n'accepte qu'un nom d'hôte qui ne correspond pas
   (webpki vérifie le nom après la chaîne). Une demande d'annulation ne vérifie pas le certificat, même en
   `verify-full` : elle ne porte que la clé de la requête. `tokio-postgres` ne connaît ni `allow`, ni `verify-*`, ni
