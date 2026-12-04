@@ -7,13 +7,16 @@
 //! - fn `tls` — le connecteur rustls partagé par `connect` et `cancel_query` : chiffre sans vérifier le certificat, comme
 //!   `prefer` et `require` dans libpq (#247).
 //! - fn `client_config` — la configuration rustls de `tls` : fournisseur `ring`, tout certificat accepté.
-//! - fn `parse_config` — lit l'URL ; un `sslmode` refusé donne les valeurs prises en charge ; `require` sur socket Unix
+//! - fn `parse_config` — lit l'URL (sans `sslmode`, `PGSSLMODE` le donne) ; un `sslmode` refusé donne les valeurs prises en charge ; `require` sur socket Unix
 //!   seule (sans `hostaddr`) devient `disable`, comme libpq.
 //! - enum `Failure` — pourquoi une tentative de connexion a échoué : délai dépassé ou erreur `tokio-postgres`.
 //! - fn `Failure::message` — le texte de l'échec, avec ses causes.
 //! - fn `Failure::into_error` — l'échec en `J2sError`.
 //! - fn `describe` — une erreur `tokio-postgres` avec ses causes (raison rustls, message du serveur), pas seulement
 //!   « db error ».
+//! - fn `connect_within` — `connect` une fois l'URL lue, avec son délai : en `prefer`, la tentative TLS a la moitié du
+//!   délai, la tentative en clair le reste.
+//! - fn `Failure::is_wrong_password` — l'échec est un mauvais mot de passe (28P01), qui n'est pas réessayé.
 //! - fn `attempt` — une tentative de connexion, abandonnée à l'échéance commune ; réussie, spawn la tâche qui pilote le protocole.
 //! - struct `AcceptAnyCert` — vérificateur rustls qui accepte tout certificat mais contrôle les signatures de la poignée de main.
 //! - fn `AcceptAnyCert::verify_server_cert` — accepte le certificat du serveur sans le vérifier.
@@ -40,21 +43,25 @@ use crate::error::{J2sError, Result};
 pub const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Connect to `PostgreSQL` and return a client, giving up after [`CONNECT_TIMEOUT`].
-/// TLS follows the `sslmode` of the URL: `disable`, `prefer` (the default) or `require` (#247). As in libpq, a failed
-/// `prefer` attempt is tried again without TLS, so a server whose TLS rustls cannot speak still answers in plaintext.
+/// TLS follows the `sslmode` of the URL, else `PGSSLMODE`: `disable`, `prefer` (the default) or `require` (#247). As in
+/// libpq, a failed `prefer` attempt is tried again without TLS, so a server whose TLS rustls cannot speak still answers
+/// in plaintext; a wrong password is not tried again.
 pub async fn connect(db_url: &str) -> Result<Client> {
-    let config = parse_config(db_url)?;
-    // One deadline for both attempts: `connect` never waits more than `CONNECT_TIMEOUT`.
-    let deadline = tokio::time::Instant::now() + CONNECT_TIMEOUT;
-    let first = match attempt(&config, deadline).await {
+    let config = parse_config(db_url, std::env::var("PGSSLMODE").ok().as_deref())?;
+    connect_within(&config, CONNECT_TIMEOUT).await
+}
+
+/// `connect` once the URL is read, giving up after `timeout` for both attempts together.
+async fn connect_within(config: &Config, timeout: std::time::Duration) -> Result<Client> {
+    let now = tokio::time::Instant::now();
+    let deadline = now + timeout;
+    let prefer = config.get_ssl_mode() == SslMode::Prefer;
+    // In `prefer`, TLS gets half the time: a handshake that never ends still leaves time for plaintext.
+    let first = match attempt(config, if prefer { now + timeout / 2 } else { deadline }).await {
         Ok(client) => return Ok(client),
         // A wrong password is not tried again: it would travel in plaintext and count twice against a lockout.
-        Err(Failure::Pg(e))
-            if config.get_ssl_mode() == SslMode::Prefer
-                && e.code() != Some(&SqlState::INVALID_PASSWORD) =>
-        {
-            describe(&e)
-        }
+        Err(Failure::Timeout) if prefer => "the TLS attempt timed out".to_string(),
+        Err(failure) if prefer && !failure.is_wrong_password() => failure.message(),
         Err(failure) => return Err(failure.into_error()),
     };
     let mut plain = config.clone();
@@ -74,9 +81,10 @@ const SSLMODE_HELP: &str = "sslmode must be disable, prefer or require; verify-c
                             yet: use sslmode=require, which encrypts the connection without checking the server \
                             certificate";
 
-/// The URL read by `tokio-postgres`, the password left out of any message. `require` over Unix sockets only becomes
+/// The URL read by `tokio-postgres`, the password left out of any message. Without `sslmode` in the URL, `pg_sslmode`
+/// (the `PGSSLMODE` of the environment, as libpq reads it) gives it. `require` over Unix sockets only becomes
 /// `disable`: PostgreSQL has no TLS there, and libpq ignores `sslmode` for them.
-fn parse_config(db_url: &str) -> Result<Config> {
+fn parse_config(db_url: &str, pg_sslmode: Option<&str>) -> Result<Config> {
     let mut config: Config = db_url.parse().map_err(|e: tokio_postgres::Error| {
         let detail = describe(&e);
         J2sError::DbContext(if detail.contains("`sslmode`") {
@@ -85,6 +93,14 @@ fn parse_config(db_url: &str) -> Result<Config> {
             detail
         })
     })?;
+    if let Some(mode) = pg_sslmode.filter(|_| !db_url.contains("sslmode")) {
+        config.ssl_mode(match mode {
+            "disable" => SslMode::Disable,
+            "prefer" => SslMode::Prefer,
+            "require" => SslMode::Require,
+            _ => return Err(J2sError::DbContext(format!("PGSSLMODE: {SSLMODE_HELP}"))),
+        });
+    }
     let hosts = config.get_hosts();
     // A `hostaddr` sends the connection over TCP whatever the host: `require` must stay.
     if config.get_ssl_mode() == SslMode::Require
@@ -104,6 +120,10 @@ enum Failure {
 }
 
 impl Failure {
+    fn is_wrong_password(&self) -> bool {
+        matches!(self, Self::Pg(e) if e.code() == Some(&SqlState::INVALID_PASSWORD))
+    }
+
     fn message(&self) -> String {
         match self {
             Self::Timeout => format!(
@@ -260,7 +280,7 @@ mod tests {
             "host=h user=u sslmode = verify-full",
             "postgres://u@h/db?sslmode=allow",
         ] {
-            let err = parse_config(url).unwrap_err().to_string();
+            let err = parse_config(url, None).unwrap_err().to_string();
             assert!(err.contains("use sslmode=require"), "{url}: {err}");
         }
     }
@@ -269,7 +289,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn require_over_a_unix_socket_only_is_dropped() {
-        let mode = |url: &str| parse_config(url).unwrap().get_ssl_mode();
+        let mode = |url: &str| parse_config(url, None).unwrap().get_ssl_mode();
         assert_eq!(
             mode("host=/var/run/postgresql user=u sslmode=require"),
             SslMode::Disable
@@ -280,6 +300,93 @@ mod tests {
             SslMode::Require,
             "a hostaddr connects over TCP"
         );
+    }
+
+    /// `PGSSLMODE` gives the mode when the URL has none, as in libpq; the URL wins; a value it cannot take is refused.
+    #[test]
+    fn pgsslmode_gives_the_mode_when_the_url_has_none() {
+        let mode = |url: &str, env| parse_config(url, Some(env)).unwrap().get_ssl_mode();
+        assert_eq!(mode("host=h user=u", "require"), SslMode::Require);
+        assert_eq!(
+            mode("host=h user=u sslmode=disable", "require"),
+            SslMode::Disable
+        );
+        let err = parse_config("host=h user=u", Some("verify-full"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("PGSSLMODE") && err.contains("use sslmode=require"),
+            "{err}"
+        );
+    }
+
+    /// A server that answers every connection with `reply` after its first 8 bytes, then with `then` after the next
+    /// message (nothing: it stalls), and counts them.
+    async fn scripted_server(
+        reply: &'static [u8],
+        then: &'static [u8],
+    ) -> (u16, Arc<std::sync::atomic::AtomicUsize>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = Arc::clone(&count);
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 8];
+                    let _ = socket.read_exact(&mut buf).await;
+                    let _ = socket.write_all(reply).await;
+                    let mut rest = [0u8; 1024];
+                    let _ = socket.read(&mut rest).await;
+                    let _ = socket.write_all(then).await;
+                    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                });
+            }
+        });
+        (port, count)
+    }
+
+    /// `ErrorResponse` 28P01, as PostgreSQL sends it for a wrong password.
+    const WRONG_PASSWORD: &[u8] = b"E\0\0\0\x28SFATAL\0VFATAL\0C28P01\0Mbad password\0\0";
+
+    /// A wrong password is not tried again without TLS: one connection only, the server's message kept (#247).
+    #[tokio::test]
+    async fn a_wrong_password_is_not_tried_again() {
+        let (port, count) = scripted_server(b"N", WRONG_PASSWORD).await;
+        let err = connect(&format!("host=127.0.0.1 port={port} user=u sslmode=prefer"))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("bad password (code: 28P01)") && !err.contains("without TLS"),
+            "{err}"
+        );
+        assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    /// In `prefer`, a TLS handshake that never ends uses half the time; the plaintext attempt gets the rest, and both
+    /// together stay within the timeout (#247).
+    #[tokio::test]
+    async fn a_stuck_handshake_leaves_time_for_plaintext_within_the_timeout() {
+        let (port, count) = scripted_server(b"S", b"").await;
+        let config = parse_config(&format!("host=127.0.0.1 port={port} user=u"), None).unwrap();
+        let start = std::time::Instant::now();
+        let err = connect_within(&config, std::time::Duration::from_millis(400))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            start.elapsed() < std::time::Duration::from_millis(800),
+            "{:?}",
+            start.elapsed()
+        );
+        assert!(
+            err.contains("the TLS attempt timed out; without TLS:"),
+            "{err}"
+        );
+        assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 
     /// A server that accepts TLS (`S`) and then breaks the handshake, twice. Returns its port.

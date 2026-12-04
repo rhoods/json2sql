@@ -25,6 +25,7 @@ symbols:
   - parse_config
   - attempt
   - describe
+  - connect_within
   - AcceptAnyCert
   - cancel_on_drop
   - pg_err
@@ -222,7 +223,9 @@ Les deux points d'entrée (CLI et worker de l'IHM) créent les tables chacun de 
 - **`prefer` réessaie sans TLS** (#247). `tokio-postgres` s'arrête sur l'erreur d'une poignée de main ratée, là où
   libpq réessaie en clair : `connect` fait une seconde tentative (`attempt`) en `disable` après l'échec d'une
   tentative `prefer`, sauf un délai dépassé ou un mauvais mot de passe (28P01 : il repartirait en clair et compterait
-  double contre un verrouillage de compte). Les deux tentatives partagent les 10 s de `CONNECT_TIMEOUT`. Sans elle, un serveur qui marchait en clair avant #247 (TLS 1.1 ou moins,
+  double contre un verrouillage de compte). Les deux tentatives partagent les 10 s de `CONNECT_TIMEOUT` (`connect_within`) ; en `prefer`, la tentative TLS n'en a
+  que la moitié, pour qu'une poignée de main bloquée laisse le temps d'essayer en clair. Sans `sslmode` dans l'URL,
+  `parse_config` prend `PGSSLMODE`, comme libpq ; l'IHM et le worker écrivent toujours `sslmode` dans l'URL. Sans elle, un serveur qui marchait en clair avant #247 (TLS 1.1 ou moins,
   clé RSA de moins de 2048 bits, que rustls refuse) ne répondrait plus. Les deux causes sont dans le message.
 - **Les erreurs de connexion gardent leur cause** : `describe` ajoute à « db error » ou « error performing TLS
   handshake » le message du serveur (`pg_detail`) ou la raison de rustls, que `tokio-postgres` garde dans `source`.

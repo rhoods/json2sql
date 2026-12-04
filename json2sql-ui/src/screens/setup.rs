@@ -6,6 +6,7 @@
 //! Fonctions :
 //! - fn `SetupScreen` — composant : les 4 accordéons (source, sorties optionnelles, cible PG, options avancées), lance le picker de fichier et déclenche le test de connexion
 //! - fn `load_snapshot_into` — charge un snapshot comme Pass 1 de l'état et dérive le schéma avec le TOML du projet (groupes automatiques compris) ; l'erreur du TOML à afficher (#217)
+//! - fn `connection_changed` — un champ de connexion a changé : efface le résultat du dernier test et sauve le projet (#247).
 //! - fn `PgConnectionForm` — composant : formulaire de connexion `PostgreSQL` (hôte/port/base/identifiants)
 #![allow(clippy::disallowed_methods, clippy::derive_partial_eq_without_eq)]
 use dioxus::prelude::*;
@@ -945,6 +946,13 @@ async fn load_snapshot_into(
         .map(|e| format!("Failed: {e} — the snapshot is loaded without the TOML")))
 }
 
+/// A connection field changed: the last test result no longer holds (#247); the project is saved.
+fn connection_changed(mut state: Signal<AppState>) {
+    state.write().project.pg_ok = None;
+    state.write().project.pg_error = None;
+    crate::config::try_save(&state.read().project);
+}
+
 #[component]
 fn PgConnectionForm(mut state: Signal<AppState>) -> Element {
     let pg_ok = state.read().project.pg_ok;
@@ -979,7 +987,7 @@ fn PgConnectionForm(mut state: Signal<AppState>) -> Element {
                         placeholder: "localhost",
                         oninput: move |e| {
                             state.write().project.pg.host = e.value();
-                            crate::config::try_save(&state.read().project);
+                            connection_changed(state);
                         },
                     }
                 }
@@ -997,7 +1005,7 @@ fn PgConnectionForm(mut state: Signal<AppState>) -> Element {
                             } else if let Ok(p) = v.parse::<u16>() {
                                 state.write().project.pg.port = p;
                             }
-                            crate::config::try_save(&state.read().project);
+                            connection_changed(state);
                         },
                     }
                 }
@@ -1012,7 +1020,7 @@ fn PgConnectionForm(mut state: Signal<AppState>) -> Element {
                     placeholder: "my_database",
                     oninput: move |e| {
                         state.write().project.pg.database = e.value();
-                        crate::config::try_save(&state.read().project);
+                        connection_changed(state);
                     },
                 }
             }
@@ -1027,7 +1035,7 @@ fn PgConnectionForm(mut state: Signal<AppState>) -> Element {
                         placeholder: "postgres",
                         oninput: move |e| {
                             state.write().project.pg.username = e.value();
-                            crate::config::try_save(&state.read().project);
+                            connection_changed(state);
                         },
                     }
                 }
@@ -1040,7 +1048,7 @@ fn PgConnectionForm(mut state: Signal<AppState>) -> Element {
                         placeholder: "••••••••",
                         oninput: move |e| {
                             state.write().project.pg.password = e.value();
-                            crate::config::try_save(&state.read().project);
+                            connection_changed(state);
                         },
                     }
                 }
@@ -1053,7 +1061,7 @@ fn PgConnectionForm(mut state: Signal<AppState>) -> Element {
                     value: "{ssl_mode}",
                     onchange: move |e| {
                         state.write().project.pg.ssl_mode = e.value();
-                        crate::config::try_save(&state.read().project);
+                        connection_changed(state);
                     },
                     for (mode, text) in [
                         ("prefer", "prefer — encrypted when the server offers it"),
