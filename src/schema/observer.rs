@@ -130,7 +130,7 @@ impl TableEntry {
         }
     }
 
-    /// PG type of a PG array column. A field with mixed scalar/array occurrences
+    /// PG type of a PG array column: strings make a `TEXT[]` (#87). A field with mixed scalar/array occurrences
     /// widens its element type with its scalar occurrences, which Pass 2 wraps as `{x}` (issue #48).
     /// One element that is itself an array (the `coordinates` of a polygon) makes it `JSONB[]`, whatever the other
     /// elements: each keeps its JSON (#83, point 2). An object element makes the array a child table instead.
@@ -144,6 +144,12 @@ impl TableEntry {
                 widen_pg_types(elem_tracker.to_pg_type(), &scalar_tracker.to_pg_type())
             },
         );
+        // TEXT[], never VARCHAR(n)[]: `tags @> ARRAY['x']` needs no cast, and no element can overflow (#87).
+        let elem_type = if matches!(elem_type, PgType::VarChar(_)) {
+            PgType::Text
+        } else {
+            elem_type
+        };
         PgType::Array(Box::new(elem_type))
     }
 

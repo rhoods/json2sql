@@ -88,14 +88,14 @@ Scanned 200 object(s) → 3 table(s) detected
 │  price                          DOUBLE PRECISION
 │  available                      BOOLEAN
 │  category                       VARCHAR(32)
-│  tags                           VARCHAR(16)[]
+│  tags                           TEXT[]
 
 ...
 
 ⚠ 1 column(s) with mixed types detected (re-run with --schema-report for details)
 ```
 
-Un tableau de scalaires apparaît comme une colonne tableau de sa table (`tags VARCHAR(16)[]`), pas comme une table.
+Un tableau de scalaires apparaît comme une colonne tableau de sa table (`tags TEXT[]`), pas comme une table.
 
 ### Workflow typique
 
@@ -149,7 +149,7 @@ json2sql \
 
 ## Tableaux de scalaires
 
-Un tableau de scalaires n'est jamais une table : c'est une colonne tableau de la table qui le contient (`VARCHAR(n)[]`, `INTEGER[]`, `DOUBLE PRECISION[]`…). Le type des éléments suit les règles d'une colonne ordinaire.
+Un tableau de scalaires n'est jamais une table : c'est une colonne tableau de la table qui le contient (`TEXT[]`, `INTEGER[]`, `DOUBLE PRECISION[]`…). Le type des éléments suit les règles d'une colonne ordinaire, sauf pour les chaînes : un tableau de chaînes est toujours `TEXT[]`, jamais `VARCHAR(n)[]` (#87).
 
 | JSON | Cellule |
 |---|---|
@@ -165,10 +165,9 @@ Requêtes, sur l'import de [`examples/products.jsonl`](../../examples/products.j
 -- les produits qui ont un tag donné
 SELECT name FROM products WHERE 'chocolate' = ANY(tags);
 
--- contenance et intersection : le littéral doit avoir le type de la colonne (VARCHAR[]),
--- pas TEXT[] comme le ferait ARRAY['biscuit'] seul
-SELECT name FROM products WHERE tags @> '{biscuit}';
-SELECT name FROM products WHERE tags && ARRAY['spread', 'biscuit']::varchar[];
+-- contenance et intersection : la colonne est un TEXT[], un littéral ARRAY[...] suffit
+SELECT name FROM products WHERE tags @> ARRAY['biscuit'];
+SELECT name FROM products WHERE tags && ARRAY['spread', 'biscuit'];
 
 -- une ligne par élément, avec sa position
 SELECT p.name, t.tag, t.pos
@@ -181,7 +180,9 @@ SELECT name, cardinality(tags) AS n, tags[1] AS premier FROM products;
 
 **Ordre.** L'ordre d'un tableau de scalaires est l'index dans la colonne. `unnest(...) WITH ORDINALITY` redonne la position que `j2s_order` donnait aux anciennes tables de jonction, avec un décalage : elle commence à **1**, alors que `j2s_order` (toujours présent pour les tableaux d'objets) commence à 0.
 
-**Anomalies.** Un élément qui ne peut pas être stocké (chaîne plus longue que le `VARCHAR(n)` de la colonne, valeur qui n'a pas le type des éléments, octet nul dans un texte…) devient `NULL` dans le tableau, et l'import continue. La cellule compte pour **une seule** anomalie, même si plusieurs éléments sont fautifs : le rapport donne la colonne (le tableau) et le premier élément fautif.
+**Anomalies.** Un élément qui ne peut pas être stocké (valeur qui n'a pas le type des éléments, octet nul dans un texte, chaîne plus longue que le `VARCHAR(n)` d'une colonne typée à la main dans le TOML…) devient `NULL` dans le tableau, et l'import continue. La cellule compte pour **une seule** anomalie, même si plusieurs éléments sont fautifs : le rapport donne la colonne (le tableau) et le premier élément fautif.
+
+> **Changement (#87).** Un tableau de chaînes est créé en `TEXT[]` au lieu de `VARCHAR(n)[]`, ce qui permet d'écrire `tags @> ARRAY['x']` sans cast. Un élément objet y est gardé sous forme de JSON texte au lieu de devenir une anomalie pour dépassement de longueur. Un snapshot de schéma déjà enregistré (`--schema-input`) garde ses anciens types : relancer la Pass 1 pour obtenir `TEXT[]`. Dans une base existante, une table déjà créée garde son type sans `--drop-existing`.
 
 > **Changement (#200).** `--rare-threshold` n'existe plus : les clés rares d'une table coupée par le split vont dans la table clé/valeur au lieu d'être jetées. Un script qui passe encore l'option échoue (`unexpected argument '--rare-threshold' found`, code de sortie 2), comme `--suggest-groups` (devenu `--suggest`) et `--disable-strategy pivot` ou `structured_pivot`. La stratégie TOML `normalize_dynamic_keys` est ignorée avec un avertissement (la fusion `sibling` fait le même travail), et la colonne clé d'une fusion `sibling` s'appelle toujours `key` (`j2s_key` si un champ s'appelle déjà `key`) : les requêtes sur `lang_code` ou `key_id` sont à reprendre.
 

@@ -21,7 +21,7 @@ CREATE TABLE IF NOT EXISTS "public"."products" (
     "name" VARCHAR(12),
     "price" VARCHAR(30),        -- un "N/A" sur 3 lignes suffit ; sous 0,1 % de chaînes, il deviendrait une anomalie
     "quantity_g" INTEGER,
-    "tags" VARCHAR(11)[],       -- tableau de scalaires : une colonne tableau, pas de table de jonction
+    "tags" TEXT[],              -- tableau de scalaires : une colonne tableau, pas de table de jonction
     CONSTRAINT "pk_products" PRIMARY KEY (j2s_id)
 );
 

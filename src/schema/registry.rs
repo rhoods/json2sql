@@ -589,6 +589,32 @@ mod tests {
         assert_eq!(col.pg_type, PgType::Array(Box::new(PgType::Text)));
     }
 
+    /// Strings make a `TEXT[]`, never a `VARCHAR(n)[]` (#87); numbers keep their own type.
+    #[test]
+    fn pg_array_of_strings_is_text_whatever_their_length() {
+        let mut reg = pg_array_reg(usize::MAX);
+        let row = json!({"tags": ["a", "bc"], "mixed": [1, "a"], "ints": [1, 2], "half": "bio"});
+        reg.observe_root("products", make_root(&row));
+        reg.observe_root("products", make_root(&json!({"half": ["bio", "vegan"]})));
+        let schemas = reg.finalize();
+        let type_of = |name: &str| schemas[0].find_by_original(name).unwrap().pg_type.clone();
+        let text = PgType::Array(Box::new(PgType::Text));
+        assert_eq!(
+            [
+                type_of("tags"),
+                type_of("mixed"),
+                type_of("ints"),
+                type_of("half")
+            ],
+            [
+                text.clone(),
+                text.clone(),
+                PgType::Array(Box::new(PgType::Integer)),
+                text
+            ]
+        );
+    }
+
     #[test]
     fn pg_array_mixed_field_schema_report_single_widened_entry() {
         let mut reg = pg_array_reg(usize::MAX);
