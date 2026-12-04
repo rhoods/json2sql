@@ -2,19 +2,19 @@
 //! background connection driver task.
 //!
 //! Fonctions :
-//! - fn `connect` — ouvre une connexion PG (TLS selon le `sslmode` de l'URL, 10 s au plus ; `prefer` réessaie sans TLS
-//!   après un échec, comme libpq) ; la seule façon d'ouvrir une connexion : CLI, contraintes, worker et test de l'IHM (#149).
+//! - fn `connect` — ouvre une connexion PG (TLS selon le `sslmode` de l'URL, 10 s au plus pour les deux tentatives ;
+//!   `prefer` réessaie sans TLS après un échec autre qu'un mauvais mot de passe, comme libpq) ; la seule façon d'ouvrir une connexion : CLI, contraintes, worker et test de l'IHM (#149).
 //! - fn `tls` — le connecteur rustls partagé par `connect` et `cancel_query` : chiffre sans vérifier le certificat, comme
 //!   `prefer` et `require` dans libpq (#247).
 //! - fn `client_config` — la configuration rustls de `tls` : fournisseur `ring`, tout certificat accepté.
 //! - fn `parse_config` — lit l'URL ; un `sslmode` refusé donne les valeurs prises en charge ; `require` sur socket Unix
-//!   seule devient `disable`, comme libpq.
+//!   seule (sans `hostaddr`) devient `disable`, comme libpq.
 //! - enum `Failure` — pourquoi une tentative de connexion a échoué : délai dépassé ou erreur `tokio-postgres`.
 //! - fn `Failure::message` — le texte de l'échec, avec ses causes.
 //! - fn `Failure::into_error` — l'échec en `J2sError`.
 //! - fn `describe` — une erreur `tokio-postgres` avec ses causes (raison rustls, message du serveur), pas seulement
 //!   « db error ».
-//! - fn `attempt` — une tentative de connexion ; réussie, spawn la tâche qui pilote le protocole.
+//! - fn `attempt` — une tentative de connexion, abandonnée à l'échéance commune ; réussie, spawn la tâche qui pilote le protocole.
 //! - struct `AcceptAnyCert` — vérificateur rustls qui accepte tout certificat mais contrôle les signatures de la poignée de main.
 //! - fn `AcceptAnyCert::verify_server_cert` — accepte le certificat du serveur sans le vérifier.
 //! - fn `AcceptAnyCert::verify_tls12_signature` — vérifie la signature TLS 1.2 avec les algorithmes de `ring`.
@@ -30,6 +30,7 @@ use rustls::crypto::{ring, CryptoProvider};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{DigitallySignedStruct, SignatureScheme};
 use tokio_postgres::config::{Host, SslMode};
+use tokio_postgres::error::SqlState;
 use tokio_postgres::{CancelToken, Client, Config};
 use tokio_postgres_rustls::MakeRustlsConnect;
 
@@ -43,14 +44,22 @@ pub const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(
 /// `prefer` attempt is tried again without TLS, so a server whose TLS rustls cannot speak still answers in plaintext.
 pub async fn connect(db_url: &str) -> Result<Client> {
     let config = parse_config(db_url)?;
-    let first = match attempt(&config).await {
+    // One deadline for both attempts: `connect` never waits more than `CONNECT_TIMEOUT`.
+    let deadline = tokio::time::Instant::now() + CONNECT_TIMEOUT;
+    let first = match attempt(&config, deadline).await {
         Ok(client) => return Ok(client),
-        Err(Failure::Pg(e)) if config.get_ssl_mode() == SslMode::Prefer => describe(&e),
+        // A wrong password is not tried again: it would travel in plaintext and count twice against a lockout.
+        Err(Failure::Pg(e))
+            if config.get_ssl_mode() == SslMode::Prefer
+                && e.code() != Some(&SqlState::INVALID_PASSWORD) =>
+        {
+            describe(&e)
+        }
         Err(failure) => return Err(failure.into_error()),
     };
     let mut plain = config.clone();
     plain.ssl_mode(SslMode::Disable);
-    attempt(&plain).await.map_err(|failure| {
+    attempt(&plain, deadline).await.map_err(|failure| {
         let second = failure.message();
         J2sError::DbContext(if second == first {
             format!("PostgreSQL connection failed: {first}")
@@ -77,7 +86,9 @@ fn parse_config(db_url: &str) -> Result<Config> {
         })
     })?;
     let hosts = config.get_hosts();
+    // A `hostaddr` sends the connection over TCP whatever the host: `require` must stay.
     if config.get_ssl_mode() == SslMode::Require
+        && config.get_hostaddrs().is_empty()
         && !hosts.is_empty()
         && hosts.iter().all(|h| !matches!(h, Host::Tcp(_)))
     {
@@ -127,9 +138,12 @@ fn describe(e: &tokio_postgres::Error) -> String {
     text
 }
 
-/// One connection attempt with `config`; on success, the task driving the protocol is spawned.
-async fn attempt(config: &Config) -> std::result::Result<Client, Failure> {
-    let (client, connection) = tokio::time::timeout(CONNECT_TIMEOUT, config.connect(tls()))
+/// One connection attempt with `config`, given up at `deadline`; on success, the task driving the protocol is spawned.
+async fn attempt(
+    config: &Config,
+    deadline: tokio::time::Instant,
+) -> std::result::Result<Client, Failure> {
+    let (client, connection) = tokio::time::timeout_at(deadline, config.connect(tls()))
         .await
         .map_err(|_| Failure::Timeout)?
         .map_err(Failure::Pg)?;
@@ -261,6 +275,11 @@ mod tests {
             SslMode::Disable
         );
         assert_eq!(mode("host=db user=u sslmode=require"), SslMode::Require);
+        assert_eq!(
+            mode("host=/var/run/postgresql hostaddr=10.0.0.5 user=u sslmode=require"),
+            SslMode::Require,
+            "a hostaddr connects over TCP"
+        );
     }
 
     /// A server that accepts TLS (`S`) and then breaks the handshake, twice. Returns its port.
@@ -283,17 +302,18 @@ mod tests {
     /// in the message (#247). A `hostaddr` without `host` (no name for TLS) goes the same way.
     #[tokio::test]
     async fn prefer_tries_again_without_tls_and_keeps_the_causes() {
-        for (url, retried) in [
-            ("host=127.0.0.1 user=u sslmode=prefer", true),
-            ("hostaddr=127.0.0.1 user=u", true),
-            ("host=127.0.0.1 user=u sslmode=require", false),
+        for (url, cause, retried) in [
+            ("host=127.0.0.1 user=u sslmode=prefer", "handshake", true),
+            ("hostaddr=127.0.0.1 user=u", "no hostname", true),
+            ("host=127.0.0.1 user=u sslmode=require", "handshake", false),
         ] {
             let port = broken_tls_server().await;
             let err = connect(&format!("{url} port={port}"))
                 .await
                 .unwrap_err()
                 .to_string();
-            assert!(err.contains("TLS"), "{url}: {err}");
+            let first = err.split("without TLS:").next().unwrap_or_default();
+            assert!(first.contains(cause), "{url}: {err}");
             assert_eq!(err.contains("without TLS:"), retried, "{url}: {err}");
         }
     }

@@ -217,11 +217,12 @@ Les deux points d'entrée (CLI et worker de l'IHM) créent les tables chacun de 
   accepte tout certificat (comme `prefer` et `require` dans libpq, pour qu'un serveur local à certificat auto-signé
   marche encore) mais vérifie les signatures de la poignée de main. `verify-ca`, `verify-full` et toute autre valeur
   que `tokio-postgres` refuse donnent, dans `parse_config`, la liste des valeurs prises en charge ; `require` sur des
-  sockets Unix seules devient `disable` (libpq l'ignore là). Vérifier le certificat demanderait des racines de
+  sockets Unix seules, sans `hostaddr`, devient `disable` (libpq l'ignore là). Vérifier le certificat demanderait des racines de
   confiance (#259).
 - **`prefer` réessaie sans TLS** (#247). `tokio-postgres` s'arrête sur l'erreur d'une poignée de main ratée, là où
-  libpq réessaie en clair : `connect` fait une seconde tentative (`attempt`) en `disable` après tout échec d'une
-  tentative `prefer`, sauf un délai dépassé. Sans elle, un serveur qui marchait en clair avant #247 (TLS 1.1 ou moins,
+  libpq réessaie en clair : `connect` fait une seconde tentative (`attempt`) en `disable` après l'échec d'une
+  tentative `prefer`, sauf un délai dépassé ou un mauvais mot de passe (28P01 : il repartirait en clair et compterait
+  double contre un verrouillage de compte). Les deux tentatives partagent les 10 s de `CONNECT_TIMEOUT`. Sans elle, un serveur qui marchait en clair avant #247 (TLS 1.1 ou moins,
   clé RSA de moins de 2048 bits, que rustls refuse) ne répondrait plus. Les deux causes sont dans le message.
 - **Les erreurs de connexion gardent leur cause** : `describe` ajoute à « db error » ou « error performing TLS
   handshake » le message du serveur (`pg_detail`) ou la raison de rustls, que `tokio-postgres` garde dans `source`.
