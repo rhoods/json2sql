@@ -996,7 +996,7 @@ fn TlsSettings(mut state: Signal<AppState>) -> Element {
                         class: "input",
                         r#type: "text",
                         value: "{root_cert}",
-                        placeholder: "~/.postgresql/root.crt, or system for the CAs the system trusts",
+                        placeholder: "empty: .postgresql/root.crt in your home; a file path; or system (verify-full only)",
                         oninput: move |e| {
                             state.write().project.pg.ssl_root_cert = e.value();
                             connection_changed(state);
@@ -1028,7 +1028,7 @@ fn TlsSettings(mut state: Signal<AppState>) -> Element {
         label { class: "mt-sm", style: "display:flex;align-items:center;gap:8px;cursor:pointer;font-size:var(--fs-sm);",
             input {
                 r#type: "checkbox",
-                checked: channel_binding,
+                checked: channel_binding && ssl_mode != "disable",
                 disabled: ssl_mode == "disable",
                 onchange: move |e| {
                     state.write().project.pg.channel_binding = e.value() == "true";

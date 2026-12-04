@@ -144,7 +144,7 @@ pub fn result_path(socket_path: &Path) -> PathBuf {
 pub const SSL_MODES: [&str; 5] = ["disable", "prefer", "require", "verify-ca", "verify-full"];
 
 /// The TLS options of a connection URL, percent-encoded: `sslmode`, the `sslrootcert` of a verify mode when given, and
-/// `channel_binding=require` when asked. The UI and the worker build their URLs with it (#259).
+/// `channel_binding=require` when asked and TLS is possible (left out with `disable`, where it could only fail). The UI and the worker build their URLs with it (#259).
 #[must_use]
 pub fn tls_query(ssl_mode: &str, root_cert: &str, channel_binding: bool) -> String {
     let encode = |s: &str| {
@@ -155,7 +155,7 @@ pub fn tls_query(ssl_mode: &str, root_cert: &str, channel_binding: bool) -> Stri
         query.push_str("&sslrootcert=");
         query.push_str(&encode(root_cert));
     }
-    if channel_binding {
+    if channel_binding && ssl_mode != "disable" {
         query.push_str("&channel_binding=require");
     }
     query
@@ -306,6 +306,11 @@ mod tests {
             "sslmode=verify%2Dfull&sslrootcert=%2Fmy%20ca%2Fca%2Epem&channel_binding=require"
         );
         assert_eq!(tls_query("verify-ca", "", false), "sslmode=verify%2Dca");
+        assert_eq!(
+            tls_query("disable", "", true),
+            "sslmode=disable",
+            "no channel binding without TLS"
+        );
     }
 
     #[test]
