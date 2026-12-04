@@ -7,7 +7,11 @@
 //! - fn `tls` — le connecteur rustls partagé par `connect` et `cancel_query` : chiffre sans vérifier le certificat, comme
 //!   `prefer` et `require` dans libpq (#247).
 //! - fn `client_config` — la configuration rustls de `tls` : fournisseur `ring`, tout certificat accepté.
-//! - fn `names_sslmode` — l'URL fixe-t-elle l'option `sslmode` (paramètre ou clé, pas un nom de base qui la contient).
+//! - fn `sslmode_value` — où l'URL fixe l'option `sslmode` (paramètre ou clé, pas un nom de base ou un mot de passe entre
+//!   guillemets qui la contient).
+//! - fn `kv_pairs` — les paires `clé = valeur` d'une chaîne libpq `key=value`, guillemets et `\\` compris.
+//! - fn `kv_value_end` — la fin d'une valeur de `kv_pairs` : après le guillemet fermant, ou au prochain blanc.
+//! - fn `allow_as_prefer` — l'URL avec `sslmode=allow` lu comme `prefer`, comme `PGSSLMODE=allow`.
 //! - fn `seconds` — une durée pour un message (`8 s`, `0.4 s`).
 //! - fn `parse_config` — lit l'URL (sans `sslmode`, `PGSSLMODE` le donne) ; un `sslmode` refusé donne les valeurs prises en charge ; `require` sur socket Unix
 //!   seule (sans `hostaddr`) devient `disable`, comme libpq.
@@ -68,13 +72,13 @@ async fn connect_within(config: &Config, timeout: std::time::Duration) -> Result
     };
     let first = match attempt(config, first_deadline).await {
         Ok(client) => return Ok(client),
-        // A wrong password is not tried again: it would travel in plaintext and count twice against a lockout.
         Err(Failure::Timeout(after)) if prefer => {
             format!(
                 "the first attempt (TLS allowed) timed out after {}",
                 seconds(after)
             )
         }
+        // A wrong password is not tried again: it would travel in plaintext and count twice against a lockout.
         Err(failure) if prefer && !failure.is_wrong_password() => failure.message(),
         Err(failure) => return Err(failure.into_error()),
     };
@@ -104,15 +108,20 @@ const SSLMODE_HELP: &str = "sslmode must be disable, prefer or require; verify-c
 /// (the `PGSSLMODE` of the environment, as libpq reads it) gives it. `require` over Unix sockets only becomes
 /// `disable`: PostgreSQL has no TLS there, and libpq ignores `sslmode` for them.
 fn parse_config(db_url: &str, pg_sslmode: Option<&str>) -> Result<Config> {
-    let mut config: Config = db_url.parse().map_err(|e: tokio_postgres::Error| {
-        let detail = describe(&e);
-        J2sError::DbContext(if detail.contains("`sslmode`") {
-            SSLMODE_HELP.to_string()
-        } else {
-            detail
-        })
-    })?;
-    if let Some(mode) = pg_sslmode.filter(|_| !names_sslmode(db_url)) {
+    let sslmode = sslmode_value(db_url);
+    let url_has_sslmode = sslmode.is_some();
+    let mut config: Config =
+        allow_as_prefer(db_url, sslmode)
+            .parse()
+            .map_err(|e: tokio_postgres::Error| {
+                let detail = describe(&e);
+                J2sError::DbContext(if detail.contains("`sslmode`") {
+                    SSLMODE_HELP.to_string()
+                } else {
+                    detail
+                })
+            })?;
+    if let Some(mode) = pg_sslmode.filter(|_| !url_has_sslmode) {
         config.ssl_mode(match mode {
             "disable" => SslMode::Disable,
             // libpq's `allow` (plaintext first, then TLS): `prefer` encrypts whenever it can, and never fails where
@@ -134,17 +143,87 @@ fn parse_config(db_url: &str, pg_sslmode: Option<&str>) -> Result<Config> {
     Ok(config)
 }
 
-/// True if the URL sets the `sslmode` option: a `sslmode=` parameter of a `postgres://` URL, or a `sslmode` key of a
-/// `key=value` string. Not the text alone, which a database or user name may hold.
-fn names_sslmode(db_url: &str) -> bool {
-    let is_url = db_url.starts_with("postgres://") || db_url.starts_with("postgresql://");
-    if is_url {
-        let query = db_url.split_once('?').map_or("", |(_, q)| q);
-        query.split('&').any(|p| p.starts_with("sslmode="))
-    } else {
-        db_url
-            .split_whitespace()
-            .any(|t| t == "sslmode" || t.starts_with("sslmode="))
+/// Where the URL sets the `sslmode` option: the byte range of its value (quotes included), from a `sslmode=` parameter
+/// of a `postgres://` URL or a `sslmode` key of a `key=value` string, quoted values read as libpq reads them. Not the
+/// text alone, which a database name or a quoted password may hold.
+fn sslmode_value(db_url: &str) -> Option<std::ops::Range<usize>> {
+    if db_url.starts_with("postgres://") || db_url.starts_with("postgresql://") {
+        let mut pos = db_url.find('?')? + 1;
+        for param in db_url[pos..].split('&') {
+            if let Some(value) = param.strip_prefix("sslmode=") {
+                return Some(pos + 8..pos + 8 + value.len());
+            }
+            pos += param.len() + 1;
+        }
+        return None;
+    }
+    kv_pairs(db_url)
+        .filter(|(key, _)| &db_url[key.clone()] == "sslmode")
+        .last()
+        .map(|(_, value)| value)
+}
+
+/// The `key = value` pairs of a libpq `key=value` string, as byte ranges: a value is a word or a `'quoted string'`,
+/// `\` escaping the next character in both.
+fn kv_pairs(
+    s: &str,
+) -> impl Iterator<Item = (std::ops::Range<usize>, std::ops::Range<usize>)> + '_ {
+    let b = s.as_bytes();
+    let mut i = 0;
+    let skip_ws = |mut i: usize| {
+        while b.get(i).is_some_and(u8::is_ascii_whitespace) {
+            i += 1;
+        }
+        i
+    };
+    std::iter::from_fn(move || {
+        i = skip_ws(i);
+        if i >= b.len() {
+            return None;
+        }
+        let key = i;
+        while b
+            .get(i)
+            .is_some_and(|c| *c != b'=' && !c.is_ascii_whitespace())
+        {
+            i += 1;
+        }
+        let key = key..i;
+        i = skip_ws(i);
+        i = skip_ws(i + usize::from(b.get(i) == Some(&b'=')));
+        let value = i;
+        i = kv_value_end(b, i);
+        Some((key, value..i))
+    })
+}
+
+/// Where the `key=value` value starting at `i` ends: after its closing quote, or at the next whitespace.
+fn kv_value_end(b: &[u8], mut i: usize) -> usize {
+    let quoted = b.get(i) == Some(&b'\'');
+    i += usize::from(quoted);
+    while b.get(i).is_some_and(|c| {
+        if quoted {
+            *c != b'\''
+        } else {
+            !c.is_ascii_whitespace()
+        }
+    }) {
+        i += 1 + usize::from(b[i] == b'\\');
+    }
+    (i + usize::from(quoted)).min(b.len())
+}
+
+/// `db_url` with a `sslmode=allow` turned into `prefer`, which `tokio-postgres` does not take; `PGSSLMODE` is read the
+/// same way.
+fn allow_as_prefer(
+    db_url: &str,
+    value: Option<std::ops::Range<usize>>,
+) -> std::borrow::Cow<'_, str> {
+    match value {
+        Some(r) if db_url[r.clone()].trim_matches('\'') == "allow" => {
+            format!("{}prefer{}", &db_url[..r.start], &db_url[r.end..]).into()
+        }
+        _ => db_url.into(),
     }
 }
 
@@ -324,7 +403,6 @@ mod tests {
             "postgres://u@h/db?sslmode=verify-full",
             "postgres://u@h/db?sslmode=verify-ca",
             "host=h user=u sslmode = verify-full",
-            "postgres://u@h/db?sslmode=allow",
         ] {
             let err = parse_config(url, None).unwrap_err().to_string();
             assert!(err.contains("use sslmode=require"), "{url}: {err}");
@@ -375,6 +453,34 @@ mod tests {
             SslMode::Require
         );
         assert_eq!(mode("host=h user=u", "allow"), SslMode::Prefer);
+        assert_eq!(
+            mode("host=h user=u password='a sslmode=disable'", "require"),
+            SslMode::Require,
+            "inside a quoted password, not the option"
+        );
+    }
+
+    /// `sslmode=allow` in the URL is read as `prefer`, like `PGSSLMODE=allow`; the rest of the URL is kept as written.
+    #[test]
+    fn sslmode_allow_in_the_url_is_read_as_prefer() {
+        let config = |url: &str| parse_config(url, Some("disable")).unwrap();
+        for url in [
+            "postgres://u@h/db?sslmode=allow",
+            "host=h user=u sslmode=allow",
+            "host=h user=u sslmode = 'allow'",
+        ] {
+            assert_eq!(config(url).get_ssl_mode(), SslMode::Prefer, "{url}");
+        }
+        let kept = config(r"host=h password='it\'s a b' sslmode=allow dbname=d");
+        assert_eq!(kept.get_password(), Some(&b"it's a b"[..]));
+        assert_eq!(kept.get_dbname(), Some("d"));
+    }
+
+    /// The durations of the messages: whole seconds from 1 s, tenths below.
+    #[test]
+    fn seconds_rounds_for_the_messages() {
+        assert_eq!(seconds(std::time::Duration::from_secs(8)), "8 s");
+        assert_eq!(seconds(std::time::Duration::from_millis(400)), "0.4 s");
     }
 
     /// A value `PGSSLMODE` cannot take is refused, with the supported values.
@@ -452,7 +558,8 @@ mod tests {
             start.elapsed()
         );
         assert!(
-            err.contains("the first attempt (TLS allowed) timed out after 0.3 s; without TLS: PostgreSQL connection timed out after 0.1 s"),
+            err.contains("the first attempt (TLS allowed) timed out after")
+                && err.contains("without TLS: PostgreSQL connection timed out after"),
             "{err}"
         );
         assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 2);

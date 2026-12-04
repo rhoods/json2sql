@@ -26,7 +26,9 @@ symbols:
   - attempt
   - describe
   - connect_within
-  - names_sslmode
+  - sslmode_value
+  - kv_pairs
+  - allow_as_prefer
   - AcceptAnyCert
   - cancel_on_drop
   - pg_err
@@ -226,7 +228,7 @@ Les deux points d'entrée (CLI et worker de l'IHM) créent les tables chacun de 
   tentative `prefer`, sauf un délai dépassé ou un mauvais mot de passe (28P01 : il repartirait en clair et compterait
   double contre un verrouillage de compte). Les deux tentatives partagent les 10 s de `CONNECT_TIMEOUT` (`connect_within`) ; en `prefer`, la tentative TLS en a
   les 4/5 (8 s, assez pour un serveur lent qui exige TLS), pour qu'une poignée de main bloquée laisse le temps
-  d'essayer en clair. `PGSSLMODE=allow` est lu comme `prefer`. Sans option `sslmode` dans l'URL (`names_sslmode`),
+  d'essayer en clair. `allow` (dans l'URL ou `PGSSLMODE`) est lu comme `prefer` (`allow_as_prefer`). Sans option `sslmode` dans l'URL (`sslmode_value`, qui ignore un mot de passe entre guillemets),
   `parse_config` prend `PGSSLMODE`, comme libpq ; l'IHM et le worker écrivent toujours `sslmode` dans l'URL. Sans elle, un serveur qui marchait en clair avant #247 (TLS 1.1 ou moins,
   clé RSA de moins de 2048 bits, que rustls refuse) ne répondrait plus. Les deux causes sont dans le message.
 - **Les erreurs de connexion gardent leur cause** : `describe` ajoute à « db error » ou « error performing TLS
