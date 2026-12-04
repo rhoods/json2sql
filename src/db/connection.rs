@@ -10,7 +10,12 @@
 //! - fn `sslmode_value` — où l'URL fixe l'option `sslmode` (paramètre ou clé, pas un nom de base ou un mot de passe entre
 //!   guillemets qui la contient).
 //! - fn `kv_pairs` — les paires `clé = valeur` d'une chaîne libpq `key=value`, guillemets et `\\` compris.
-//! - fn `kv_value_end` — la fin d'une valeur de `kv_pairs` : après le guillemet fermant, ou au prochain blanc.
+//! - fn `parse_error` — l'erreur d'une URL illisible : les valeurs prises en charge pour un `sslmode` refusé, la cause sinon.
+//! - fn `fit_tls_to_hosts` — les hôtes comme TLS les demande : `require` sur socket Unix seule devient `disable`, un `hostaddr`
+//!   sans `host` prend son adresse comme nom, `require` sur `hostaddr` avec un répertoire de socket est refusé.
+//! - fn `url_sslmode_value` — `sslmode_value` pour une URL `postgres://`, découpée comme `tokio-postgres` la découpe.
+//! - type `Chars` — les caractères d'une chaîne `key=value`, avec leur position.
+//! - fn `skip_while` — avance un itérateur de caractères de `kv_pairs` tant qu'ils vérifient `f`.
 //! - fn `allow_as_prefer` — l'URL avec `sslmode=allow` lu comme `prefer`, comme `PGSSLMODE=allow`.
 //! - fn `seconds` — une durée pour un message (`8 s`, `0.4 s`).
 //! - fn `parse_config` — lit l'URL (sans `sslmode`, `PGSSLMODE` le donne) ; un `sslmode` refusé donne les valeurs prises en charge ; `require` sur socket Unix
@@ -39,7 +44,7 @@ use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, Server
 use rustls::crypto::{ring, CryptoProvider};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{DigitallySignedStruct, SignatureScheme};
-use tokio_postgres::config::{Host, SslMode};
+use tokio_postgres::config::{Host, SslMode, SslNegotiation};
 use tokio_postgres::error::SqlState;
 use tokio_postgres::{CancelToken, Client, Config};
 use tokio_postgres_rustls::MakeRustlsConnect;
@@ -105,22 +110,13 @@ const SSLMODE_HELP: &str = "sslmode must be disable, prefer or require; verify-c
                             certificate";
 
 /// The URL read by `tokio-postgres`, the password left out of any message. Without `sslmode` in the URL, `pg_sslmode`
-/// (the `PGSSLMODE` of the environment, as libpq reads it) gives it. `require` over Unix sockets only becomes
-/// `disable`: PostgreSQL has no TLS there, and libpq ignores `sslmode` for them.
+/// (the `PGSSLMODE` of the environment, as libpq reads it) gives it; `allow` is read as `prefer` in both.
 fn parse_config(db_url: &str, pg_sslmode: Option<&str>) -> Result<Config> {
     let sslmode = sslmode_value(db_url);
     let url_has_sslmode = sslmode.is_some();
-    let mut config: Config =
-        allow_as_prefer(db_url, sslmode)
-            .parse()
-            .map_err(|e: tokio_postgres::Error| {
-                let detail = describe(&e);
-                J2sError::DbContext(if detail.contains("`sslmode`") {
-                    SSLMODE_HELP.to_string()
-                } else {
-                    detail
-                })
-            })?;
+    let mut config: Config = allow_as_prefer(db_url, sslmode)
+        .parse()
+        .map_err(|e| parse_error(&e))?;
     if let Some(mode) = pg_sslmode.filter(|_| !url_has_sslmode) {
         config.ssl_mode(match mode {
             "disable" => SslMode::Disable,
@@ -131,31 +127,67 @@ fn parse_config(db_url: &str, pg_sslmode: Option<&str>) -> Result<Config> {
             _ => return Err(J2sError::DbContext(format!("PGSSLMODE: {SSLMODE_HELP}"))),
         });
     }
-    let hosts = config.get_hosts();
-    // A `hostaddr` sends the connection over TCP whatever the host: `require` must stay.
-    if config.get_ssl_mode() == SslMode::Require
-        && config.get_hostaddrs().is_empty()
-        && !hosts.is_empty()
-        && hosts.iter().all(|h| !matches!(h, Host::Tcp(_)))
+    fit_tls_to_hosts(&mut config)?;
+    // libpq refuses it too: a failed direct handshake in `prefer` would be tried again in plaintext.
+    if config.get_ssl_negotiation() == SslNegotiation::Direct
+        && config.get_ssl_mode() == SslMode::Prefer
     {
-        config.ssl_mode(SslMode::Disable);
+        return Err(J2sError::DbContext(
+            "sslnegotiation=direct needs sslmode=require: with prefer, a failed TLS handshake would fall back to \
+             plaintext"
+                .to_string(),
+        ));
     }
     Ok(config)
 }
 
-/// Where the URL sets the `sslmode` option: the byte range of its value (quotes included), from a `sslmode=` parameter
-/// of a `postgres://` URL or a `sslmode` key of a `key=value` string, quoted values read as libpq reads them. Not the
-/// text alone, which a database name or a quoted password may hold.
-fn sslmode_value(db_url: &str) -> Option<std::ops::Range<usize>> {
-    if db_url.starts_with("postgres://") || db_url.starts_with("postgresql://") {
-        let mut pos = db_url.find('?')? + 1;
-        for param in db_url[pos..].split('&') {
-            if let Some(value) = param.strip_prefix("sslmode=") {
-                return Some(pos + 8..pos + 8 + value.len());
-            }
-            pos += param.len() + 1;
+/// The error of a URL `tokio-postgres` cannot read: the supported values for a refused `sslmode`, the cause otherwise.
+fn parse_error(e: &tokio_postgres::Error) -> J2sError {
+    let detail = describe(e);
+    J2sError::DbContext(if detail.contains("`sslmode`") {
+        SSLMODE_HELP.to_string()
+    } else {
+        detail
+    })
+}
+
+/// The hosts as TLS needs them, as libpq does: `require` over Unix sockets only becomes `disable` (PostgreSQL has no
+/// TLS there); a `hostaddr` without `host` gets its address as host, the name `tokio-postgres` gives TLS; `require`
+/// over a `hostaddr` whose host is a socket directory is refused, `tokio-postgres` having no name for TLS there.
+fn fit_tls_to_hosts(config: &mut Config) -> Result<()> {
+    let addrs = config.get_hostaddrs().to_vec();
+    if config.get_hosts().is_empty() {
+        for addr in &addrs {
+            config.host(addr.to_string());
         }
-        return None;
+    }
+    let unix_only = config
+        .get_hosts()
+        .iter()
+        .all(|h| !matches!(h, Host::Tcp(_)));
+    if config.get_ssl_mode() != SslMode::Require || !unix_only || config.get_hosts().is_empty() {
+        return Ok(());
+    }
+    if addrs.is_empty() {
+        config.ssl_mode(SslMode::Disable);
+        return Ok(());
+    }
+    Err(J2sError::DbContext(
+        "sslmode=require with hostaddr needs host to be the server name, not a socket directory: TLS takes its name \
+         from host"
+            .to_string(),
+    ))
+}
+
+/// Where the URL sets the `sslmode` option: the byte range of its value, the last one if it is given twice. The URL is
+/// cut as `tokio-postgres` cuts it, so that no character of a name or a password (`?`, `@`, `&`, `=`, quotes, spaces)
+/// can hide the option or make one up: see `url_sslmode_value` and `kv_pairs`.
+fn sslmode_value(db_url: &str) -> Option<std::ops::Range<usize>> {
+    let rest = db_url
+        .strip_prefix("postgresql://")
+        .or_else(|| db_url.strip_prefix("postgres://"));
+    if let Some(rest) = rest {
+        return url_sslmode_value(db_url, db_url.len() - rest.len());
     }
     kv_pairs(db_url)
         .filter(|(key, _)| &db_url[key.clone()] == "sslmode")
@@ -163,54 +195,70 @@ fn sslmode_value(db_url: &str) -> Option<std::ops::Range<usize>> {
         .map(|(_, value)| value)
 }
 
-/// The `key = value` pairs of a libpq `key=value` string, as byte ranges: a value is a word or a `'quoted string'`,
-/// `\` escaping the next character in both.
+/// `sslmode_value` for a `postgres://` URL whose scheme ends at `start`. As in `tokio-postgres`: the credentials run to
+/// the first `@` (a `?` in a password does not start the query), the query starts at the next `?`, a key runs to the
+/// next `=` and a value to the next `&`, keys are percent-decoded.
+fn url_sslmode_value(db_url: &str, start: usize) -> Option<std::ops::Range<usize>> {
+    let after_credentials = db_url[start..].find('@').map_or(start, |at| start + at + 1);
+    let mut i = after_credentials + db_url[after_credentials..].find('?')? + 1;
+    let mut found = None;
+    while i < db_url.len() {
+        let equals = i + db_url[i..].find('=')?;
+        let value = equals + 1;
+        let end = db_url[value..]
+            .find('&')
+            .map_or(db_url.len(), |amp| value + amp);
+        if percent_encoding::percent_decode_str(&db_url[i..equals]).decode_utf8_lossy() == "sslmode"
+        {
+            found = Some(value..end);
+        }
+        i = end + 1;
+    }
+    found
+}
+
+/// Characters of a `key=value` string, with their byte offsets.
+type Chars<'a> = std::iter::Peekable<std::str::CharIndices<'a>>;
+
+/// The `key = value` pairs of a libpq `key=value` string, as byte ranges, cut as `tokio-postgres` cuts them: a value is
+/// a word or a `'quoted string'`, `\` escaping the next character in both, any Unicode blank separating.
 fn kv_pairs(
     s: &str,
 ) -> impl Iterator<Item = (std::ops::Range<usize>, std::ops::Range<usize>)> + '_ {
-    let b = s.as_bytes();
-    let mut i = 0;
-    let skip_ws = |mut i: usize| {
-        while b.get(i).is_some_and(u8::is_ascii_whitespace) {
-            i += 1;
-        }
-        i
-    };
+    let mut it: Chars<'_> = s.char_indices().peekable();
+    let at = move |it: &mut Chars<'_>| it.peek().map_or(s.len(), |&(i, _)| i);
     std::iter::from_fn(move || {
-        i = skip_ws(i);
-        if i >= b.len() {
-            return None;
+        skip_while(&mut it, char::is_whitespace);
+        it.peek()?;
+        let key = at(&mut it);
+        skip_while(&mut it, |c| c != '=' && !c.is_whitespace());
+        let key = key..at(&mut it);
+        skip_while(&mut it, char::is_whitespace);
+        it.next_if(|&(_, c)| c == '=');
+        skip_while(&mut it, char::is_whitespace);
+        let value = at(&mut it);
+        let quoted = it.next_if(|&(_, c)| c == '\'').is_some();
+        while let Some((_, c)) = it.next_if(|&(_, c)| {
+            if quoted {
+                c != '\''
+            } else {
+                !c.is_whitespace()
+            }
+        }) {
+            if c == '\\' {
+                it.next();
+            }
         }
-        let key = i;
-        while b
-            .get(i)
-            .is_some_and(|c| *c != b'=' && !c.is_ascii_whitespace())
-        {
-            i += 1;
+        if quoted {
+            it.next();
         }
-        let key = key..i;
-        i = skip_ws(i);
-        i = skip_ws(i + usize::from(b.get(i) == Some(&b'=')));
-        let value = i;
-        i = kv_value_end(b, i);
-        Some((key, value..i))
+        Some((key, value..at(&mut it)))
     })
 }
 
-/// Where the `key=value` value starting at `i` ends: after its closing quote, or at the next whitespace.
-fn kv_value_end(b: &[u8], mut i: usize) -> usize {
-    let quoted = b.get(i) == Some(&b'\'');
-    i += usize::from(quoted);
-    while b.get(i).is_some_and(|c| {
-        if quoted {
-            *c != b'\''
-        } else {
-            !c.is_ascii_whitespace()
-        }
-    }) {
-        i += 1 + usize::from(b[i] == b'\\');
-    }
-    (i + usize::from(quoted)).min(b.len())
+/// Moves `it` past the characters that match `f`.
+fn skip_while(it: &mut Chars<'_>, f: impl Fn(char) -> bool) {
+    while it.next_if(|&(_, c)| f(c)).is_some() {}
 }
 
 /// `db_url` with a `sslmode=allow` turned into `prefer`, which `tokio-postgres` does not take; `PGSSLMODE` is read the
@@ -220,7 +268,11 @@ fn allow_as_prefer(
     value: Option<std::ops::Range<usize>>,
 ) -> std::borrow::Cow<'_, str> {
     match value {
-        Some(r) if db_url[r.clone()].trim_matches('\'') == "allow" => {
+        Some(r)
+            if percent_encoding::percent_decode_str(db_url[r.clone()].trim_matches('\''))
+                .decode_utf8_lossy()
+                == "allow" =>
+        {
             format!("{}prefer{}", &db_url[..r.start], &db_url[r.end..]).into()
         }
         _ => db_url.into(),
@@ -334,12 +386,15 @@ fn tls() -> MakeRustlsConnect {
 /// The rustls client configuration of `tls`: the `ring` provider, any certificate accepted by `AcceptAnyCert`.
 fn client_config() -> rustls::ClientConfig {
     let provider = Arc::new(ring::default_provider());
-    rustls::ClientConfig::builder_with_provider(provider.clone())
+    let mut config = rustls::ClientConfig::builder_with_provider(provider.clone())
         .with_safe_default_protocol_versions()
         .expect("ring supports the default TLS versions")
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(AcceptAnyCert(provider)))
-        .with_no_client_auth()
+        .with_no_client_auth();
+    // PostgreSQL 17 requires this ALPN for `sslnegotiation=direct`, and accepts it otherwise, as libpq sends it.
+    config.alpn_protocols = vec![b"postgresql".to_vec()];
+    config
 }
 
 /// Accepts any server certificate, but still checks that the handshake is signed with its key.
@@ -419,11 +474,72 @@ mod tests {
             SslMode::Disable
         );
         assert_eq!(mode("host=db user=u sslmode=require"), SslMode::Require);
+    }
+
+    /// A `hostaddr` without `host` gets its address as host, the name `tokio-postgres` gives TLS; `require` over a
+    /// `hostaddr` whose host is a socket directory has no such name and is refused with the reason (#247).
+    #[test]
+    fn a_hostaddr_gets_a_name_for_tls() {
+        let config = parse_config("hostaddr=10.0.0.5 user=u sslmode=require", None).unwrap();
+        assert_eq!(config.get_hosts(), [Host::Tcp("10.0.0.5".to_string())]);
+        assert_eq!(config.get_ssl_mode(), SslMode::Require);
+        #[cfg(unix)]
+        {
+            let err = parse_config(
+                "host=/var/run/postgresql hostaddr=10.0.0.5 user=u sslmode=require",
+                None,
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(err.contains("needs host to be the server name"), "{err}");
+        }
+    }
+
+    /// `sslnegotiation=direct` with `prefer` is refused, as libpq does: a failed handshake would fall back to
+    /// plaintext. With `require` it is kept, and the connector offers the `postgresql` ALPN that PostgreSQL 17 asks for.
+    #[test]
+    fn direct_tls_needs_require() {
+        let err = parse_config("host=h user=u sslnegotiation=direct", None)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("needs sslmode=require"), "{err}");
+        let config =
+            parse_config("host=h user=u sslnegotiation=direct sslmode=require", None).unwrap();
+        assert_eq!(config.get_ssl_negotiation(), SslNegotiation::Direct);
+        assert_eq!(client_config().alpn_protocols, [b"postgresql".to_vec()]);
+    }
+
+    /// The `sslmode` of the URL is found as `tokio-postgres` reads it: not in a password holding `?`, `&` or `=`, its
+    /// key percent-encoded or not, the last one when given twice, after any Unicode blank (#247).
+    #[test]
+    fn the_sslmode_of_the_url_is_found_as_tokio_postgres_reads_it() {
+        let mode = |url: &str| parse_config(url, Some("require")).unwrap().get_ssl_mode();
         assert_eq!(
-            mode("host=/var/run/postgresql hostaddr=10.0.0.5 user=u sslmode=require"),
-            SslMode::Require,
-            "a hostaddr connects over TCP"
+            mode("postgres://u:p?w@h/db?sslmode=disable"),
+            SslMode::Disable
         );
+        assert_eq!(
+            mode("postgres://u:p?sslmode=disable@h/db"),
+            SslMode::Require
+        );
+        assert_eq!(
+            mode("postgres://u:a&b=c@h/db?sslmode=disable"),
+            SslMode::Disable
+        );
+        assert_eq!(
+            mode("postgres://u@h/db?ssl%6Dode=disable"),
+            SslMode::Disable
+        );
+        assert_eq!(
+            mode("postgres://u@h/db?sslmode=require&sslmode=allow"),
+            SslMode::Prefer
+        );
+        assert_eq!(
+            mode("host=h password=a\u{a0}sslmode=disable"),
+            SslMode::Disable
+        );
+        let config = parse_config("postgres://u:p?w@h/db?sslmode=allow", None).unwrap();
+        assert_eq!(config.get_password(), Some(&b"p?w"[..]));
     }
 
     /// `PGSSLMODE` gives the mode when the URL has none, as in libpq; the URL wins; a value it cannot take is refused.
@@ -582,12 +698,12 @@ mod tests {
     }
 
     /// `prefer` tries again without TLS after a failed attempt, as libpq does; `require` does not. The causes stay
-    /// in the message (#247). A `hostaddr` without `host` (no name for TLS) goes the same way.
+    /// in the message (#247). A `hostaddr` without `host` takes its address as the name for TLS.
     #[tokio::test]
     async fn prefer_tries_again_without_tls_and_keeps_the_causes() {
         for (url, cause, retried) in [
             ("host=127.0.0.1 user=u sslmode=prefer", "handshake", true),
-            ("hostaddr=127.0.0.1 user=u", "no hostname", true),
+            ("hostaddr=127.0.0.1 user=u", "handshake", true),
             ("host=127.0.0.1 user=u sslmode=require", "handshake", false),
         ] {
             let port = broken_tls_server().await;

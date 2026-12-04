@@ -3151,6 +3151,7 @@ dependencies = [
  "futures-util",
  "indexmap 2.13.0",
  "indicatif",
+ "percent-encoding",
  "rayon",
  "regex",
  "rustls",
