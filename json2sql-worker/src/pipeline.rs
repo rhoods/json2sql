@@ -25,12 +25,13 @@ pub fn build_pg_url(cfg: &WorkerConfig, password: &str) -> String {
         encode(&cfg.pg_host).into_owned()
     };
     format!(
-        "postgres://{}:{}@{}:{}/{}",
+        "postgres://{}:{}@{}:{}/{}?sslmode={}",
         encode(&cfg.pg_user),
         encode(password),
         host,
         cfg.pg_port,
-        encode(&cfg.pg_database)
+        encode(&cfg.pg_database),
+        encode(&cfg.pg_ssl_mode)
     )
 }
 
@@ -151,7 +152,19 @@ mod tests {
     fn build_pg_url_basic() {
         let cfg = base_cfg();
         let url = build_pg_url(&cfg, "secret");
-        assert_eq!(url, "postgres://alice:secret@localhost:5432/mydb");
+        assert_eq!(
+            url,
+            "postgres://alice:secret@localhost:5432/mydb?sslmode=prefer"
+        );
+    }
+
+    #[test]
+    fn build_pg_url_carries_the_ssl_mode() {
+        let cfg = WorkerConfig {
+            pg_ssl_mode: "require".to_string(),
+            ..base_cfg()
+        };
+        assert!(build_pg_url(&cfg, "pw").ends_with("/mydb?sslmode=require"));
     }
 
     #[test]

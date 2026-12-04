@@ -36,6 +36,9 @@ pub struct ProjectConfig {
     pub pg_port: u16,
     pub pg_database: String,
     pub pg_username: String,
+    /// `sslmode` of the connection (#247); a file saved before gets `prefer`.
+    #[serde(default = "json2sql::ipc::default_ssl_mode")]
+    pub pg_ssl_mode: String,
     // pg_password intentionally absent — never persisted
     pub pg_schema: String,
     pub drop_existing: bool,
@@ -82,6 +85,7 @@ impl ProjectConfig {
             pg_port: p.pg.port,
             pg_database: p.pg.database.clone(),
             pg_username: p.pg.username.clone(),
+            pg_ssl_mode: p.pg.ssl_mode.clone(),
             pg_schema: p.pg_schema.clone(),
             drop_existing: p.drop_existing,
             anomaly_dir: p.anomaly_dir.clone(),
@@ -111,6 +115,7 @@ impl ProjectConfig {
             pg_port,
             pg_database,
             pg_username,
+            pg_ssl_mode,
             pg_schema,
             drop_existing,
             anomaly_dir,
@@ -130,6 +135,12 @@ impl ProjectConfig {
         p.pg.port = *pg_port;
         p.pg.database.clone_from(pg_database);
         p.pg.username.clone_from(pg_username);
+        // A value the SSL list does not offer (file edited by hand) would show « prefer » and send another (#247).
+        p.pg.ssl_mode = if json2sql::ipc::SSL_MODES.contains(&pg_ssl_mode.as_str()) {
+            pg_ssl_mode.clone()
+        } else {
+            json2sql::ipc::default_ssl_mode()
+        };
         // password intentionally NOT restored
         p.pg_schema.clone_from(pg_schema);
         p.drop_existing = *drop_existing;
@@ -344,6 +355,28 @@ mod tests {
             pg_schema = \"public\"\ndrop_existing = false\nworkers = 1\npass2_parallel = 2\n";
         let parsed: ProjectConfig = toml::from_str(old).expect("a project saved before #217 loads");
         assert_eq!(parsed.schema_config, None);
+    }
+
+    /// The SSL mode is saved with the project, and a file saved before #247 gets `prefer`.
+    #[test]
+    fn ssl_mode_round_trips_and_defaults_to_prefer() {
+        let mut p = ProjectState::default();
+        p.pg.ssl_mode = "require".to_string();
+        let toml_str = toml::to_string(&ProjectConfig::from_project(&p)).expect("serialize");
+        let mut back = ProjectState::default();
+        toml::from_str::<ProjectConfig>(&toml_str)
+            .expect("deserialize")
+            .apply_to(&mut back);
+        assert_eq!(back.pg.ssl_mode, "require");
+        let old: ProjectConfig =
+            toml::from_str("pg_host = \"h\"\n").expect("a file saved before #247 loads");
+        assert_eq!(old.pg_ssl_mode, "prefer");
+        let mut odd = ProjectState::default();
+        toml::from_str::<ProjectConfig>("pg_ssl_mode = \"verify-full\"\n")
+            .expect("deserialize")
+            .apply_to(&mut odd);
+        assert_eq!(odd.pg.ssl_mode, "prefer", "a value the list does not offer");
+        assert!(back.pg.to_url().ends_with("?sslmode=require"));
     }
 
     #[test]

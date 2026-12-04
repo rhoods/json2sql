@@ -159,7 +159,7 @@ ProgressBar {
 
 ### `PgConnectionForm` (`setup.rs`, composant privé)
 
-Extrait de `SetupScreen` (~145 lignes). Contient tous les champs de connexion PostgreSQL (host, port, database, user, password, schema) + bouton "Test connexion" + affichage du résultat.
+Extrait de `SetupScreen` (~145 lignes). Contient tous les champs de connexion PostgreSQL (host, port, database, user, password, SSL mode, schema ; le SSL mode est ajouté à l'URL par `PgConfig::to_url` et porté au worker par `WorkerConfig::pg_ssl_mode`, #247) + bouton "Test connexion" + affichage du résultat.
 
 ```rust
 PgConnectionForm { state: Signal<AppState> }
