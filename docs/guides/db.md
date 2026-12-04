@@ -22,6 +22,9 @@ files:
 symbols:
   - connect
   - tls
+  - parse_config
+  - attempt
+  - describe
   - AcceptAnyCert
   - cancel_on_drop
   - pg_err
@@ -212,8 +215,16 @@ Les deux points d'entrée (CLI et worker de l'IHM) créent les tables chacun de 
   pas d'OpenSSL), partagé par `connect` et le `cancel_query` de `cancel_on_drop`. `tokio-postgres` lit le `sslmode` de
   l'URL : `disable`, `prefer` (défaut) ou `require` ; il refuse toute autre valeur. Son vérificateur `AcceptAnyCert`
   accepte tout certificat (comme `prefer` et `require` dans libpq, pour qu'un serveur local à certificat auto-signé
-  marche encore) mais vérifie les signatures de la poignée de main. `verify-ca` et `verify-full` sont refusés par
-  `connect` avec un message qui conseille `require` ; les gérer demanderait des racines de confiance.
+  marche encore) mais vérifie les signatures de la poignée de main. `verify-ca`, `verify-full` et toute autre valeur
+  que `tokio-postgres` refuse donnent, dans `parse_config`, la liste des valeurs prises en charge ; `require` sur des
+  sockets Unix seules devient `disable` (libpq l'ignore là). Vérifier le certificat demanderait des racines de
+  confiance (#259).
+- **`prefer` réessaie sans TLS** (#247). `tokio-postgres` s'arrête sur l'erreur d'une poignée de main ratée, là où
+  libpq réessaie en clair : `connect` fait une seconde tentative (`attempt`) en `disable` après tout échec d'une
+  tentative `prefer`, sauf un délai dépassé. Sans elle, un serveur qui marchait en clair avant #247 (TLS 1.1 ou moins,
+  clé RSA de moins de 2048 bits, que rustls refuse) ne répondrait plus. Les deux causes sont dans le message.
+- **Les erreurs de connexion gardent leur cause** : `describe` ajoute à « db error » ou « error performing TLS
+  handshake » le message du serveur (`pg_detail`) ou la raison de rustls, que `tokio-postgres` garde dans `source`.
 - **`generate_ddl_preview` porte `#[allow(dead_code)]`** : le binaire `json2sql` compile ce module sans l'IHM qui
   l'appelle. Ne pas le supprimer.
 - **Les tests PostgreSQL passent au vert sans base.** Sans `TEST_DATABASE_URL`, ils affichent `[SKIP]`. Les tests

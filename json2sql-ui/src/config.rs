@@ -135,7 +135,12 @@ impl ProjectConfig {
         p.pg.port = *pg_port;
         p.pg.database.clone_from(pg_database);
         p.pg.username.clone_from(pg_username);
-        p.pg.ssl_mode.clone_from(pg_ssl_mode);
+        // A value the SSL list does not offer (file edited by hand) would show « prefer » and send another (#247).
+        p.pg.ssl_mode = if json2sql::ipc::SSL_MODES.contains(&pg_ssl_mode.as_str()) {
+            pg_ssl_mode.clone()
+        } else {
+            json2sql::ipc::default_ssl_mode()
+        };
         // password intentionally NOT restored
         p.pg_schema.clone_from(pg_schema);
         p.drop_existing = *drop_existing;
@@ -366,6 +371,11 @@ mod tests {
         let old: ProjectConfig =
             toml::from_str("pg_host = \"h\"\n").expect("a file saved before #247 loads");
         assert_eq!(old.pg_ssl_mode, "prefer");
+        let mut odd = ProjectState::default();
+        toml::from_str::<ProjectConfig>("pg_ssl_mode = \"verify-full\"\n")
+            .expect("deserialize")
+            .apply_to(&mut odd);
+        assert_eq!(odd.pg.ssl_mode, "prefer", "a value the list does not offer");
         assert!(back.pg.to_url().ends_with("?sslmode=require"));
     }
 

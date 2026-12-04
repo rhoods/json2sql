@@ -11,6 +11,7 @@
 //! - struct `WorkerResult` — résultat final écrit atomiquement dans `result_file` avant fermeture du socket.
 //! - fn `new_socket_path` — génère un chemin de socket Unix temporaire unique (UUID v7).
 //! - fn `result_path` — le fichier résultat d'un socket : seule règle qui relie les deux noms (#122).
+//! - const `SSL_MODES` — les valeurs de `sslmode` que `connect` accepte (#247).
 //! - fn `default_ssl_mode` — le `sslmode` d'une connexion qui ne le précise pas : `prefer`, comme libpq (#247).
 //! - fn `test_worker_config` — la `WorkerConfig` des tests, unique (feature `test-support`, #123).
 //! - fn `lockfile_path` — chemin du lockfile empêchant plusieurs workers concurrents.
@@ -130,6 +131,9 @@ pub fn new_socket_path() -> PathBuf {
 pub fn result_path(socket_path: &Path) -> PathBuf {
     socket_path.with_extension("json")
 }
+
+/// The `sslmode` values `connect` takes (#247).
+pub const SSL_MODES: [&str; 3] = ["disable", "prefer", "require"];
 
 /// The `sslmode` of a connection that does not say: `prefer`, the default of libpq and `tokio-postgres` (#247).
 #[must_use]
