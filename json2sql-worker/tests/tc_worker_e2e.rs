@@ -139,6 +139,8 @@ async fn worker_e2e_small_import_streams_events_and_writes_result() {
         pg_database: "postgres".to_string(),
         pg_user: "postgres".to_string(),
         pg_ssl_mode: json2sql::ipc::default_ssl_mode(),
+        pg_ssl_root_cert: String::new(),
+        pg_channel_binding: false,
         pg_schema: schema_name.clone(),
         schemas: pass1_result.schemas,
         drop_existing: true,

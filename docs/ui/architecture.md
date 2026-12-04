@@ -159,7 +159,7 @@ ProgressBar {
 
 ### `PgConnectionForm` (`setup.rs`, composant privé)
 
-Extrait de `SetupScreen` (~145 lignes). Contient tous les champs de connexion PostgreSQL (host, port, database, user, password, SSL mode, schema ; le SSL mode est ajouté à l'URL par `PgConfig::to_url` et porté au worker par `WorkerConfig::pg_ssl_mode`, #247) + bouton "Test connexion" + affichage du résultat.
+Extrait de `SetupScreen` (~145 lignes). Contient tous les champs de connexion PostgreSQL (host, port, database, user, password, réglages TLS de `TlsSettings` — SSL mode, fichier de CA des modes verify, case channel binding —, schema ; les options TLS sont ajoutées à l'URL par `json2sql::ipc::tls_query`, depuis `PgConfig::to_url` et le `build_pg_url` du worker, qui les reçoit par `WorkerConfig::pg_ssl_mode` / `pg_ssl_root_cert` / `pg_channel_binding`, #247, #259) + bouton "Test connexion" + affichage du résultat.
 
 ```rust
 PgConnectionForm { state: Signal<AppState> }

@@ -148,7 +148,8 @@ Couche d'accès PostgreSQL.
 
 | Fichier | Rôle |
 |---|---|
-| `connection.rs` | `connect` : la seule façon d'ouvrir une connexion `tokio_postgres` (TLS rustls selon le `sslmode` de l'URL, certificat non vérifié, #247 ; 10 s au plus) ; `cancel_on_drop` annule côté serveur une requête abandonnée |
+| `tls.rs` | Connecteurs rustls (#247, #259) : `any_cert` (sans vérification, `prefer`/`require` et annulations), `checking` (`verify-ca` : chaîne seule via `IgnoreName`, `verify-full` : chaîne et nom), racines `Roots` (fichier PEM ou magasin du système) |
+| `connection.rs` | `connect` : la seule façon d'ouvrir une connexion `tokio_postgres` (TLS rustls selon le `sslmode` de l'URL, #247 ; `sslmode` et `sslrootcert` lus comme libpq, #259 ; 10 s au plus) ; `cancel_on_drop` annule côté serveur une requête abandonnée |
 | `ddl.rs` | Génère et exécute les `CREATE TABLE` sans contraintes, dans l'ordre de la liste (aucune FK à ce stade), avec `DROP ... CASCADE` si demandé ; après le chargement, `VACUUM (ANALYZE)` puis PK, FK `NOT VALID` et `VALIDATE` ; aperçu et `--dry-run` des mêmes requêtes |
 | `pg_tuning.rs` | Réglages du serveur autour de la Pass 2 : autovacuum coupé pendant le chargement, `max_wal_size` relevé avec `--tune-wal`, conseils ; chaque retour arrière est écrit dans un marqueur avant de modifier le serveur et rejoué par l'import suivant s'il a été interrompu |
 | `copy_text.rs` | Newtype `CopyEscaped` : garantit au niveau du type que les valeurs sont COPY-safe (échappement `\t`, `\n`, `\r`, `\\`, nul) |

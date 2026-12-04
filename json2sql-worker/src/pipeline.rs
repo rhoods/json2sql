@@ -25,13 +25,17 @@ pub fn build_pg_url(cfg: &WorkerConfig, password: &str) -> String {
         encode(&cfg.pg_host).into_owned()
     };
     format!(
-        "postgres://{}:{}@{}:{}/{}?sslmode={}",
+        "postgres://{}:{}@{}:{}/{}?{}",
         encode(&cfg.pg_user),
         encode(password),
         host,
         cfg.pg_port,
         encode(&cfg.pg_database),
-        encode(&cfg.pg_ssl_mode)
+        json2sql::ipc::tls_query(
+            &cfg.pg_ssl_mode,
+            &cfg.pg_ssl_root_cert,
+            cfg.pg_channel_binding
+        )
     )
 }
 
@@ -165,6 +169,14 @@ mod tests {
             ..base_cfg()
         };
         assert!(build_pg_url(&cfg, "pw").ends_with("/mydb?sslmode=require"));
+        let cfg = WorkerConfig {
+            pg_ssl_mode: "verify-ca".to_string(),
+            pg_ssl_root_cert: "system".to_string(),
+            pg_channel_binding: true,
+            ..base_cfg()
+        };
+        assert!(build_pg_url(&cfg, "pw")
+            .ends_with("?sslmode=verify%2Dca&sslrootcert=system&channel_binding=require"));
     }
 
     #[test]

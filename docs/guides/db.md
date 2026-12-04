@@ -4,6 +4,8 @@ sujet: Base de données, création des tables, contraintes, réglages du serveur
 verified_at: 90ec6b6
 files:
   - src/db/connection.rs
+  - src/db/tls.rs
+  - src/ipc.rs
   - src/db/ddl.rs
   - src/db/pg_tuning.rs
   - src/db/error.rs
@@ -21,17 +23,25 @@ files:
   - tests/tc_nested_fk.rs
 symbols:
   - connect
-  - tls
+  - any_cert
+  - checking
+  - IgnoreName
+  - Roots
+  - tls_query
   - parse_config
+  - tls_mode
+  - roots
+  - url_options
+  - uri_options
+  - without
+  - PgEnv
+  - kv_unescape
+  - refuse_weak_direct
   - attempt
   - describe
   - connect_within
-  - sslmode_value
-  - url_sslmode_value
   - kv_pairs
-  - allow_as_prefer
   - fit_tls_to_hosts
-  - client_config
   - AcceptAnyCert
   - cancel_on_drop
   - pg_err
@@ -218,27 +228,35 @@ Les deux points d'entrée (CLI et worker de l'IHM) créent les tables chacun de 
   chargement, `VACUUM`, l'autovacuum, `open_constraints_conn` (qui règle ensuite sa session), le worker et le bouton de
   test de l'IHM y passent (#149). Un nouvel appel direct à `tokio_postgres::connect` perdrait le délai, le TLS et la
   tâche de fond qui pilote la connexion.
-- **TLS : chiffré, certificat non vérifié** (#247). `tls` construit une fois le connecteur rustls (fournisseur `ring`,
-  pas d'OpenSSL), partagé par `connect` et le `cancel_query` de `cancel_on_drop`. `tokio-postgres` lit le `sslmode` de
-  l'URL : `disable`, `prefer` (défaut) ou `require` ; il refuse toute autre valeur. Son vérificateur `AcceptAnyCert`
-  accepte tout certificat (comme `prefer` et `require` dans libpq, pour qu'un serveur local à certificat auto-signé
-  marche encore) mais vérifie les signatures de la poignée de main. `verify-ca`, `verify-full` et toute autre valeur
-  que `tokio-postgres` refuse donnent, dans `parse_config`, la liste des valeurs prises en charge. `fit_tls_to_hosts` :
-  `require` sur des sockets Unix seules, sans `hostaddr`, devient `disable` (libpq l'ignore là) ; un `hostaddr` sans
-  `host` reçoit son adresse comme `host`, seul nom que `tokio-postgres` passe à TLS (sans lui, `prefer` finissait en
-  clair et `require` échouait) ; `require` avec `hostaddr` et un répertoire de socket comme `host` est refusé avec la
-  raison. `sslnegotiation=direct` (PostgreSQL 17) avec `prefer` est refusé comme dans libpq : un échec retomberait en
-  clair ; `client_config` annonce l'ALPN `postgresql` que PostgreSQL 17 exige en direct (vérifié sur un serveur 17).
-  Vérifier le certificat demanderait des racines de confiance (#259).
+- **TLS : chiffré, certificat vérifié en `verify-*` seulement** (#247, #259). `db::tls` construit les connecteurs
+  rustls (fournisseur `ring`, pas d'OpenSSL, ALPN `postgresql` que PostgreSQL 17 exige en `sslnegotiation=direct`).
+  `any_cert`, construit une fois, sert `prefer`, `require` et le `cancel_query` de `cancel_on_drop` : son vérificateur
+  `AcceptAnyCert` accepte tout certificat (comme libpq, pour qu'un serveur local auto-signé marche) mais vérifie les
+  signatures de la poignée de main. `checking` sert `verify-ca` / `verify-full` : le vérificateur webpki de rustls sur
+  les racines `Roots` (fichier PEM, ou magasin du système lu une fois par `rustls-native-certs`, qui suit
+  `SSL_CERT_FILE`) ; `verify-ca` l'enveloppe dans `IgnoreName`, qui n'accepte qu'un nom d'hôte qui ne correspond pas
+  (webpki vérifie le nom après la chaîne). Une demande d'annulation ne vérifie pas le certificat, même en
+  `verify-full` : elle ne porte que la clé de la requête. `tokio-postgres` ne connaît ni `allow`, ni `verify-*`, ni
+  `sslrootcert` : `parse_config` lit `sslmode` et `sslrootcert` (URL, puis `PGSSLMODE` / `PGSSLROOTCERT` via
+  `PgEnv`), les retire de l'URL (`url_options`, `without`) et règle lui-même le mode (`tls_mode` : `verify-*` en
+  `require` avec vérification ; `sslrootcert=system` n'accepte que `verify-full`, et le donne par défaut, comme libpq
+  16). Sans `sslrootcert`, `roots` prend `~/.postgresql/root.crt`, qui doit exister. libpq traite `require` comme
+  `verify-ca` quand ce fichier existe : pas json2sql, pour ne pas changer en silence les connexions `require`.
+  `fit_tls_to_hosts` : `require` sur des sockets Unix seules, sans `hostaddr`, devient `disable` (libpq l'ignore là) ;
+  un `hostaddr` sans `host` reçoit son adresse comme `host`, seul nom que `tokio-postgres` passe à TLS ; `require` avec
+  `hostaddr` et un répertoire de socket comme `host` est refusé avec la raison. `sslnegotiation=direct` avec `prefer` est
+  refusé comme dans libpq (`refuse_weak_direct`). L'IHM et le worker construisent leurs options TLS avec
+  `ipc::tls_query` (`sslrootcert` d'un mode verify, `channel_binding=require` si la case est cochée). Vérifié sur un
+  PostgreSQL 17 au certificat signé par la CA de `tests/fixtures/tls`.
 - **`prefer` réessaie sans TLS** (#247). `tokio-postgres` s'arrête sur l'erreur d'une poignée de main ratée, là où
   libpq réessaie en clair : `connect` fait une seconde tentative (`attempt`) en `disable` après l'échec d'une
   tentative `prefer`, sauf un délai dépassé ou un mauvais mot de passe (28P01 : il repartirait en clair et compterait
   double contre un verrouillage de compte). Les deux tentatives partagent les 10 s de `CONNECT_TIMEOUT` (`connect_within`) ; en `prefer`, la tentative TLS en a
   les 4/5 (8 s, assez pour un serveur lent qui exige TLS), pour qu'une poignée de main bloquée laisse le temps
-  d'essayer en clair. `allow` (dans l'URL ou `PGSSLMODE`) est lu comme `prefer` (`allow_as_prefer`). Sans option `sslmode` dans l'URL, `parse_config` prend `PGSSLMODE`, comme libpq. `sslmode_value` cherche l'option en
-  découpant l'URL comme `tokio-postgres` (`url_sslmode_value` : identifiants jusqu'au premier `@`, clés décodées, la
-  dernière valeur gagne ; `kv_pairs` : guillemets, `\`, blancs Unicode), pour qu'aucun caractère d'un mot de passe
-  (`?`, `&`, `=`, `'`, espace) ne cache l'option ni n'en invente une. L'IHM et le worker écrivent toujours `sslmode` dans l'URL. Sans elle, un serveur qui marchait en clair avant #247 (TLS 1.1 ou moins,
+  d'essayer en clair. `allow` (dans l'URL ou `PGSSLMODE`) est lu comme `prefer`. `url_options` découpe l'URL comme `tokio-postgres`
+  (`uri_options` : identifiants jusqu'au premier `@`, clés et valeurs décodées, la dernière valeur gagne ; `kv_pairs` et
+  `kv_unescape` : guillemets, `\`, blancs Unicode), pour qu'aucun caractère d'un mot de passe (`?`, `&`, `=`, `'`,
+  espace) ne cache une option ni n'en invente une. L'IHM et le worker écrivent toujours `sslmode` dans l'URL. Sans elle, un serveur qui marchait en clair avant #247 (TLS 1.1 ou moins,
   clé RSA de moins de 2048 bits, que rustls refuse) ne répondrait plus. Les deux causes sont dans le message.
 - **Les erreurs de connexion gardent leur cause** : `describe` ajoute à « db error » ou « error performing TLS
   handshake » le message du serveur (`pg_detail`) ou la raison de rustls, que `tokio-postgres` garde dans `source`.
