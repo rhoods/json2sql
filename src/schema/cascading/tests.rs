@@ -17,7 +17,7 @@ use std::collections::HashSet;
 // -----------------------------------------------------------------------
 
 /// 10 000 pure-container siblings (no data columns) must short-circuit, not go pairwise.
-/// Checked by scaling ratio (2.5k → 10k), not wall-clock, so slow CI runners don't flake:
+/// Checked by scaling ratio (2.5k → 10k, best of 3 runs each), not wall-clock, so slow CI runners don't flake:
 /// O(N log N) grows ≈ ×4.7, O(N²) ≈ ×16.
 #[test]
 fn test_jaccard_large_pure_containers_fast() {
@@ -41,8 +41,10 @@ fn test_jaccard_large_pure_containers_fast() {
         (start.elapsed(), schemas)
     };
 
-    let (small, _) = run(2_500);
-    let (large, schemas) = run(10_000);
+    // Best of 3: tests running in parallel slow down one run, never all three (macOS CI, #87).
+    let best = |n| (0..3).map(|_| run(n)).min_by_key(|(t, _)| *t).unwrap();
+    let (small, _) = best(2_500);
+    let (large, schemas) = best(10_000);
     let ratio = large.as_secs_f64() / small.as_secs_f64().max(1e-6);
     assert!(
         ratio < 9.0,
