@@ -1110,8 +1110,11 @@ fn PgConnectionForm(mut state: Signal<AppState>) -> Element {
                             Err(e) => (false, Some(e.to_string())),
                         };
                         state.write().project.pg_testing = false;
-                        state.write().project.pg_ok = Some(ok);
-                        state.write().project.pg_error = err_msg;
+                        // A field changed during the test: its result is about the old values (#247).
+                        if *state.read().project.pg.to_url() == *url {
+                            state.write().project.pg_ok = Some(ok);
+                            state.write().project.pg_error = err_msg;
+                        }
                     },
                     if pg_testing { "Testing…" } else { "⬡ Test connection" }
                 }

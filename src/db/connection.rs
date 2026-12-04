@@ -7,6 +7,8 @@
 //! - fn `tls` — le connecteur rustls partagé par `connect` et `cancel_query` : chiffre sans vérifier le certificat, comme
 //!   `prefer` et `require` dans libpq (#247).
 //! - fn `client_config` — la configuration rustls de `tls` : fournisseur `ring`, tout certificat accepté.
+//! - fn `names_sslmode` — l'URL fixe-t-elle l'option `sslmode` (paramètre ou clé, pas un nom de base qui la contient).
+//! - fn `seconds` — une durée pour un message (`8 s`, `0.4 s`).
 //! - fn `parse_config` — lit l'URL (sans `sslmode`, `PGSSLMODE` le donne) ; un `sslmode` refusé donne les valeurs prises en charge ; `require` sur socket Unix
 //!   seule (sans `hostaddr`) devient `disable`, comme libpq.
 //! - enum `Failure` — pourquoi une tentative de connexion a échoué : délai dépassé ou erreur `tokio-postgres`.
@@ -14,8 +16,9 @@
 //! - fn `Failure::into_error` — l'échec en `J2sError`.
 //! - fn `describe` — une erreur `tokio-postgres` avec ses causes (raison rustls, message du serveur), pas seulement
 //!   « db error ».
-//! - fn `connect_within` — `connect` une fois l'URL lue, avec son délai : en `prefer`, la tentative TLS a la moitié du
-//!   délai, la tentative en clair le reste.
+//! - fn `connect_within` — `connect` une fois l'URL lue, avec son délai : en `prefer`, la tentative TLS a l'essentiel du
+//!   délai (4/5), la tentative en clair le reste.
+//! - fn `both_failed` — l'erreur d'une connexion `prefer` dont les deux tentatives ont échoué : les deux causes.
 //! - fn `Failure::is_wrong_password` — l'échec est un mauvais mot de passe (28P01), qui n'est pas réessayé.
 //! - fn `attempt` — une tentative de connexion, abandonnée à l'échéance commune ; réussie, spawn la tâche qui pilote le protocole.
 //! - struct `AcceptAnyCert` — vérificateur rustls qui accepte tout certificat mais contrôle les signatures de la poignée de main.
@@ -56,23 +59,39 @@ async fn connect_within(config: &Config, timeout: std::time::Duration) -> Result
     let now = tokio::time::Instant::now();
     let deadline = now + timeout;
     let prefer = config.get_ssl_mode() == SslMode::Prefer;
-    // In `prefer`, TLS gets half the time: a handshake that never ends still leaves time for plaintext.
-    let first = match attempt(config, if prefer { now + timeout / 2 } else { deadline }).await {
+    // In `prefer`, TLS gets 4/5 of the time: a slow server that requires TLS (cold start, latency) still has 8 s, and a
+    // handshake that never ends leaves the rest for plaintext.
+    let first_deadline = if prefer {
+        now + timeout * 4 / 5
+    } else {
+        deadline
+    };
+    let first = match attempt(config, first_deadline).await {
         Ok(client) => return Ok(client),
         // A wrong password is not tried again: it would travel in plaintext and count twice against a lockout.
-        Err(Failure::Timeout) if prefer => "the TLS attempt timed out".to_string(),
+        Err(Failure::Timeout(after)) if prefer => {
+            format!(
+                "the first attempt (TLS allowed) timed out after {}",
+                seconds(after)
+            )
+        }
         Err(failure) if prefer && !failure.is_wrong_password() => failure.message(),
         Err(failure) => return Err(failure.into_error()),
     };
     let mut plain = config.clone();
     plain.ssl_mode(SslMode::Disable);
-    attempt(&plain, deadline).await.map_err(|failure| {
-        let second = failure.message();
-        J2sError::DbContext(if second == first {
-            format!("PostgreSQL connection failed: {first}")
-        } else {
-            format!("PostgreSQL connection failed: {first}; without TLS: {second}")
-        })
+    attempt(&plain, deadline)
+        .await
+        .map_err(|failure| both_failed(&first, &failure))
+}
+
+/// The error of a `prefer` connection whose two attempts failed: both causes, once if they are the same.
+fn both_failed(first: &str, second: &Failure) -> J2sError {
+    let second = second.message();
+    J2sError::DbContext(if second == first {
+        format!("PostgreSQL connection failed: {first}")
+    } else {
+        format!("PostgreSQL connection failed: {first}; without TLS: {second}")
     })
 }
 
@@ -93,10 +112,12 @@ fn parse_config(db_url: &str, pg_sslmode: Option<&str>) -> Result<Config> {
             detail
         })
     })?;
-    if let Some(mode) = pg_sslmode.filter(|_| !db_url.contains("sslmode")) {
+    if let Some(mode) = pg_sslmode.filter(|_| !names_sslmode(db_url)) {
         config.ssl_mode(match mode {
             "disable" => SslMode::Disable,
-            "prefer" => SslMode::Prefer,
+            // libpq's `allow` (plaintext first, then TLS): `prefer` encrypts whenever it can, and never fails where
+            // `allow` would connect.
+            "prefer" | "allow" => SslMode::Prefer,
             "require" => SslMode::Require,
             _ => return Err(J2sError::DbContext(format!("PGSSLMODE: {SSLMODE_HELP}"))),
         });
@@ -113,9 +134,24 @@ fn parse_config(db_url: &str, pg_sslmode: Option<&str>) -> Result<Config> {
     Ok(config)
 }
 
+/// True if the URL sets the `sslmode` option: a `sslmode=` parameter of a `postgres://` URL, or a `sslmode` key of a
+/// `key=value` string. Not the text alone, which a database or user name may hold.
+fn names_sslmode(db_url: &str) -> bool {
+    let is_url = db_url.starts_with("postgres://") || db_url.starts_with("postgresql://");
+    if is_url {
+        let query = db_url.split_once('?').map_or("", |(_, q)| q);
+        query.split('&').any(|p| p.starts_with("sslmode="))
+    } else {
+        db_url
+            .split_whitespace()
+            .any(|t| t == "sslmode" || t.starts_with("sslmode="))
+    }
+}
+
 /// Why one connection attempt failed.
 enum Failure {
-    Timeout,
+    /// Given up after this long.
+    Timeout(std::time::Duration),
     Pg(tokio_postgres::Error),
 }
 
@@ -126,19 +162,28 @@ impl Failure {
 
     fn message(&self) -> String {
         match self {
-            Self::Timeout => format!(
-                "PostgreSQL connection timed out ({}s)",
-                CONNECT_TIMEOUT.as_secs()
-            ),
+            Self::Timeout(after) => {
+                format!("PostgreSQL connection timed out after {}", seconds(*after))
+            }
             Self::Pg(e) => describe(e),
         }
     }
 
     fn into_error(self) -> J2sError {
         J2sError::DbContext(match self {
-            Self::Timeout => self.message(),
+            Self::Timeout(_) => self.message(),
             Self::Pg(_) => format!("PostgreSQL connection failed: {}", self.message()),
         })
+    }
+}
+
+/// A duration for a message: `8 s`, `0.4 s`.
+fn seconds(d: std::time::Duration) -> String {
+    let s = d.as_secs_f64();
+    if s >= 1.0 {
+        format!("{s:.0} s")
+    } else {
+        format!("{s:.1} s")
     }
 }
 
@@ -163,9 +208,10 @@ async fn attempt(
     config: &Config,
     deadline: tokio::time::Instant,
 ) -> std::result::Result<Client, Failure> {
+    let budget = deadline.saturating_duration_since(tokio::time::Instant::now());
     let (client, connection) = tokio::time::timeout_at(deadline, config.connect(tls()))
         .await
-        .map_err(|_| Failure::Timeout)?
+        .map_err(|_| Failure::Timeout(budget))?
         .map_err(Failure::Pg)?;
     tokio::spawn(async move {
         if let Err(e) = connection.await {
@@ -311,6 +357,29 @@ mod tests {
             mode("host=h user=u sslmode=disable", "require"),
             SslMode::Disable
         );
+        assert_eq!(
+            mode("host=h user=u sslmode = disable", "require"),
+            SslMode::Disable
+        );
+        assert_eq!(
+            mode("postgres://u@h/db?sslmode=disable", "require"),
+            SslMode::Disable
+        );
+        assert_eq!(
+            mode("postgres://u@h/sslmode_lab", "require"),
+            SslMode::Require,
+            "a name, not the option"
+        );
+        assert_eq!(
+            mode("host=h dbname=sslmode_lab", "require"),
+            SslMode::Require
+        );
+        assert_eq!(mode("host=h user=u", "allow"), SslMode::Prefer);
+    }
+
+    /// A value `PGSSLMODE` cannot take is refused, with the supported values.
+    #[test]
+    fn a_pgsslmode_it_cannot_take_is_refused() {
         let err = parse_config("host=h user=u", Some("verify-full"))
             .unwrap_err()
             .to_string();
@@ -366,7 +435,7 @@ mod tests {
         assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
-    /// In `prefer`, a TLS handshake that never ends uses half the time; the plaintext attempt gets the rest, and both
+    /// In `prefer`, a TLS handshake that never ends uses 4/5 of the time; the plaintext attempt gets the rest, and both
     /// together stay within the timeout (#247).
     #[tokio::test]
     async fn a_stuck_handshake_leaves_time_for_plaintext_within_the_timeout() {
@@ -383,7 +452,7 @@ mod tests {
             start.elapsed()
         );
         assert!(
-            err.contains("the TLS attempt timed out; without TLS:"),
+            err.contains("the first attempt (TLS allowed) timed out after 0.3 s; without TLS: PostgreSQL connection timed out after 0.1 s"),
             "{err}"
         );
         assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 2);
