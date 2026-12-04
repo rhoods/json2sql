@@ -7,9 +7,11 @@
 //! - struct `PgEnv` — ce que libpq lit dans l'environnement pour TLS (`PGSSLMODE`, `PGSSLROOTCERT`, fichier de CA par
 //!   défaut), passé à `parse_config` pour que les tests ne touchent pas l'environnement.
 //! - fn `parse_config` — lit l'URL : `sslmode` et `sslrootcert` (URL, puis environnement) en sont retirés et donnent le
-//!   mode TLS et la vérification du certificat (#247, #259).
+//!   mode TLS et la vérification du certificat ; `require` avec un fichier de CA vérifie comme `verify-ca`, une valeur
+//!   vide vaut absente, comme libpq (#247, #259).
 //! - fn `refuse_weak_direct` — refuse `sslnegotiation=direct` avec `prefer`, comme libpq.
-//! - fn `tls_mode` — le mode TLS d'un `sslmode` (`allow` lu comme `prefer`, `verify-*` en `require` avec vérification) ;
+//! - fn `tls_mode` — le mode TLS d'un `sslmode` (`allow` lu comme `prefer`, `verify-*` et `require` avec un fichier de CA en
+//!   `require` avec vérification) ;
 //!   `sslrootcert=system` n'accepte que `verify-full`.
 //! - fn `roots` — les CA de confiance : `system`, un fichier, ou `~/.postgresql/root.crt` qui doit alors exister.
 //! - fn `default_root_cert` — le fichier de CA par défaut de libpq.
@@ -129,7 +131,9 @@ struct PgEnv<'a> {
 
 /// The URL read by `tokio-postgres`, the password left out of any message, and how the server certificate is checked.
 /// `sslmode` and `sslrootcert` are read here, as libpq reads them (the URL first, then `env`), and taken out of the URL:
-/// `tokio-postgres` knows neither `verify-ca`, `verify-full`, `allow` nor `sslrootcert` (#247, #259).
+/// `tokio-postgres` knows neither `verify-ca`, `verify-full`, `allow` nor `sslrootcert` (#247, #259). As in libpq, an
+/// empty `sslrootcert` is unset and `require` with a CA file checks like `verify-ca`; the default `root.crt` alone does
+/// not turn `require` into `verify-ca`, unlike libpq, so existing `require` connections keep working.
 fn parse_config(db_url: &str, env: PgEnv<'_>) -> Result<(Config, Option<CertCheck>)> {
     let (head, options) = url_options(db_url);
     let last = |key: &str| {
@@ -139,7 +143,11 @@ fn parse_config(db_url: &str, env: PgEnv<'_>) -> Result<(Config, Option<CertChec
             .find(|o| o.key == key)
             .map(|o| o.value.as_str())
     };
-    let root = last("sslrootcert").or(env.sslrootcert);
+    // Empty means unset, as in libpq: the default CA file then applies.
+    let root = [last("sslrootcert"), env.sslrootcert]
+        .into_iter()
+        .flatten()
+        .find(|v| !v.is_empty());
     let (mode, verify) = tls_mode(last("sslmode"), env.sslmode, root)?;
     let mut config: Config = without(db_url, head, &options, &["sslmode", "sslrootcert"])
         .parse()
@@ -174,7 +182,8 @@ fn refuse_weak_direct(config: &Config) -> Result<()> {
 
 /// The TLS mode of `sslmode`: from the URL, else `PGSSLMODE`, else `verify-full` with `sslrootcert=system` and
 /// `prefer` otherwise, as in libpq; with `Some(host_name)` when the certificate is checked. `allow` (plaintext first,
-/// then TLS) is read as `prefer`, which encrypts whenever it can and never fails where `allow` would connect. As in
+/// then TLS) is read as `prefer`, which encrypts whenever it can and never fails where `allow` would connect; `require`
+/// with a CA file (`root`) checks the chain, as `verify-ca`. As in
 /// libpq 16, `sslrootcert=system` takes `verify-full` only: the system's CAs sign certificates for anyone.
 fn tls_mode(
     url: Option<&str>,
@@ -190,7 +199,8 @@ fn tls_mode(
     let mode = match name {
         "disable" => (SslMode::Disable, None),
         "allow" | "prefer" => (SslMode::Prefer, None),
-        "require" => (SslMode::Require, None),
+        // As in libpq, `require` with a CA file checks the chain like `verify-ca`: a CA given is never ignored.
+        "require" => (SslMode::Require, root.map(|_| false)),
         "verify-ca" => (SslMode::Require, Some(false)),
         "verify-full" => (SslMode::Require, Some(true)),
         _ => return Err(J2sError::DbContext(format!("{source}{SSLMODE_HELP}"))),
@@ -573,7 +583,12 @@ mod tests {
             default_root: None,
         };
         assert_eq!(check("host=h", env).unwrap(), file("/env/ca.pem", false));
-        assert_eq!(check("host=h sslmode=require", env).unwrap(), None);
+        assert_eq!(
+            check("host=h sslmode=require", env).unwrap(),
+            file("/env/ca.pem", false),
+            "require with a CA file checks like verify-ca, as in libpq"
+        );
+        assert_eq!(check("host=h sslmode=prefer", env).unwrap(), None);
         #[cfg(unix)]
         assert_eq!(
             check(
@@ -583,6 +598,42 @@ mod tests {
             .unwrap(),
             None,
             "no TLS over a Unix socket"
+        );
+    }
+
+    /// `require` with a CA file checks the chain like `verify-ca`, as in libpq; an empty `sslrootcert` is unset, the
+    /// environment or the default file then applies (#259).
+    #[test]
+    fn a_ca_file_is_never_ignored_and_an_empty_one_is_unset() {
+        let ca = |path: &str| {
+            Some(CertCheck {
+                roots: Roots::File(path.into()),
+                host_name: false,
+            })
+        };
+        let none = PgEnv::default();
+        assert_eq!(
+            check(
+                "postgres://u@h/db?sslmode=require&sslrootcert=%2Fca.pem",
+                none
+            )
+            .unwrap(),
+            ca("/ca.pem")
+        );
+        assert_eq!(check("host=h sslmode=require", none).unwrap(), None);
+        let env = PgEnv {
+            sslrootcert: Some(""),
+            default_root: Some(std::path::Path::new("/home/ca.crt")),
+            ..none
+        };
+        assert_eq!(check("host=h sslmode=require", env).unwrap(), None);
+        let env = PgEnv {
+            sslrootcert: Some("/env/ca.pem"),
+            ..env
+        };
+        assert_eq!(
+            check("host=h sslmode=verify-ca sslrootcert=''", env).unwrap(),
+            ca("/env/ca.pem")
         );
     }
 

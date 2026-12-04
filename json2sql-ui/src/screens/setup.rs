@@ -7,6 +7,7 @@
 //! - fn `SetupScreen` — composant : les 4 accordéons (source, sorties optionnelles, cible PG, options avancées), lance le picker de fichier et déclenche le test de connexion
 //! - fn `load_snapshot_into` — charge un snapshot comme Pass 1 de l'état et dérive le schéma avec le TOML du projet (groupes automatiques compris) ; l'erreur du TOML à afficher (#217)
 //! - fn `TlsSettings` — réglages TLS de la connexion : `sslmode`, fichier de CA des modes verify, channel binding (#247, #259).
+//! - fn `relative_path` — un chemin de CA relatif, qui dépendrait du dossier de lancement de l'IHM (#259).
 //! - fn `connection_changed` — un champ de connexion a changé : efface le résultat du dernier test et sauve le projet (#247).
 //! - fn `PgConnectionForm` — composant : formulaire de connexion `PostgreSQL` (hôte/port/base/identifiants)
 #![allow(clippy::disallowed_methods, clippy::derive_partial_eq_without_eq)]
@@ -996,7 +997,7 @@ fn TlsSettings(mut state: Signal<AppState>) -> Element {
                         class: "input",
                         r#type: "text",
                         value: "{root_cert}",
-                        placeholder: "empty: .postgresql/root.crt in your home; a file path; or system (verify-full only)",
+                        placeholder: "empty: .postgresql/root.crt in your home; a full file path; or system (verify-full only)",
                         oninput: move |e| {
                             state.write().project.pg.ssl_root_cert = e.value();
                             connection_changed(state);
@@ -1020,6 +1021,11 @@ fn TlsSettings(mut state: Signal<AppState>) -> Element {
                         "Browse…"
                     }
                 }
+                if relative_path(&root_cert) {
+                    p { style: "color:var(--warning);font-size:var(--fs-xs);margin:4px 0 0;",
+                        "⚠ A relative path depends on the folder the app starts from: give the full path."
+                    }
+                }
                 if let Some(err) = pick_error() {
                     p { class: "fg-3", style: "font-size:var(--fs-xs);margin:4px 0 0;", "{err}" }
                 }
@@ -1041,6 +1047,11 @@ fn TlsSettings(mut state: Signal<AppState>) -> Element {
             }
         }
     }
+}
+
+/// A CA path that is neither empty, `system` nor absolute: it would be read from the folder the app starts in.
+fn relative_path(root_cert: &str) -> bool {
+    !root_cert.is_empty() && root_cert != "system" && std::path::Path::new(root_cert).is_relative()
 }
 
 /// A connection field changed: the last test result no longer holds (#247); the project is saved.

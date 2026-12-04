@@ -240,8 +240,10 @@ Les deux points d'entrée (CLI et worker de l'IHM) créent les tables chacun de 
   `sslrootcert` : `parse_config` lit `sslmode` et `sslrootcert` (URL, puis `PGSSLMODE` / `PGSSLROOTCERT` via
   `PgEnv`), les retire de l'URL (`url_options`, `without`) et règle lui-même le mode (`tls_mode` : `verify-*` en
   `require` avec vérification ; `sslrootcert=system` n'accepte que `verify-full`, et le donne par défaut, comme libpq
-  16). Sans `sslrootcert`, `roots` prend `~/.postgresql/root.crt`, qui doit exister. libpq traite `require` comme
-  `verify-ca` quand ce fichier existe : pas json2sql, pour ne pas changer en silence les connexions `require`.
+  16). Un `sslrootcert` vide vaut absent ; sans `sslrootcert`, `roots` prend `~/.postgresql/root.crt`, qui doit
+  exister. `require` avec un `sslrootcert` donné vérifie comme `verify-ca`, comme libpq ; mais libpq le fait aussi quand
+  seul `root.crt` existe : pas json2sql, pour ne pas changer en silence les connexions `require`. L'écran Setup signale
+  un chemin de CA relatif, qui dépendrait du dossier de lancement.
   `fit_tls_to_hosts` : `require` sur des sockets Unix seules, sans `hostaddr`, devient `disable` (libpq l'ignore là) ;
   un `hostaddr` sans `host` reçoit son adresse comme `host`, seul nom que `tokio-postgres` passe à TLS ; `require` avec
   `hostaddr` et un répertoire de socket comme `host` est refusé avec la raison. `sslnegotiation=direct` avec `prefer` est
