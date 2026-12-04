@@ -21,6 +21,8 @@ files:
   - tests/tc_nested_fk.rs
 symbols:
   - connect
+  - tls
+  - AcceptAnyCert
   - cancel_on_drop
   - pg_err
   - pg_detail
@@ -202,10 +204,16 @@ Les deux points d'entrée (CLI et worker de l'IHM) créent les tables chacun de 
   `RESET (autovacuum_enabled)`, pas à sa valeur d'avant (limite connue, commentée dans le code).
 - **Les requêtes longues passent par `cancel_on_drop`.** Une requête abandonnée sans lui continue côté serveur et
   garde ses verrous. Toute nouvelle requête longue (index, `VACUUM`, `VALIDATE`) doit y passer.
-- **Une seule façon d'ouvrir une connexion : `connect`** (`NoTls`, 10 s au plus, `CONNECT_TIMEOUT`). La CLI, le
+- **Une seule façon d'ouvrir une connexion : `connect`** (TLS rustls, 10 s au plus, `CONNECT_TIMEOUT`). La CLI, le
   chargement, `VACUUM`, l'autovacuum, `open_constraints_conn` (qui règle ensuite sa session), le worker et le bouton de
-  test de l'IHM y passent (#149) : TLS ou un autre délai s'ajoutent là. Un nouvel appel direct à
-  `tokio_postgres::connect` perdrait le délai et la tâche de fond qui pilote la connexion.
+  test de l'IHM y passent (#149). Un nouvel appel direct à `tokio_postgres::connect` perdrait le délai, le TLS et la
+  tâche de fond qui pilote la connexion.
+- **TLS : chiffré, certificat non vérifié** (#247). `tls` construit une fois le connecteur rustls (fournisseur `ring`,
+  pas d'OpenSSL), partagé par `connect` et le `cancel_query` de `cancel_on_drop`. `tokio-postgres` lit le `sslmode` de
+  l'URL : `disable`, `prefer` (défaut) ou `require` ; il refuse toute autre valeur. Son vérificateur `AcceptAnyCert`
+  accepte tout certificat (comme `prefer` et `require` dans libpq, pour qu'un serveur local à certificat auto-signé
+  marche encore) mais vérifie les signatures de la poignée de main. `verify-ca` et `verify-full` sont refusés par
+  `connect` avec un message qui conseille `require` ; les gérer demanderait des racines de confiance.
 - **`generate_ddl_preview` porte `#[allow(dead_code)]`** : le binaire `json2sql` compile ce module sans l'IHM qui
   l'appelle. Ne pas le supprimer.
 - **Les tests PostgreSQL passent au vert sans base.** Sans `TEST_DATABASE_URL`, ils affichent `[SKIP]`. Les tests

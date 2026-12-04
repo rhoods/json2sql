@@ -114,7 +114,7 @@ Couche d'accès PostgreSQL.
 
 ### `connection.rs`
 
-- **`connect()`** : établit une connexion `tokio_postgres` sans TLS (`NoTls` — pas de support `sslmode=require` pour l'instant), abandonne après 10 s (`CONNECT_TIMEOUT`), spawn la tâche de gestion de la connexion en background. Toutes les connexions y passent : CLI, contraintes, worker, test de l'IHM (#149)
+- **`connect()`** : établit une connexion `tokio_postgres` chiffrée selon le `sslmode` de l'URL (`disable`, `prefer` par défaut, `require` ; connecteur rustls partagé avec `cancel_query`, certificat non vérifié comme dans libpq ; `verify-*` refusés avec un message clair, #247), abandonne après 10 s (`CONNECT_TIMEOUT`), spawn la tâche de gestion de la connexion en background. Toutes les connexions y passent : CLI, contraintes, worker, test de l'IHM (#149)
 
 ### `ddl.rs`
 

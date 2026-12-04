@@ -963,6 +963,7 @@ fn PgConnectionForm(mut state: Signal<AppState>) -> Element {
     let pg_user = state.read().project.pg.username.clone();
     let pg_pass = state.read().project.pg.password.clone();
     let pg_schema = state.read().project.pg_schema.clone();
+    let ssl_mode = state.read().project.pg.ssl_mode.clone();
     let schema_invalid = !pg_schema.chars().all(|c| c.is_alphanumeric() || c == '_');
 
     rsx! {
@@ -1042,6 +1043,28 @@ fn PgConnectionForm(mut state: Signal<AppState>) -> Element {
                             crate::config::try_save(&state.read().project);
                         },
                     }
+                }
+            }
+            // SSL mode (#247)
+            div { class: "field mt-sm",
+                label { "SSL mode" }
+                select {
+                    class: "input",
+                    value: "{ssl_mode}",
+                    onchange: move |e| {
+                        state.write().project.pg.ssl_mode = e.value();
+                        crate::config::try_save(&state.read().project);
+                    },
+                    for (mode, text) in [
+                        ("prefer", "prefer — encrypted when the server offers it"),
+                        ("require", "require — always encrypted"),
+                        ("disable", "disable — never encrypted"),
+                    ] {
+                        option { value: mode, selected: ssl_mode == mode, "{text}" }
+                    }
+                }
+                p { class: "fg-3", style: "font-size:var(--fs-xs);margin:4px 0 0;",
+                    "The server certificate is not checked, as with libpq's prefer and require."
                 }
             }
             // Schema

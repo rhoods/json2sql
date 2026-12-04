@@ -92,7 +92,7 @@ json2sql \
   --max-anomaly-rate 0.01
 ```
 
-`DATABASE_URL` est lue automatiquement si `--db-url` est absent. Connexion sans TLS pour l'instant.
+`DATABASE_URL` est lue automatiquement si `--db-url` est absent. Le chiffrement suit le `sslmode` de l'URL (`?sslmode=...`, #247) : `prefer` (le défaut) chiffre si le serveur le propose, `require` exige le chiffrement, `disable` ne chiffre jamais. Comme `prefer` et `require` dans libpq, le certificat du serveur n'est pas vérifié : la connexion est chiffrée, mais un intermédiaire qui se ferait passer pour le serveur ne serait pas détecté. `verify-ca` et `verify-full` ne sont pas encore pris en charge et sont refusés avec un message qui conseille `require`.
 
 ## Documentation
 

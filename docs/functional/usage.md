@@ -9,6 +9,8 @@ cargo build --release
 
 Variable d'environnement : `DATABASE_URL` est lue automatiquement si `--db-url` est absent.
 
+**TLS.** Le chiffrement suit le `sslmode` de l'URL (`?sslmode=...`, #247) : `prefer` (le défaut) chiffre si le serveur le propose, `require` exige le chiffrement, `disable` ne chiffre jamais. Comme `prefer` et `require` dans libpq, le certificat du serveur n'est pas vérifié : la connexion est chiffrée, mais un intermédiaire qui se ferait passer pour le serveur ne serait pas détecté. `verify-ca` et `verify-full` ne sont pas encore pris en charge et sont refusés avec un message qui conseille `require`. Un serveur qui n'accepte que les connexions chiffrées (hébergeur managé, `hostssl` seul) demande `?sslmode=require` ; un PostgreSQL local à certificat auto-signé marche comme avant. Dans l'IHM, le choix « SSL mode » de l'écran Setup donne ce `sslmode`.
+
 ## Formats d'entrée
 
 Le format est détecté automatiquement :
