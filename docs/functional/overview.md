@@ -31,6 +31,8 @@ users_orders             → tableau d'objets [ {"amount": ...} ]
 users_orders_items       → imbrication profonde
 ```
 
+Un objet qui vaut `null` dans certaines lignes (`"address": null`) n'a pas de colonne en plus de sa table fille : ces lignes n'ont simplement pas de ligne dans `users_address` (#83). Un champ qui contient aussi d'autres valeurs (une chaîne ici, un objet là) garde sa colonne pour elles.
+
 Un tableau de scalaires ne crée pas de table : c'est une colonne tableau de sa table parente (`tags TEXT[]`, `INTEGER[]`, etc.). Dans `users`, `"tags": ["rust", "sql"]` donne `{rust,sql}`, `[]` donne `{}`, un tableau absent ou `null` donne `NULL`, et l'ordre est l'index du tableau. Un champ tantôt scalaire, tantôt tableau (`"bio"` puis `["bio", "vegan"]`) devient une seule colonne tableau : chaque valeur scalaire y est stockée comme un tableau à un élément (`{bio}`), et le type des éléments est élargi si besoin (entier + texte → texte). Exemples de requêtes : [usage.md](usage.md#tableaux-de-scalaires).
 
 ### Tables larges : la structure décide, les noms proposent

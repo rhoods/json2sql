@@ -4,6 +4,7 @@
 //! the public API is usable in integration tests and external callers.
 //!
 //! Requires `TEST_DATABASE_URL` for DB tests; dry-run tests run without a database.
+#![allow(clippy::disallowed_methods)]
 
 mod common;
 
@@ -121,6 +122,50 @@ async fn test_schema_input_wrong_table_keeps_existing_tables() {
             3,
             "users must be untouched"
         );
+    })
+    .await;
+}
+
+/// A GeoJSON `FeatureCollection` streams its `features` into the root table named by `--table`, not `features`, so
+/// two GeoJSON files never share a table; the other root keys are left out, a geometry `null` in one row adds no
+/// column to the parent, and a polygon reads back as the JSON it was (#83).
+#[tokio::test]
+async fn test_pipeline_feature_collection_keeps_polygons() {
+    common::with_schema_url(|client, schema, url| async move {
+        let config = PipelineConfig {
+            db_url: Some(url),
+            pg_schema: schema.clone(),
+            ..base_config("places", "feature_collection.geojson")
+        };
+        let result = run_pipeline(config).await;
+        assert!(result.is_ok(), "pipeline should succeed: {result:?}");
+        assert_eq!(common::row_count(&client, &schema, "places").await, 4);
+
+        let parent_columns: Vec<String> = client
+            .query(
+                "SELECT column_name::text FROM information_schema.columns \
+                 WHERE table_schema = $1 AND table_name = 'places' ORDER BY ordinal_position",
+                &[&schema],
+            )
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| r.get(0))
+            .collect();
+        assert_eq!(parent_columns, ["j2s_id", "type"], "no geometry column beside the child table");
+
+        let polygon: String = client
+            .query_one(
+                &format!(
+                    "SELECT to_jsonb(coordinates)::text FROM \"{schema}\".places_geometry WHERE type = 'Polygon'"
+                ),
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        let polygon: serde_json::Value = serde_json::from_str(&polygon).unwrap();
+        assert_eq!(polygon, serde_json::json!([[[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]]]));
     })
     .await;
 }

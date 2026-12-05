@@ -123,7 +123,8 @@ pub fn check_before_ddl(
     let format = match &config.hint_format {
         // Opened even then: a missing input must fail before the DROP.
         Some(known) => std::fs::File::open(path).map(|_| known.clone())?,
-        None => detect_format(path)?,
+        // The left-out keys only feed the Pass 1 warning.
+        None => detect_format(path)?.0,
     };
     let root = effective_root_table(&format, &config.root_table);
     find_root_schema(schemas, &root, &PATH_SEP.to_string())?;
@@ -1048,6 +1049,9 @@ mod tests {
             err.unwrap_err().to_string(),
             "Schema error: Root table 'K3' not found"
         );
+        // An envelope (#83) streams its array into the table of `--table`, not one named after the key.
+        let envelope = Some(JsonFormat::Envelope("features".to_string()));
+        assert!(super::check_before_ddl(f.path(), &schemas, &check_cfg("K1", envelope)).is_ok());
     }
 
     /// A missing input, `parallel = 0` and an anomaly folder that cannot be created fail here,

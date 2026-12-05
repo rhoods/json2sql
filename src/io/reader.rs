@@ -4,15 +4,18 @@
 //! [`JsonReader`] is the primary iterator; it parses via `simd_json` for performance.
 //! [`JsonFormat`] is detected by scanning the first object of the file:
 //! - `[` → [`JsonFormat::Array`]
-//! - `{` whose root-level values are all arrays, no second root object → [`JsonFormat::RootWrapper`]
-//! - `{` with no array value, no second root object → [`JsonFormat::SingleObject`] (one record,
+//! - `{` whose root-level values are all arrays of objects, no second root object → [`JsonFormat::RootWrapper`]
+//! - `{` with exactly one array of objects beside other values (an envelope: `FeatureCollection`,
+//!   `{"count": 2, "results": [...]}`) → [`JsonFormat::Envelope`] on that array, the other keys left out (#83)
+//! - `{` with no array of objects, no second root object → [`JsonFormat::SingleObject`] (one record,
 //!   may span several lines)
 //! - `{` with a second root object following → [`JsonFormat::Lines`] (NDJSON)
 //!
 //! Fonctions :
 //! - fn `simd_err` — convertit une erreur `simd_json` en `J2sError`.
-//! - enum `JsonFormat` — format détecté du fichier d'entrée (Array, Lines, `RootWrapper`, `SingleObject`).
-//! - fn `detect_format` — scanne le premier octet significatif pour détecter le format.
+//! - enum `JsonFormat` — format détecté du fichier d'entrée (Array, Lines, `RootWrapper`, `SingleObject`, `Envelope`).
+//! - fn `detect_format` — scanne le premier octet significatif pour détecter le format ; avec les clés racine qu'une
+//!   enveloppe laisse de côté (#83).
 //!
 //! Détection de format (tokenizer minimal pour sauter les valeurs sans les parser) :
 //! - fn `fmt_read_one` — lit un octet, `None` à l'EOF.
@@ -24,7 +27,13 @@
 //! - fn `fmt_skip_container` — saute jusqu'au `}`/`]` correspondant, par blocs `fill_buf`/`consume`.
 //! - fn `fmt_skip_string_rest` — saute le reste d'une chaîne JSON (`"` ouvrant déjà consommé).
 //! - fn `fmt_skip_primitive_rest` — saute un scalaire (nombre/bool/null) jusqu'au délimiteur.
-//! - fn `fmt_detect_root_object` — distingue NDJSON / wrapper / objet unique après un `{`.
+//! - fn `fmt_detect_root_object` — distingue NDJSON / wrapper / enveloppe / objet unique après un `{`.
+//! - enum `RootValue` — ce que contient une clé racine : tableau d'objets, tableau vide, autre chose (#83).
+//! - fn `fmt_root_value` — lit le `: valeur` d'une clé racine en la sautant ; dit ce qu'elle contient.
+//! - fn `fmt_expect_colon` — lit le `:` qui suit une clé racine.
+//! - fn `root_object_format` — le format d'un objet racine selon ses clés : wrapper, enveloppe (un seul tableau
+//!   d'objets, le reste laissé de côté), objet unique, ou erreur si plusieurs tableaux d'objets côtoient d'autres
+//!   valeurs (#83).
 //! - fn `file_size` — taille du fichier (barre de progression).
 //! - fn `scan_chunk_into` — scanne un chunk de buffer en trackant profondeur/chaîne/échappement,
 //!   partagé par les 3 lecteurs ci-dessous pour la lecture par blocs (`fill_buf`/`consume`).
@@ -48,7 +57,9 @@
 //! - fn `ByteScanner::skip_to_next_value` — saute espaces/virgules ; `Err` sur EOF réel (les deux
 //!   readers ci-dessous interprètent différemment cet `Err`, voir issue #37).
 //! - fn `ByteScanner::collect_value` — collecte une valeur JSON complète dans `buf`.
+//! - fn `ByteScanner::skip_value` — saute une valeur JSON sans la garder en mémoire (clé laissée de côté, #83).
 //! - fn `ByteScanner::collect_container` — collecte le reste d'un conteneur `{...}`/`[...]`.
+//! - fn `ByteScanner::scan_container` — lit le reste d'un conteneur, en gardant ses octets ou non.
 //! - fn `ByteScanner::collect_string` — collecte le reste d'une chaîne `"..."`.
 //! - fn `ByteScanner::collect_primitive` — collecte un scalaire jusqu'au délimiteur.
 //!
@@ -70,10 +81,12 @@
 //! - fn `JsonRootWrapperReader::current_key` — clé du tableau actuellement streamé, `None` si épuisé.
 //! - fn `JsonRootWrapperReader::bytes_read` — délègue à `ByteScanner` (cumulatif entre clés).
 //! - fn `JsonRootWrapperReader::next_raw` — retourne les octets bruts du prochain élément, toutes clés confondues.
-//! - fn `JsonRootWrapperReader::advance_to_next_array` — avance le lecteur jusqu'au `[` de la clé suivante.
+//! - fn `JsonRootWrapperReader::advance_to_next_array` — avance le lecteur jusqu'au `[` de la clé suivante, en sautant
+//!   les clés d'une enveloppe qui ne sont pas lues (#83).
 //! - fn `JsonRootWrapperReader::skip_to_next_value` — délègue à `ByteScanner`, propage l'EOF réel en
 //!   `Err` (distinct de `JsonArrayReader`, comportement préexistant conservé).
-//! - fn `JsonRootWrapperReader::skip_string_rest` — saute le reste d'une chaîne (clé, `"` déjà consommé).
+//! - fn `JsonRootWrapperReader::next_root_key` — lit la clé racine suivante et son `:` ; la clé telle qu'écrite.
+//! - fn `JsonRootWrapperReader::next_byte` — le prochain octet qui n'est pas un blanc, une erreur à l'EOF.
 //! - fn `JsonRootWrapperReader::next` — implémente `Iterator` (parse l'élément suivant en `Value`).
 //!
 //! `JsonReader` (point d'entrée unifié, dispatch vers l'une des 3 implémentations ci-dessus) :
@@ -82,6 +95,7 @@
 //! - fn `JsonReader::open` — détecte le format puis ouvre le lecteur correspondant.
 //! - fn `JsonReader::open_with_format` — ouvre un lecteur pour un format déjà connu (skip la détection).
 //! - fn `JsonReader::current_key` — clé wrapper active, `None` pour les formats non-wrapper.
+//! - fn `JsonReader::left_out_keys` — les clés racine d'une enveloppe qui ne sont pas importées (#83).
 //! - fn `JsonReader::bytes_read` — délègue au lecteur actif.
 //! - fn `JsonReader::next` — implémente `Iterator` (délègue au lecteur actif).
 
@@ -111,17 +125,23 @@ pub enum JsonFormat {
     RootWrapper(Vec<String>),
     /// The whole file is one JSON object (one record), possibly pretty-printed over many lines.
     SingleObject,
+    /// An envelope: one array of objects (the key held here) beside other values, e.g. a `GeoJSON`
+    /// `FeatureCollection` or `{"count": 2, "results": [...]}`. The array is streamed into the root table named by
+    /// `--table` or the file, not by the key, so that two `GeoJSON` files never meet in one `features` table; the other
+    /// keys are left out (#83).
+    Envelope(String),
 }
 
-/// Detect the format by scanning the first root-level structure of the file.
-pub fn detect_format(path: &Path) -> Result<JsonFormat> {
+/// Detect the format by scanning the first root-level structure of the file; with the root keys an envelope leaves
+/// out (#83).
+pub fn detect_format(path: &Path) -> Result<(JsonFormat, Vec<String>)> {
     let file = File::open(path)?;
     let mut reader = BufReader::with_capacity(512 * 1024, file);
     match fmt_skip_ws(&mut reader)? {
         None => Err(J2sError::InvalidInput(
             "File appears to be empty".to_string(),
         )),
-        Some(b'[') => Ok(JsonFormat::Array),
+        Some(b'[') => Ok((JsonFormat::Array, Vec::new())),
         Some(b'{') => fmt_detect_root_object(&mut reader),
         Some(other) => Err(J2sError::InvalidInput(format!(
             "Expected '[' or '{{' as first character, found '{}'",
@@ -329,20 +349,29 @@ fn fmt_skip_primitive_rest(reader: &mut impl BufRead) -> Result<()> {
     Ok(())
 }
 
-/// Determine whether a `{`-started file is NDJSON or a root wrapper object.
+/// What a root key holds, as `fmt_detect_root_object` sorts them (#83).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RootValue {
+    /// An array whose first element is an object: rows.
+    Objects,
+    /// `[]`.
+    EmptyArray,
+    /// An array of anything else (`bbox`, tags), or a value that is not an array (`type`, `crs`, `count`).
+    Other,
+}
+
+/// Determine whether a `{`-started file is NDJSON, a root wrapper, an envelope or one record.
 ///
-/// Called after the opening `{` has been consumed.
+/// Called after the opening `{` has been consumed. Returns the format and the root keys it leaves out.
 ///
 /// - If another root object follows → [`JsonFormat::Lines`] (NDJSON).
-/// - If all top-level values are arrays → [`JsonFormat::RootWrapper`].
-/// - If top-level values are mixed (some arrays, some not) → error (wrapper or record: ambiguous).
-/// - If no arrays at all (single plain object) → [`JsonFormat::SingleObject`].
-#[allow(clippy::too_many_lines)] // cohesive parser state machine, not decomposable without hurting readability
-fn fmt_detect_root_object(reader: &mut impl BufRead) -> Result<JsonFormat> {
-    let mut array_keys: Vec<String> = Vec::new();
-    let mut has_non_array = false;
-    let mut first_non_array_key: Option<String> = None;
-
+/// - If every value is an array of objects (or empty) → [`JsonFormat::RootWrapper`] on all of them.
+/// - Else, exactly one array of objects → an envelope (`FeatureCollection`, `{"count": 2, "results": [...]}`):
+///   [`JsonFormat::Envelope`] on that array, the other keys left out (#83).
+/// - No array of objects → [`JsonFormat::SingleObject`], one record (`{"id": 1, "tags": ["a"]}` too).
+/// - Several arrays of objects beside other values → error: which one holds the rows is ambiguous.
+fn fmt_detect_root_object(reader: &mut impl BufRead) -> Result<(JsonFormat, Vec<String>)> {
+    let mut keys: Vec<(String, RootValue)> = Vec::new();
     loop {
         match fmt_skip_ws_comma(reader)? {
             None => {
@@ -352,61 +381,14 @@ fn fmt_detect_root_object(reader: &mut impl BufRead) -> Result<JsonFormat> {
             }
             Some(b'"') => {
                 let key = fmt_read_string(reader)?;
-
-                // Expect ':'
-                match fmt_skip_ws(reader)? {
-                    Some(b':') => {}
-                    Some(b) => {
-                        return Err(J2sError::InvalidInput(format!(
-                            "Expected ':' after key '{key}', found '{}'",
-                            b as char
-                        )))
-                    }
-                    None => {
-                        return Err(J2sError::InvalidInput(format!(
-                            "Unexpected EOF after key '{key}'"
-                        )))
-                    }
-                }
-
-                match fmt_skip_ws(reader)? {
-                    None => {
-                        return Err(J2sError::InvalidInput(format!(
-                            "Unexpected EOF after ':' for key '{key}'"
-                        )))
-                    }
-                    Some(b'[') => {
-                        array_keys.push(key);
-                        fmt_skip_container(reader, b']')?;
-                    }
-                    Some(first) => {
-                        if first_non_array_key.is_none() {
-                            first_non_array_key = Some(key);
-                        }
-                        has_non_array = true;
-                        fmt_skip_value(reader, first)?;
-                    }
-                }
+                let value = fmt_root_value(reader, &key)?;
+                keys.push((key, value));
             }
             Some(b'}') => {
                 // Root object closed. Peek for NDJSON marker (any non-whitespace follows).
                 return match fmt_skip_ws(reader)? {
-                    Some(_) => Ok(JsonFormat::Lines),
-                    None => {
-                        if has_non_array && !array_keys.is_empty() {
-                            Err(J2sError::InvalidInput(format!(
-                                "Ambiguous root object: key '{}' holds an array but key '{}' holds a \
-                                 non-array value. If the file is a single record, wrap it in brackets \
-                                 ([ {{...}} ]); if it is a wrapper {{\"name\": [...]}}, every value must be an array.",
-                                array_keys[0],
-                                first_non_array_key.as_deref().unwrap_or("?")
-                            )))
-                        } else if !array_keys.is_empty() {
-                            Ok(JsonFormat::RootWrapper(array_keys))
-                        } else {
-                            Ok(JsonFormat::SingleObject)
-                        }
-                    }
+                    Some(_) => Ok((JsonFormat::Lines, Vec::new())),
+                    None => root_object_format(keys),
                 };
             }
             Some(other) => {
@@ -416,6 +398,77 @@ fn fmt_detect_root_object(reader: &mut impl BufRead) -> Result<JsonFormat> {
                 )));
             }
         }
+    }
+}
+
+/// Reads `: value` after a root key, skipping the value; says what it holds.
+fn fmt_root_value(reader: &mut impl BufRead, key: &str) -> Result<RootValue> {
+    fmt_expect_colon(reader, key)?;
+    let eof = || J2sError::InvalidInput(format!("Unexpected EOF after ':' for key '{key}'"));
+    match fmt_skip_ws(reader)?.ok_or_else(eof)? {
+        b'[' => match fmt_skip_ws(reader)?.ok_or_else(eof)? {
+            b']' => Ok(RootValue::EmptyArray),
+            first => {
+                fmt_skip_value(reader, first)?;
+                fmt_skip_container(reader, b']')?;
+                Ok(if first == b'{' {
+                    RootValue::Objects
+                } else {
+                    RootValue::Other
+                })
+            }
+        },
+        first => {
+            fmt_skip_value(reader, first)?;
+            Ok(RootValue::Other)
+        }
+    }
+}
+
+/// Reads the `:` after the root key `key`.
+fn fmt_expect_colon(reader: &mut impl BufRead, key: &str) -> Result<()> {
+    match fmt_skip_ws(reader)? {
+        Some(b':') => {}
+        Some(b) => {
+            return Err(J2sError::InvalidInput(format!(
+                "Expected ':' after key '{key}', found '{}'",
+                b as char
+            )))
+        }
+        None => {
+            return Err(J2sError::InvalidInput(format!(
+                "Unexpected EOF after key '{key}'"
+            )))
+        }
+    }
+    Ok(())
+}
+
+/// The format of a single root object from what its keys hold, and the keys it leaves out (#83).
+fn root_object_format(keys: Vec<(String, RootValue)>) -> Result<(JsonFormat, Vec<String>)> {
+    let only_rows = keys.iter().all(|(_, v)| !matches!(v, RootValue::Other));
+    if only_rows && !keys.is_empty() {
+        return Ok((
+            JsonFormat::RootWrapper(keys.into_iter().map(|(k, _)| k).collect()),
+            Vec::new(),
+        ));
+    }
+    let (rows, left_out): (Vec<_>, Vec<_>) = keys
+        .into_iter()
+        .partition(|(_, v)| *v == RootValue::Objects);
+    let rows: Vec<String> = rows.into_iter().map(|(k, _)| k).collect();
+    match rows.len() {
+        0 => Ok((JsonFormat::SingleObject, Vec::new())),
+        1 => Ok((
+            JsonFormat::Envelope(rows.concat()),
+            left_out.into_iter().map(|(k, _)| k).collect(),
+        )),
+        _ => Err(J2sError::InvalidInput(format!(
+            "Ambiguous root object: keys '{}' each hold an array of objects, beside other values. If the file \
+             is a single record, wrap it in brackets ([ {{...}} ]); if it is a wrapper {{\"name\": [...]}}, \
+             every value must be an array of objects.",
+            rows.join("', '")
+        ))),
     }
 }
 
@@ -591,8 +644,24 @@ impl ByteScanner {
         }
     }
 
+    /// Skip a complete JSON value starting with `first_byte`, keeping at most one chunk of it in `buf`: a left-out
+    /// envelope key can hold a large array (#83).
+    fn skip_value(&mut self, first_byte: u8) -> Result<()> {
+        self.buf.clear();
+        match first_byte {
+            b'{' => self.scan_container(b'}', false),
+            b'[' => self.scan_container(b']', false),
+            other => self.collect_value(other),
+        }
+    }
+
     /// Collect the rest of a `{...}` or `[...]` container (opener already in buf).
     fn collect_container(&mut self, closer: u8) -> Result<()> {
+        self.scan_container(closer, true)
+    }
+
+    /// Read the rest of a container up to `closer`; its bytes stay in `buf` when `keep`, else each chunk is dropped.
+    fn scan_container(&mut self, closer: u8, keep: bool) -> Result<()> {
         let mut depth: u32 = 1;
         let mut in_string = false;
         let mut escape_next = false;
@@ -614,6 +683,9 @@ impl ByteScanner {
             }; // chunk borrow ends before consume
             self.reader.consume(n);
             self.bytes_read += n as u64;
+            if !keep {
+                self.buf.clear();
+            }
             if let Some(b) = found {
                 return check_closer(closer, b);
             }
@@ -807,6 +879,10 @@ pub struct JsonRootWrapperReader {
     current_key_idx: usize,
     in_array: bool,
     done: bool,
+    /// Root keys of an envelope that are not streamed (`type`, `bbox`, `crs`…), known after detection (#83).
+    left_out: Vec<String>,
+    /// Opened for [`JsonFormat::Envelope`]: its rows have no key of their own (#83).
+    envelope: bool,
 }
 
 impl JsonRootWrapperReader {
@@ -835,6 +911,8 @@ impl JsonRootWrapperReader {
             current_key_idx: 0,
             in_array: false,
             done: false,
+            left_out: Vec::new(),
+            envelope: false,
         })
     }
 
@@ -889,68 +967,71 @@ impl JsonRootWrapperReader {
 
     // -- internal helpers --
 
-    /// Advance the reader to the `[` of the next wrapper key's array.
-    #[allow(clippy::too_many_lines)] // cohesive parser loop over wrapper-key scanning states
+    /// Advance the reader to the `[` of the next wrapper key's array, skipping the keys of an envelope that are not
+    /// streamed (#83).
     fn advance_to_next_array(&mut self) -> Result<()> {
-        // Skip whitespace/commas to '"' (key start)
+        let expected = self.keys[self.current_key_idx].clone();
         loop {
-            match self.scanner.read_byte()? {
-                None => {
-                    return Err(J2sError::InvalidInput(
-                        "Unexpected EOF seeking next wrapper key".into(),
-                    ))
-                }
-                Some(b) if b.is_ascii_whitespace() || b == b',' => {}
-                Some(b'"') => break,
-                Some(b'}') => {
-                    return Err(J2sError::InvalidInput(
-                        "Root object closed before all expected keys were found".into(),
-                    ))
-                }
-                Some(b) => {
-                    return Err(J2sError::InvalidInput(format!(
-                        "Expected key '\"', found '{}' in wrapper object",
-                        b as char
-                    )))
-                }
-            }
-        }
-        // Skip key string (opening '"' already consumed above)
-        self.skip_string_rest()?;
-        // Skip whitespace to ':'
-        loop {
-            match self.scanner.read_byte()? {
-                None => {
-                    return Err(J2sError::InvalidInput(
-                        "Unexpected EOF after wrapper key".into(),
-                    ))
-                }
-                Some(b) if b.is_ascii_whitespace() => {}
-                Some(b':') => break,
-                Some(b) => {
-                    return Err(J2sError::InvalidInput(format!(
-                        "Expected ':' after wrapper key, found '{}'",
-                        b as char
-                    )))
-                }
-            }
-        }
-        // Skip whitespace to '['
-        loop {
-            match self.scanner.read_byte()? {
-                None => {
-                    return Err(J2sError::InvalidInput(
-                        "Unexpected EOF before array start".into(),
-                    ))
-                }
-                Some(b) if b.is_ascii_whitespace() => {}
-                Some(b'[') => return Ok(()),
-                Some(b) => {
+            let key_matches = self.next_root_key()? == expected.as_bytes();
+            match (key_matches, self.next_byte("wrapper key value")?) {
+                (true, b'[') => return Ok(()),
+                (true, b) => {
                     return Err(J2sError::InvalidInput(format!(
                         "Expected '[' for wrapper key value, found '{}'",
                         b as char
                     )))
                 }
+                (false, first) => self.scanner.skip_value(first)?,
+            }
+        }
+    }
+
+    /// Reads the next root key and its `:`; returns the key as written, without its quotes.
+    fn next_root_key(&mut self) -> Result<Vec<u8>> {
+        match self.scanner.skip_to_next_value(b'}') {
+            Ok(Some(b'"')) => {}
+            Ok(None) => {
+                return Err(J2sError::InvalidInput(
+                    "Root object closed before all expected keys were found".into(),
+                ))
+            }
+            Ok(Some(b)) => {
+                return Err(J2sError::InvalidInput(format!(
+                    "Expected key '\"', found '{}' in wrapper object",
+                    b as char
+                )))
+            }
+            // `skip_to_next_value` reports EOF as invalid input; an I/O error stays what it is.
+            Err(J2sError::InvalidInput(_)) => {
+                return Err(J2sError::InvalidInput(
+                    "Unexpected EOF seeking next wrapper key".into(),
+                ))
+            }
+            Err(e) => return Err(e),
+        }
+        self.scanner.collect_value(b'"')?;
+        let quoted = self.scanner.buf();
+        let key = quoted[1..quoted.len() - 1].to_vec();
+        match self.next_byte("wrapper key")? {
+            b':' => Ok(key),
+            b => Err(J2sError::InvalidInput(format!(
+                "Expected ':' after wrapper key, found '{}'",
+                b as char
+            ))),
+        }
+    }
+
+    /// The next byte that is not a blank; an error naming `after` at EOF.
+    fn next_byte(&mut self, after: &str) -> Result<u8> {
+        loop {
+            match self.scanner.read_byte()? {
+                None => {
+                    return Err(J2sError::InvalidInput(format!(
+                        "Unexpected EOF after {after}"
+                    )))
+                }
+                Some(b) if b.is_ascii_whitespace() => {}
+                Some(b) => return Ok(b),
             }
         }
     }
@@ -963,30 +1044,6 @@ impl JsonRootWrapperReader {
             Ok(None) => None,
             Ok(Some(b)) => Some(Ok(b)),
             Err(e) => Some(Err(e)),
-        }
-    }
-
-    fn skip_string_rest(&mut self) -> Result<()> {
-        let mut escape_next = false;
-        loop {
-            match self.scanner.read_byte()? {
-                None => {
-                    return Err(J2sError::InvalidInput(
-                        "Unexpected EOF inside JSON string".into(),
-                    ))
-                }
-                Some(b) => {
-                    if escape_next {
-                        escape_next = false;
-                    } else {
-                        match b {
-                            b'\\' => escape_next = true,
-                            b'"' => return Ok(()),
-                            _ => {}
-                        }
-                    }
-                }
-            }
         }
     }
 }
@@ -1030,9 +1087,22 @@ impl JsonReader {
     }
 
     pub fn open(path: &Path) -> Result<(Self, JsonFormat)> {
-        let format = detect_format(path)?;
-        let reader = Self::open_with_format(path, format.clone())?;
+        let (format, left_out) = detect_format(path)?;
+        let mut reader = Self::open_with_format(path, format.clone())?;
+        if let Self::RootWrapper(r) = &mut reader {
+            r.left_out = left_out;
+        }
         Ok((reader, format))
+    }
+
+    /// Root keys of an envelope that are not imported (`type`, `bbox`…), empty for other formats or when the format
+    /// came from a snapshot (#83).
+    #[must_use]
+    pub fn left_out_keys(&self) -> &[String] {
+        match self {
+            Self::RootWrapper(r) => &r.left_out,
+            _ => &[],
+        }
     }
 
     /// Open a reader using a format that was already detected (e.g., loaded from a snapshot).
@@ -1043,6 +1113,11 @@ impl JsonReader {
             JsonFormat::Array => Ok(Self::Array(JsonArrayReader::open(path)?)),
             JsonFormat::RootWrapper(keys) => {
                 Ok(Self::RootWrapper(JsonRootWrapperReader::open(path, keys)?))
+            }
+            JsonFormat::Envelope(key) => {
+                let mut reader = JsonRootWrapperReader::open(path, vec![key])?;
+                reader.envelope = true;
+                Ok(Self::RootWrapper(reader))
             }
             // shortcut: loads the file in RAM; fine since one object is one row and must be parsed whole anyway.
             JsonFormat::SingleObject => {
@@ -1055,11 +1130,12 @@ impl JsonReader {
         }
     }
 
-    /// The wrapper key currently being streamed, or `None` for non-wrapper formats.
+    /// The wrapper key currently being streamed, or `None` for non-wrapper formats and an envelope, whose rows go to
+    /// the root table named by `--table` (#83).
     #[must_use]
     pub fn current_key(&self) -> Option<&str> {
         match self {
-            Self::RootWrapper(r) => r.current_key(),
+            Self::RootWrapper(r) if !r.envelope => r.current_key(),
             _ => None,
         }
     }
@@ -1280,26 +1356,26 @@ mod tests {
     #[test]
     fn test_detect_format_array() {
         let f = tmp_file(b"[{\"a\": 1}]");
-        assert_eq!(detect_format(f.path()).unwrap(), JsonFormat::Array);
+        assert_eq!(detect_format(f.path()).unwrap().0, JsonFormat::Array);
     }
 
     #[test]
     fn test_detect_format_array_with_leading_whitespace() {
         let f = tmp_file(b"  \n  [{\"a\": 1}]");
-        assert_eq!(detect_format(f.path()).unwrap(), JsonFormat::Array);
+        assert_eq!(detect_format(f.path()).unwrap().0, JsonFormat::Array);
     }
 
     #[test]
     fn test_detect_format_ndjson_two_objects() {
         let f = tmp_file(b"{\"a\": 1}\n{\"b\": 2}");
-        assert_eq!(detect_format(f.path()).unwrap(), JsonFormat::Lines);
+        assert_eq!(detect_format(f.path()).unwrap().0, JsonFormat::Lines);
     }
 
     #[test]
     fn test_detect_format_wrapper_mono_key() {
         let f = tmp_file(b"{\"FoundationFoods\": [{\"id\": 1}]}");
         assert_eq!(
-            detect_format(f.path()).unwrap(),
+            detect_format(f.path()).unwrap().0,
             JsonFormat::RootWrapper(vec!["FoundationFoods".to_string()])
         );
     }
@@ -1308,7 +1384,7 @@ mod tests {
     fn test_detect_format_wrapper_multi_key() {
         let f = tmp_file(b"{\"K1\": [{\"a\": 1}], \"K2\": [{\"b\": 2}]}");
         assert_eq!(
-            detect_format(f.path()).unwrap(),
+            detect_format(f.path()).unwrap().0,
             JsonFormat::RootWrapper(vec!["K1".to_string(), "K2".to_string()])
         );
     }
@@ -1317,13 +1393,13 @@ mod tests {
     fn test_detect_format_ndjson_first_object_has_array_value() {
         // First object has an array value — must NOT be mistaken for a wrapper.
         let f = tmp_file(b"{\"items\": [1, 2]}\n{\"items\": [3]}");
-        assert_eq!(detect_format(f.path()).unwrap(), JsonFormat::Lines);
+        assert_eq!(detect_format(f.path()).unwrap().0, JsonFormat::Lines);
     }
 
     #[test]
     fn test_detect_format_single_object_non_array_values_is_single_object() {
         let f = tmp_file(b"{\"a\": 1}");
-        assert_eq!(detect_format(f.path()).unwrap(), JsonFormat::SingleObject);
+        assert_eq!(detect_format(f.path()).unwrap().0, JsonFormat::SingleObject);
     }
 
     #[test]
@@ -1348,16 +1424,59 @@ mod tests {
         assert!(reader.next_raw().is_none());
     }
 
+    /// An envelope (one array of objects beside other values) streams that array; the other keys, before or after it,
+    /// are left out and named (#83).
     #[test]
-    fn test_detect_format_wrapper_mixed_values_returns_error() {
-        // Mixed: some arrays, some non-arrays → clear error.
-        let f = tmp_file(b"{\"meta\": {\"v\": 1}, \"foods\": [{\"id\": 1}]}");
+    fn an_envelope_streams_its_array_of_objects_and_names_the_rest() {
+        let f = tmp_file(
+            br#"{"type": "FeatureCollection", "crs": {"a": [1]}, "features": [{"id": 1}, {"id": 2}], "bbox": [0, 1]}"#,
+        );
+        assert_eq!(
+            detect_format(f.path()).unwrap().0,
+            JsonFormat::Envelope("features".to_string())
+        );
+        let (reader, _) = JsonReader::open(f.path()).unwrap();
+        assert_eq!(reader.left_out_keys(), ["type", "crs", "bbox"]);
+        assert_eq!(
+            reader.current_key(),
+            None,
+            "the rows go to the --table root"
+        );
+        let rows: Vec<Value> = reader.map(Result::unwrap).collect();
+        assert_eq!(
+            rows,
+            [serde_json::json!({"id": 1}), serde_json::json!({"id": 2})]
+        );
+        // A wrapper of arrays of objects only leaves nothing out; an array of scalars beside makes it an envelope.
+        let f = tmp_file(br#"{"a": [{"x": 1}], "b": [{"y": 2}]}"#);
+        let (reader, _) = JsonReader::open(f.path()).unwrap();
+        assert_eq!(reader.left_out_keys(), Vec::<String>::new());
+        let f = tmp_file(br#"{"bbox": [0, 1], "features": [{"x": 1}]}"#);
+        let (reader, format) = JsonReader::open(f.path()).unwrap();
+        assert_eq!(format, JsonFormat::Envelope("features".to_string()));
+        assert_eq!(reader.left_out_keys(), ["bbox"]);
+    }
+
+    /// Without an array of objects, a root object is one record, arrays of scalars included (#83).
+    #[test]
+    fn a_root_object_without_an_array_of_objects_is_one_record() {
+        for content in [
+            &br#"{"id": 1, "tags": ["a", "b"]}"#[..],
+            br#"{"id": 1, "items": []}"#,
+        ] {
+            let f = tmp_file(content);
+            assert_eq!(detect_format(f.path()).unwrap().0, JsonFormat::SingleObject);
+        }
+    }
+
+    /// Several arrays of objects beside other values: which one holds the rows is ambiguous (#83).
+    #[test]
+    fn several_arrays_of_objects_beside_other_values_are_refused() {
+        let f = tmp_file(br#"{"meta": 1, "foods": [{"id": 1}], "shops": [{"id": 2}]}"#);
         let err = detect_format(f.path()).unwrap_err().to_string();
         assert!(
-            err.contains("meta")
-                && err.contains("non-array")
-                && err.contains("wrap it in brackets"),
-            "error should name the key, say non-array and give the fix, got: {err}"
+            err.contains("'foods', 'shops'") && err.contains("wrap it in brackets"),
+            "error should name the keys and give the fix, got: {err}"
         );
     }
 
@@ -1378,7 +1497,7 @@ mod tests {
         // Array values containing objects with nested arrays must not confuse the scanner.
         let f = tmp_file(b"{\"Foods\": [{\"tags\": [\"a\", \"b\"]}, {\"n\": 2}]}");
         assert_eq!(
-            detect_format(f.path()).unwrap(),
+            detect_format(f.path()).unwrap().0,
             JsonFormat::RootWrapper(vec!["Foods".to_string()])
         );
     }
@@ -1386,7 +1505,7 @@ mod tests {
     #[test]
     fn test_detect_format_wrapper_key_with_escaped_quotes() {
         let f = tmp_file(b"{\"key\\\"name\": [{\"x\": 1}]}");
-        let fmt = detect_format(f.path()).unwrap();
+        let fmt = detect_format(f.path()).unwrap().0;
         assert_eq!(
             fmt,
             JsonFormat::RootWrapper(vec!["key\\\"name".to_string()])

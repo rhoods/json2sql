@@ -667,7 +667,9 @@ mod tests {
 
     #[test]
     fn one_table_that_cannot_be_read_fails_the_pass() {
-        let f = jsonl(&[json!({"id": 1, "items": [{"a": 1}], "props": {"a": 1}})]);
+        let row = json!({"id": 1, "items": [{"a": 1}], "props": {"a": 1}});
+        // Two rows: a single one would be read as an envelope around `items` (#83).
+        let f = jsonl(&[row.clone(), row]);
         let (columns, items) = (keys(&["a"]), steps(&["items"]));
         let props = steps(&["props"]);
         let targets = [target(&props, &columns), target(&items, &columns)];

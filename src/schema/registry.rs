@@ -16,14 +16,15 @@
 //! - fn `SchemaRegistry::observe_root` — délègue à `SchemaObserver::observe_root`.
 //! - fn `SchemaRegistry::observe_row` — délègue à `SchemaObserver::observe_row` (Pass 1 parallèle, #90).
 //! - fn `SchemaRegistry::finalize` — `finalize_before_split`, puis le split d'après les stats, sans le guard 1600-colonnes.
-//! - fn `SchemaRegistry::finalize_before_split` — le schéma avant le split des tables larges (#200).
+//! - fn `SchemaRegistry::finalize_before_split` — le schéma avant le split des tables larges (#200), sans colonne
+//!   fantôme pour un objet `null` par endroits (#83).
 //! - fn `SchemaRegistry::split_view` — `sample_view` au seuil du registre, celle qu'échantillonne la Pass 1 (#200, #238, #152).
 //! - fn `SchemaRegistry::finalizer` — le `SchemaFinalizer` aux seuils du registre.
 //! - fn `group_view` — le schéma coupé comme si les clés stables étaient celles au-dessus du plancher des groupes : ce que voient les groupes automatiques (#238).
 //! - fn `sample_view` — les tables qu'échantillonne la Pass 1 : `group_view`, une table pivotée y étant sa table d'avant le split réduite au plancher (#152).
 //! - fn `floor_cut` — une table réduite à ses colonnes présentes dans au moins le plancher de ses lignes.
 //! - fn `split_wide_tables` — split des tables larges et guard 1600-colonnes, après les surcharges et les groupes (#200).
-//! - fn `SchemaRegistry::collect_stats` — délègue à `inspector::collect_stats`.
+//! - fn `SchemaRegistry::collect_stats` — délègue à `inspector::collect_stats`, après `drop_null_shadows` (#83).
 //! - fn `SchemaRegistry::truncated_names` — accesseur des noms tronqués.
 //! - fn `SchemaRegistry::column_collisions` — accesseur des collisions de colonnes.
 //! - fn `SchemaRegistry::merge` — fusionne un autre registre (Pass 1 parallèle) ; le naming n'est
@@ -222,6 +223,7 @@ impl SchemaRegistry {
     /// The schema before the split of the wide tables (#200): `split_wide_tables` does it later, once the
     /// overrides and the column groups have seen every key.
     pub fn finalize_before_split(&mut self) -> Vec<crate::schema::table_schema::TableSchema> {
+        self.observer.drop_null_shadows();
         let (schemas, collisions) = self
             .finalizer(false)
             .run(&self.observer.tables, &mut self.naming);
@@ -246,6 +248,7 @@ impl SchemaRegistry {
     /// Collect type distribution statistics for every data column (excluding j2s_ generated columns).
     /// Call after `finalize()` — uses the same naming registry for consistent table/column names.
     pub fn collect_stats(&mut self) -> Vec<ColumnStats> {
+        self.observer.drop_null_shadows();
         inspector::collect_stats(&self.observer, &mut self.naming)
     }
 
@@ -289,6 +292,52 @@ mod tests {
 
     use crate::schema::test_support::*;
     use serde_json::json;
+
+    /// A field that is an object (or an array of objects) in some rows and `null` in the others is only its child
+    /// table, in either order and in the statistics too; one that also holds a scalar keeps its column (#83).
+    #[test]
+    fn an_object_null_in_some_rows_gets_no_column() {
+        let mut reg = SchemaRegistry::new(RegistryConfig::default());
+        for obj in [
+            json!({"geo": null, "parts": null, "tag": {"a": 1}}),
+            json!({"geo": {"x": 1}, "parts": [{"y": 2}], "tag": "free text"}),
+            json!({"geo": null, "parts": null, "tag": null}),
+        ] {
+            reg.observe_root("t", make_root(&obj));
+        }
+        let schemas = reg.finalize();
+        let root = schemas.iter().find(|s| s.name == "t").unwrap();
+        let data: Vec<&str> = root
+            .columns
+            .iter()
+            .filter(|c| !c.is_generated)
+            .map(|c| c.name.as_str())
+            .collect();
+        assert_eq!(data, ["tag"], "geo and parts are child tables only");
+        assert!(schemas.iter().any(|s| s.name == "t_geo"));
+        assert!(schemas.iter().any(|s| s.name == "t_parts"));
+        let stats = reg.collect_stats();
+        assert!(!stats
+            .iter()
+            .any(|c| c.column_name == "geo" || c.column_name == "parts"));
+    }
+
+    /// After a parallel Pass 1, a worker that saw only the `null`s and one that saw the objects merge into the child
+    /// table alone (#83).
+    #[test]
+    fn an_object_null_in_one_worker_gets_no_column_after_the_merge() {
+        let worker = |obj: serde_json::Value| {
+            let mut reg = SchemaRegistry::new(RegistryConfig::default());
+            reg.observe_root("t", make_root(&obj));
+            reg
+        };
+        let mut reg = worker(json!({"id": 1, "geo": null}));
+        reg.merge(worker(json!({"id": 2, "geo": {"x": 1}})));
+        let schemas = reg.finalize();
+        let root = schemas.iter().find(|s| s.name == "t").unwrap();
+        assert!(root.find_by_original("geo").is_none());
+        assert!(schemas.iter().any(|s| s.name == "t_geo"));
+    }
 
     #[test]
     fn test_flat_object() {

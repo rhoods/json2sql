@@ -342,7 +342,8 @@ async fn test_array_element_overflow_is_an_anomaly_not_a_copy_error() {
 // MultiPolygon), et `ALIASES` mêle chaînes et tableaux. Chaque cellule se relit à l'identique, dans
 // les deux ordres de lignes. Avant : un Point suffisait à typer la colonne en DOUBLE PRECISION[] et
 // chaque polygone devenait {NULL} ; un tableau parmi des chaînes devenait NULL (VARCHAR(n) trop court).
-// La géométrie `null` du fichier de l'issue est retirée : elle relève du point 3 (colonne fantôme).
+// Point 3 : la géométrie `null` d'une ligne n'ajoute pas de colonne `geometry` toujours NULL à la table
+// racine, à côté de la table enfant, dans les deux ordres (le `null` vu avant ou après les objets).
 // ---------------------------------------------------------------------------
 #[tokio::test]
 async fn test_nested_arrays_are_kept_in_both_row_orders() {
@@ -410,6 +411,7 @@ async fn test_nested_arrays_are_kept_in_both_row_orders() {
                     .collect();
                 let expected: BTreeMap<String, Option<Value>> = rows
                     .iter()
+                    .filter(|row| row[object].is_object())
                     .map(|row| {
                         let obj = &row[object];
                         (
@@ -424,6 +426,11 @@ async fn test_nested_arrays_are_kept_in_both_row_orders() {
                 p2.anomaly_collector.total_anomalies(),
                 0,
                 "reversed: {reversed}"
+            );
+            let root = p1.schemas.iter().find(|s| s.name == "features").unwrap();
+            assert!(
+                root.find_by_original("geometry").is_none(),
+                "no column for a geometry null in one row, reversed: {reversed}"
             );
         })
         .await;

@@ -17,6 +17,8 @@
 //! - fn `TableEntry::sort_columns` — remet les colonnes dans l'ordre du fichier (#90).
 //! - struct `SchemaObserver` — accumulateur par worker des observations JSON brutes (Pass 1).
 //! - fn `SchemaObserver::new` — crée l'observateur (seuil texte).
+//! - fn `SchemaObserver::drop_null_shadows` — retire la colonne d'un champ qui est une table enfant dans certaines
+//!   lignes et `null` dans toutes les autres : elle serait toujours `NULL` (#83).
 //! - struct `FirstSeen` — horloge `(ligne, rang dans la ligne)` des premières apparitions (#90).
 //! - fn `FirstSeen::tick` — la position de la table ou de la colonne qui apparaît maintenant.
 //! - fn `SchemaObserver::observe_row` — `observe_root` pour la ligne `row` du fichier (Pass 1 parallèle, #90).
@@ -192,6 +194,25 @@ pub struct SchemaObserver {
 }
 
 impl SchemaObserver {
+    /// Drops the column of a field that is a child table (an object, or an array of objects) in some rows and `null`
+    /// in all the others: a `null` there means "no child", and the column would always be `NULL` (#83). A field with
+    /// other values (a string here, an object there) keeps its column, which holds them.
+    pub(crate) fn drop_null_shadows(&mut self) {
+        let children: std::collections::HashSet<String> = self
+            .tables
+            .values()
+            .filter(|e| !e.parent_key.is_empty())
+            .map(|e| e.path_key.clone())
+            .collect();
+        for entry in self.tables.values_mut() {
+            let path_key = entry.path_key.clone();
+            entry.columns.retain(|field, t| {
+                t.null_count < t.total_count
+                    || !children.contains(&format!("{path_key}{PATH_SEP}{field}"))
+            });
+        }
+    }
+
     #[must_use]
     pub fn new(text_threshold: u32) -> Self {
         Self {

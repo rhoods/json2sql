@@ -67,6 +67,14 @@ symbols:
   - SchemaObserver::observe_root
   - SchemaObserver::observe_row
   - SchemaObserver::merge
+  - SchemaObserver::drop_null_shadows
+  - JsonReader::left_out_keys
+  - JsonReader::current_key
+  - ByteScanner::skip_value
+  - JsonReader::open
+  - RootValue
+  - emit_root_wrapper_warning
+  - JsonRootWrapperReader::advance_to_next_array
   - FirstSeen::tick
   - TableEntry
   - TableEntry::merge
@@ -237,6 +245,20 @@ Le worker de l'IHM (`json2sql-worker`) ne fait jamais de Pass 1 : il reçoit les
 - **Une erreur de lecture arrête la Pass 1**, pas d'anomalie. Une racine qui n'est pas un objet aussi. En parallèle,
   le thread de lecture va jusqu'au bout du fichier avant de rendre l'erreur d'un worker. Exception : un tableau JSON
   coupé entre deux éléments est lu comme une fin normale (#37).
+- **Un objet `null` par endroits n'a pas de colonne** (#83). L'observateur ne passe pas les objets au `TypeTracker`
+  du champ (ils vont sur la pile), seulement ses `null` : sans correction, le parent aurait une colonne toujours
+  `NULL` à côté de la table enfant. `SchemaObserver::drop_null_shadows` retire, avant la finalisation et les
+  statistiques, la colonne d'un champ qui est une table enfant et n'a vu que des `null` ; après la fusion parallèle,
+  pour couvrir un worker qui n'a vu que les `null`.
+- **Enveloppe : un seul tableau d'objets est lu** (#83). `detect_format` classe chaque clé racine (`RootValue`,
+  d'après le premier élément d'un tableau) : tableau d'objets, tableau vide, autre chose. Que des tableaux d'objets
+  ou vides : wrapper, chaque clé est une table racine. Sinon un seul tableau d'objets : `JsonFormat::Envelope`, les
+  autres clés rendues à `JsonReader::open` et nommées dans un avertissement (`emit_root_wrapper_warning`) ; le
+  lecteur les saute sans les garder en mémoire (`advance_to_next_array`, `ByteScanner::skip_value`), avant ou après
+  le tableau. Aucun : un seul enregistrement. Plusieurs : erreur. Les lignes d'une enveloppe vont dans la table
+  racine de `--table` : `JsonReader::current_key` rend `None` pour elle, comme pour un fichier sans clé, et la Pass 2
+  ne prend la racine d'une clé que pour `RootWrapper`. Sinon deux GeoJSON importés dans un même schéma
+  partageraient la table `features`. Un snapshot garde `Envelope` : relu, il ne répète pas l'avertissement.
 - **Ce que l'observateur ne voit pas** : un tableau vide (pareil qu'un champ absent) ; les scalaires d'un tableau qui
   contient aussi des objets (aucun type observé, pas de colonne : la Pass 2 en fait une anomalie, #86).
 - **Un seul élément tableau change le type de toute la colonne tableau** : `TableEntry::array_column_type` rend

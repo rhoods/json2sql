@@ -159,7 +159,7 @@ Lecture de fichiers JSON, suivi de progression et communication avec l'IHM.
 
 Lecteur de fichiers JSON en streaming, sans charger tout le fichier en mémoire.
 
-- **`JsonFormat`** : format détecté automatiquement (voir [usage.md](../functional/usage.md#formats-dentrée)) : `Array` (`[...]`), `Lines` (NDJSON), `RootWrapper` (`{"clé": [...], ...}`), `SingleObject` (un seul objet, éventuellement sur plusieurs lignes)
+- **`JsonFormat`** : format détecté automatiquement (voir [usage.md](../functional/usage.md#formats-dentrée)) : `Array` (`[...]`), `Lines` (NDJSON), `RootWrapper` (`{"clé": [...], ...}`, ), `Envelope` (un seul tableau d'objets à côté d'autres valeurs : ses objets vont dans la table racine nommée par `--table`, les autres clés sont laissées de côté et nommées par `JsonReader::left_out_keys`, #83), `SingleObject` (un seul objet, éventuellement sur plusieurs lignes)
 - **`JsonLinesReader`** : itérateur ligne par ligne pour le format NDJSON (un objet par ligne)
 - **`JsonArrayReader`** : parseur de tableau JSON par profondeur de bracket. Extrait chaque objet sans charger tout le tableau.
 - **`JsonReader`** : enum unificateur exposant `Iterator<Item = serde_json::Value>` pour les quatre formats. `SingleObject` lit le fichier en une fois (un objet = une ligne, il doit de toute façon être parsé entier)
