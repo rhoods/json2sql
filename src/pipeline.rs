@@ -131,6 +131,9 @@ pub struct PipelineConfig {
     /// Apply the suffix grids the Pass 1 sample confirms before the column groups (#243); off, `--suggest` only
     /// proposes them.
     pub suffix_grids: bool,
+    /// Take the numbered lists the Pass 1 sample confirms (`strIngredient1..20`) out of their tables into tables of
+    /// rows, before the grids and the groups (#264).
+    pub numbered_pivots: bool,
 }
 
 /// Run the full json2sql import pipeline.
@@ -191,7 +194,10 @@ pub fn suggest_groups(mut cfg: PipelineConfig, model: Option<&Path>) -> Result<S
         samples,
         config.as_ref(),
         &pass1_config(&cfg).registry,
-        cfg.suffix_grids,
+        crate::schema::grouping::auto::AutoSteps {
+            suffix_grids: cfg.suffix_grids,
+            numbered_pivots: cfg.numbered_pivots,
+        },
         embedder.as_ref(),
     )
 }
@@ -619,15 +625,22 @@ fn split_with_group_columns(pass1: &mut Pass1Result, cfg: &PipelineConfig) -> Re
         config.as_ref(),
         &pass1_config(cfg).registry,
         (cfg.group_columns, &pass1.group_columns),
-        cfg.suffix_grids,
+        crate::schema::grouping::auto::AutoSteps {
+            suffix_grids: cfg.suffix_grids,
+            numbered_pivots: cfg.numbered_pivots,
+        },
     );
     pass1.overflow_warnings.extend(overflow);
     for w in warnings {
         let message = w.to_message();
-        eprintln!(
-            "WARNING: group-columns: {}",
-            message.strip_prefix("schema-config: ").unwrap_or(&message)
-        );
+        let message = message.strip_prefix("schema-config: ").unwrap_or(&message);
+        // a numbered list taken out is a notice, not a problem (#264)
+        let label = if matches!(w, crate::schema::config::ConfigWarning::NumberedList { .. }) {
+            "numbered-pivots"
+        } else {
+            "WARNING: group-columns"
+        };
+        eprintln!("{label}: {message}");
     }
     Ok(())
 }
@@ -859,6 +872,7 @@ mod tests {
             tune_wal: false,
             group_columns: false,
             suffix_grids: false,
+            numbered_pivots: false,
         }
     }
 

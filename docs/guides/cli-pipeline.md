@@ -136,8 +136,8 @@ worker (`json2sql-worker/src/pipeline.rs`, un autre que celui de `src/pipeline.r
   d'anomalies sans `--anomaly-output`, le rapport de `--suggest` et le schéma d'`inspect` sans `--output`.
   Un message de progression écrit avec `println!` se mélange à ces sorties redirigées ; il va sur stderr
   (`eprintln!`).
-- **L'ordre de `post_process_schema` est voulu** (#200). Snapshot, puis surcharges du TOML, puis grilles confirmées et
-  groupes de colonnes (#243, #238), puis split, puis rapport : le snapshot n'a ni TOML, ni split, ni groupes automatiques, et se relance avec un autre
+- **L'ordre de `post_process_schema` est voulu** (#200). Snapshot, puis surcharges du TOML, puis listes numérotées, grilles confirmées et
+  groupes de colonnes (#264, #243, #238), puis split, puis rapport : le snapshot n'a ni TOML, ni split, ni listes, ni groupes automatiques, et se relance avec un autre
   TOML (tests `the_snapshot_is_saved_before_the_strategy` et
   `a_snapshot_is_saved_before_the_toml_which_the_reload_applies_again` de `pipeline.rs`) ; le TOML voit toutes les clés
   avant que le split en envoie en clé/valeur. Une étape insérée au mauvais endroit change ce que contient le snapshot,

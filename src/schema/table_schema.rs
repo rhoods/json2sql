@@ -44,6 +44,7 @@
 //! - fn `ColumnSchema::data` — construit une colonne de données (non générée) nommée d'après sa clé JSON.
 //! - fn `ColumnSchema::parent_fk` — construit la colonne FK vers le parent (`j2s_{parent}_id`).
 //! - enum `ChildKind` — nature de la relation enfant (Object/`ObjectArray`).
+//! - struct `RankKeys` — une ligne d'une table de liste numérotée : son rang et la clé JSON de chaque colonne à ce rang (#264).
 //! - struct `TableSchema` — schéma de table pleinement résolu, prêt pour le DDL et le chargement.
 //! - fn `TableSchema::new` — crée un schéma vide, stratégie `Columns` par défaut.
 //! - fn `TableSchema::column_keys` — les clés qui mènent à la valeur d'une colonne dans l'objet de sa table (#153).
@@ -567,6 +568,15 @@ pub enum ChildKind {
     ObjectArray,
 }
 
+/// One row of the table of a numbered list (#264): its rank, written in `j2s_order`, and the JSON key of the parent
+/// object each data column reads at that rank, in the order of the data columns (`None` when that family has no
+/// member at that rank).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RankKeys {
+    pub rank: i64,
+    pub keys: Vec<Option<String>>,
+}
+
 /// A fully resolved table schema ready for DDL generation and data loading.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct TableSchema {
@@ -617,6 +627,14 @@ pub struct TableSchema {
     /// applied. Each of them lists this table as `parent_table`. Empty for a table that was not split.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub column_groups: Vec<String>,
+    /// Names of the tables of rows that hold the numbered lists taken out of this table (#264): each lists this table
+    /// as `parent_table`. Empty for a table without one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub numbered_pivots: Vec<String>,
+    /// For the table of a numbered list (#264): the JSON keys of its rows, one entry per rank, read in the object of
+    /// `parent_table`. Empty for any other table.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rank_keys: Vec<RankKeys>,
     /// Last path segment of each child table the user Skip-ed (#167). Pass 2 drops these keys on purpose; any
     /// other object or array key without a table leaves an anomaly. Kept in snapshots: they are saved after the Skip.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -645,6 +663,8 @@ impl TableSchema {
             child_routes: HashMap::new(),
             row_count: 0,
             column_groups: Vec::new(),
+            numbered_pivots: Vec::new(),
+            rank_keys: Vec::new(),
             skipped_children: Vec::new(),
             merged_from: Vec::new(),
         }

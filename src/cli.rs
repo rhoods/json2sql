@@ -227,6 +227,15 @@ pub struct Cli {
     #[arg(long, default_value_t = false)]
     pub no_suffix_grids: bool,
 
+    /// Do not turn the numbered lists into tables of rows (#264). By default, a family of at least 8 columns whose
+    /// names differ only by a rank following on from 0 or 1 (`strIngredient1..20`) leaves its table for a table of
+    /// rows, one per filled rank (`j2s_order` = the rank), when the Pass 1 sample confirms that the filled ranks come
+    /// first. Families filled together rank by rank (`strMeasure1..20`) share the table. Numbers that are values
+    /// (`POP1950..POP2050`) stay columns. `numbered_pivot = false`, or a `suffix_columns`, `prefix_columns`, `strategy`
+    /// or `column_groups` key, in the --schema-config section of a table keeps its columns.
+    #[arg(long, default_value_t = false)]
+    pub no_numbered_pivots: bool,
+
     /// With --suggest: folder of a static embedding model (`Model2Vec`, `WordPiece` tokenizer, for example
     /// `potion-base-8M`) used to suggest the two nearest groups for each column left in a table. Never downloaded.
     #[arg(long, value_name = "DIR", requires = "suggest")]
@@ -418,6 +427,9 @@ mod tests {
         // #243: the suffix grids too, unless --no-suffix-grids
         assert!(!cli(&[]).unwrap().no_suffix_grids);
         assert!(cli(&["--no-suffix-grids"]).unwrap().no_suffix_grids);
+        // #264: the numbered lists too, unless --no-numbered-pivots
+        assert!(!cli(&[]).unwrap().no_numbered_pivots);
+        assert!(cli(&["--no-numbered-pivots"]).unwrap().no_numbered_pivots);
     }
 
     #[test]

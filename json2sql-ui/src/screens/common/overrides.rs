@@ -29,14 +29,14 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use dioxus::prelude::*;
 
-use crate::state::AppState;
+use crate::state::{auto_steps, AppState};
 
 /// Derive the schema shown again from the Pass 1 kept in memory and the TOML of the project, off the render: after a
 /// Pass 1, a snapshot load or a change of the TOML (#217 U2). Nothing without a Pass 1. Returns why the TOML did not
 /// apply, to show.
 #[allow(clippy::future_not_send)] // Dioxus signals are not Send: the handlers run on the local executor
 pub async fn rederive(mut state: Signal<AppState>) -> Option<String> {
-    let (generation, pass1, pass1_stats, samples, toml, registry, (all_groups, suffix_grids)) = {
+    let (generation, pass1, pass1_stats, samples, toml, registry, (all_groups, steps)) = {
         let mut s = state.write();
         if s.schema.pass1_schemas.is_empty() {
             return None;
@@ -48,7 +48,7 @@ pub async fn rederive(mut state: Signal<AppState>) -> Option<String> {
             s.schema.pass1_samples.clone(),
             s.project.toml_doc.clone(),
             crate::state::pass1_registry_config(s.project.disabled_strategies.clone()),
-            (s.project.group_columns, s.project.suffix_grids),
+            (s.project.group_columns, auto_steps(&s.project)),
         )
     };
     let derived = tokio::task::spawn_blocking(move || {
@@ -57,7 +57,7 @@ pub async fn rederive(mut state: Signal<AppState>) -> Option<String> {
             stats: &pass1_stats,
             samples: &samples,
         };
-        crate::state::derive(&layer, &toml, &registry, all_groups, suffix_grids)
+        crate::state::derive(&layer, &toml, &registry, all_groups, steps)
     })
     .await;
     match derived {

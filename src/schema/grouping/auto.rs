@@ -20,6 +20,11 @@
 //! - fn `unconfirmed_fusions` — l'avertissement d'une table dont les fusions restent à confirmer faute de signaux de données, avec la raison (#155).
 //! - fn `toml_group_tables` — tables du TOML avec une clé `column_groups` : groupes propres (ou `{}`), puis `"auto"`.
 //! - fn `split_with_groups` — groupes automatiques puis split, partagés par la CLI et l'IHM : groupes proposés sur la vue au plancher, appliqués avant le split ; réglage global, tables cochées, `"auto"` du TOML, jamais une table aux groupes propres (#217, #238).
+//! - struct `AutoSteps` — les étapes automatiques d'avant le split qu'on peut couper : listes numérotées, grilles de suffixes.
+//! - fn `AutoSteps::default` — toutes les étapes actives, comme la CLI sans option.
+//! - fn `apply_confirmed_lists` — dépivote, avant les grilles et les groupes, les listes numérotées que confirme l'échantillon (#264).
+//! - fn `list_notices` — l'avis de chaque table de lignes créée, pour que l'import dise ce qu'il a dépivoté (#264).
+//! - fn `toml_list_tables` — tables dont le TOML écarte les listes numérotées : `numbered_pivot = false`, ou une forme déjà décidée.
 //! - fn `apply_confirmed_grids` — applique, avant les groupes, les grilles décidées qui s'appliquent, comme un `suffix_columns` du TOML (#243).
 //! - fn `grid_decisions` — la grille de chaque table éligible et ses signaux : une seule décision pour l'import et `--suggest`, tables pivotées comprises (#152, #249).
 //! - fn `keys_read` — les clés où chercher la grille d'une table : toutes pour une table coupée par fréquence, les siennes pour une table pivotée réduite au plancher (#249).
@@ -35,6 +40,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::lexical::MAX_COLUMNS;
+use super::numbered::numbered_pivots;
 use super::proposal::data_status;
 use super::proposal::{DataSignals, DataStatus, Status, TableProposal};
 use super::sample::StoredSample;
@@ -44,6 +50,7 @@ use crate::error::Result;
 use crate::schema::column_groups::apply_column_groups;
 use crate::schema::config::{ConfigWarning, SchemaConfig};
 use crate::schema::finalizer::OverflowWarning;
+use crate::schema::numbered_pivots::apply_numbered_pivots;
 use crate::schema::registry::{group_view, sample_view, split_wide_tables, RegistryConfig};
 use crate::schema::stats::{observed_keys_by_table, ColumnStats, ObservedKeys};
 use crate::schema::suffix_detector::build_suffix_schema_from_list;
@@ -175,9 +182,12 @@ pub fn toml_group_tables(config: &SchemaConfig) -> (HashSet<String>, HashSet<Str
 /// sampled), and applied to `schemas` before its split; the statistics of the columns that move go with them. The
 /// split then cuts what is left of each table and each group table still wide by frequency, each into its own
 /// `_wide`. A table with more keys above the floor than the grouping reads (`MAX_COLUMNS`) is left to the split, with
-/// a warning: grouping never fails an import. Before the groups, unless `grids` is off (`--no-suffix-grids`), the
-/// suffix grids the sample confirms are applied ([`apply_confirmed_grids`], #243): the groups take the keys they leave.
-/// Returns the overflow warnings of the split and the warnings of the grids and the groups.
+/// a warning: grouping never fails an import. Before the groups, unless `steps.suffix_grids` is off
+/// (`--no-suffix-grids`), the suffix grids the sample confirms are applied ([`apply_confirmed_grids`], #243): the groups
+/// take the keys they leave. Before everything, unless `steps.numbered_pivots` is off (`--no-numbered-pivots`), the numbered
+/// lists the sample confirms leave their tables for tables of rows ([`apply_confirmed_lists`], #264). Returns the
+/// overflow warnings of the split; the notices of the numbered lists and the warnings of the grids and the groups; the
+/// grid decided for each table, applied or not.
 pub fn split_with_groups(
     schemas: &mut Vec<TableSchema>,
     stats: &mut Vec<ColumnStats>,
@@ -185,21 +195,96 @@ pub fn split_with_groups(
     config: Option<&SchemaConfig>,
     registry: &RegistryConfig,
     asked: (bool, &[String]),
-    grids: bool,
+    steps: AutoSteps,
 ) -> (Vec<OverflowWarning>, Vec<ConfigWarning>, GridDecisions) {
     let (all, ticked) = asked;
+    let mut warnings = if steps.numbered_pivots {
+        let lists = apply_confirmed_lists(schemas, stats, samples, config);
+        list_notices(schemas, lists)
+    } else {
+        Vec::new()
+    };
+    let grids = steps.suffix_grids;
     let (own, auto) = config.map_or_default(toml_group_tables);
     let wanted = |t: &TableSchema| {
         (all || ticked.contains(&t.name) || auto.contains(&t.name)) && !own.contains(&t.name)
     };
     // decided even when `grids` is off: the UI shows the grid each table would get (#199)
     let decisions = grid_decisions(schemas, stats, samples, config, registry, (grids, false));
-    let mut warnings = apply_confirmed_grids(schemas, stats, &decisions);
+    warnings.extend(apply_confirmed_grids(schemas, stats, &decisions));
     if all || !ticked.is_empty() || !auto.is_empty() {
         warnings.extend(apply_auto_groups(schemas, stats, samples, registry, wanted));
     }
     let overflow = split_wide_tables(schemas, stats, registry);
     (overflow, warnings, decisions)
+}
+
+/// The automatic steps before the split that can be turned off, all on by default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AutoSteps {
+    /// The suffix grids the sample confirms (#243); off with `--no-suffix-grids`.
+    pub suffix_grids: bool,
+    /// The numbered lists the sample confirms (#264); off with `--no-numbered-pivots`.
+    pub numbered_pivots: bool,
+}
+
+impl Default for AutoSteps {
+    fn default() -> Self {
+        Self {
+            suffix_grids: true,
+            numbered_pivots: true,
+        }
+    }
+}
+
+/// Takes the numbered lists that the Pass 1 sample confirms ([`numbered_pivots`]) out of their tables into tables of rows
+/// ([`apply_numbered_pivots`]), before anything reads the members: a table still `Columns`, not merged from siblings, that
+/// the TOML does not shape ([`toml_list_tables`]). Returns the names of the tables of rows.
+pub fn apply_confirmed_lists(
+    schemas: &mut Vec<TableSchema>,
+    stats: &mut Vec<ColumnStats>,
+    samples: &[StoredSample],
+    config: Option<&SchemaConfig>,
+) -> Vec<String> {
+    let owned = config.map_or_default(toml_list_tables);
+    let lists: Vec<_> = schemas
+        .iter()
+        .filter(|t| matches!(t.inferred_strategy, InferredStrategy::Columns))
+        .filter(|t| t.merged_from.is_empty() && !owned.contains(&t.name))
+        .flat_map(|t| numbered_pivots(t, samples))
+        .collect();
+    apply_numbered_pivots(schemas, stats, &lists)
+}
+
+/// One notice per table of rows in `lists` (#264): an import says which columns it turned into rows.
+fn list_notices(schemas: &[TableSchema], lists: Vec<String>) -> Vec<ConfigWarning> {
+    lists
+        .into_iter()
+        .map(|list| ConfigWarning::NumberedList {
+            table: schemas
+                .iter()
+                .find(|t| t.name == list)
+                .and_then(|t| t.parent_table.clone())
+                .unwrap_or_default(),
+            list,
+        })
+        .collect()
+}
+
+/// The tables the TOML keeps from the numbered lists: `numbered_pivot = false`, or a table whose shape it already decides
+/// ([`toml_grid_tables`]), whose columns it names.
+fn toml_list_tables(config: &SchemaConfig) -> HashSet<String> {
+    let mut owned = toml_grid_tables(config);
+    owned.extend(
+        config
+            .tables
+            .iter()
+            .filter(|(_, keys)| {
+                keys.get("numbered_pivot").and_then(toml::Value::as_bool) == Some(false)
+            })
+            .map(|(table, _)| table.clone()),
+    );
+    owned
 }
 
 /// The automatic groups of the tables `wanted` keeps, proposed on [`group_view`] ([`group_proposals`]) and applied to
@@ -531,7 +616,7 @@ mod tests {
             config,
             &RegistryConfig::default(),
             (all, &[]),
-            true,
+            AutoSteps::default(),
         );
         schemas
             .iter()

@@ -2132,7 +2132,7 @@ async fn test_column_groups_come_before_the_split() {
             None,
             &p1_config.registry,
             (true, &[]),
-            true,
+            json2sql::schema::grouping::auto::AutoSteps::default(),
         );
         assert_eq!(warnings, []);
         let shape: Vec<(String, Vec<String>)> = p1
@@ -2236,7 +2236,10 @@ async fn test_confirmed_suffix_grid_comes_before_the_groups() {
                 config.as_ref(),
                 &p1_config.registry,
                 (true, &[]),
-                grids,
+                json2sql::schema::grouping::auto::AutoSteps {
+                    suffix_grids: grids,
+                    ..Default::default()
+                },
             );
             assert_eq!(warnings, []);
             p1.schemas
@@ -2310,7 +2313,7 @@ async fn test_camel_case_suffix_grid_is_imported() {
             None,
             &p1_config.registry,
             (true, &[]),
-            true,
+            json2sql::schema::grouping::auto::AutoSteps::default(),
         );
         assert_eq!(warnings, []);
         let shape: Vec<(String, Vec<String>)> = p1

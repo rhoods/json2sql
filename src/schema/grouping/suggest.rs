@@ -16,12 +16,14 @@
 //! Fonctions :
 //! - struct `Suggestion` — les tables analysées, le TOML et le rapport.
 //! - fn `suggest` — propose un découpage pour chaque table éligible, par la règle des groupes automatiques et l'échantillon de la Pass 1 (#152) : grilles, propositions, sorties.
+//! - fn `take_out_lists` — copies du schéma et des statistiques où les listes numérotées confirmées sont sorties, comme à l'import (#264).
+//! - fn `lists_markdown` — les listes numérotées sorties en tables de lignes, pour le rapport (#264).
 //! - fn `proposals_after_grids` — les propositions de groupes sur une copie du schéma où les grilles confirmées sont appliquées d'abord, comme à l'import.
 //! - fn `grid_only` — la proposition sans groupe d'une table éligible que les groupes ne prennent pas (pivotée par le split, ou trop étroite après sa grille), pour le rapport.
 //! - fn `proposal_for` — proposition d'une table, à partir de ses colonnes et de ses signaux de données.
 //! - fn `suffix_grid` — la grille que forment les clés d'une table, sans ses suffixes alternatifs (#199) : proposée (#200, T8), appliquée seule quand l'échantillon la confirme sur assez de bases (#243).
 //! - fn `alternatives_left_out` — la grille sans les suffixes alternatifs que trouve l'échantillon (#199).
-//! - fn `eligible` — vrai pour une table de stratégie `Columns` ou `AutoSplit` avec assez de colonnes de données.
+//! - fn `eligible` — vrai pour une table de stratégie `Columns` ou `AutoSplit` avec assez de colonnes de données, sauf la table d'une liste numérotée (#264).
 //! - fn `samples_of_rows` — échantillons gardés par le Pass 1 : présence et valeurs de chaque table éligible dans les lignes de sa racine (#91, phase 2).
 //! - fn `root_of` — table racine d'une table, en remontant ses parents.
 //! - struct `SamplePlan` — où lire une table dans les lignes gardées par le Pass 1, et son échantillon en cours.
@@ -33,7 +35,10 @@
 use super::embedding::StaticEmbedder;
 use std::collections::HashSet;
 
-use super::auto::{apply_confirmed_grids, grid_decisions, group_proposals, GridDecisions};
+use super::auto::{
+    apply_confirmed_grids, apply_confirmed_lists, grid_decisions, group_proposals, AutoSteps,
+    GridDecisions,
+};
 use super::lexical::LexicalParams;
 use super::placement::placements;
 use super::proposal::TableProposal;
@@ -71,25 +76,29 @@ pub struct Suggestion {
 }
 
 /// A proposal for every eligible table of the finalized `schemas`, by the rule of the automatic groups (#152): the
-/// suffix grids the sample confirms applied first when `grids` (as the import does, #243), then the groups of
+/// numbered lists the sample confirms taken out first when `steps.numbered_pivots` (#264), then the suffix grids it
+/// confirms applied when `steps.suffix_grids` (as the import does, #243), then the groups of
 /// [`group_proposals`] on [`group_view`], with the Pass 1 `samples` (none: the names alone, with the reason). The
 /// TOML is not changed: every table is proposed, except those it already split. `config` tells which tables decide
 /// their own grid. With an `embedder`, the columns left in a table also get the two groups nearest to their name.
 /// The input is not read again.
 ///
 /// # Errors
-/// No table is eligible. Problems with the data signals are not errors: they turn them off, with a reason.
+/// No table is eligible and no numbered list was taken out. Problems with the data signals are not errors: they turn them off, with a reason.
 pub fn suggest(
     schemas: &[TableSchema],
     stats: &[ColumnStats],
     samples: &[StoredSample],
     config: Option<&SchemaConfig>,
     registry: &RegistryConfig,
-    grids: bool,
+    steps: AutoSteps,
     embedder: Option<&StaticEmbedder>,
 ) -> Result<Suggestion> {
+    let (listed, listed_stats, lists) = take_out_lists(schemas, stats, samples, config, steps);
+    let (schemas, stats, grids) = (&listed[..], &listed_stats[..], steps.suffix_grids);
     let view = group_view(schemas, stats, registry);
-    if !schemas.iter().chain(&view).any(eligible) {
+    // the numbered lists alone are worth a report: taking them out can leave a table too narrow to split (#264)
+    if lists.is_empty() && !schemas.iter().chain(&view).any(eligible) {
         return Err(J2sError::InvalidInput(format!(
             "no table to split: it needs a Columns or AutoSplit strategy and at least {MIN_TABLE_COLUMNS} data columns"
         )));
@@ -114,8 +123,59 @@ pub fn suggest(
     Ok(Suggestion {
         tables: proposals.iter().map(|p| p.table.clone()).collect(),
         toml: to_toml(&proposals),
-        report: to_markdown(&proposals),
+        report: to_markdown(&proposals) + &lists_markdown(schemas, &lists),
     })
+}
+
+/// Copies of `schemas` and `stats` where the numbered lists the sample confirms are taken out, as the import does when
+/// `steps.numbered_pivots` (#264), with the names of their tables of rows.
+fn take_out_lists(
+    schemas: &[TableSchema],
+    stats: &[ColumnStats],
+    samples: &[StoredSample],
+    config: Option<&SchemaConfig>,
+    steps: AutoSteps,
+) -> (Vec<TableSchema>, Vec<ColumnStats>, Vec<String>) {
+    let (mut listed, mut listed_stats) = (schemas.to_vec(), stats.to_vec());
+    let lists = if steps.numbered_pivots {
+        apply_confirmed_lists(&mut listed, &mut listed_stats, samples, config)
+    } else {
+        Vec::new()
+    };
+    (listed, listed_stats, lists)
+}
+
+/// The numbered lists taken out into tables of rows (#264), for the report: one line per table of rows, with its
+/// table, its columns and its ranks; nothing when there are none.
+fn lists_markdown(schemas: &[TableSchema], lists: &[String]) -> String {
+    let lines: Vec<String> = lists
+        .iter()
+        .filter_map(|name| schemas.iter().find(|t| t.name == *name))
+        .map(|t| {
+            let columns: Vec<String> = t
+                .data_columns()
+                .map(|c| format!("`{}`", c.original_name))
+                .collect();
+            let (first, last) = (
+                t.rank_keys.first().map_or(0, |r| r.rank),
+                t.rank_keys.last().map_or(0, |r| r.rank),
+            );
+            format!(
+                "- `{}` from `{}`: {}, ranks {first} to {last}, one row per filled rank",
+                t.name,
+                t.parent_table.as_deref().unwrap_or_default(),
+                columns.join(", "),
+            )
+        })
+        .collect();
+    if lines.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\n## Numbered pivots\n\nApplied by the import before the groups (`--no-numbered-pivots`, or `numbered_pivot = false` in a \
+         table section, keeps the columns):\n\n{}\n",
+        lines.join("\n")
+    )
 }
 
 /// The group proposals of [`group_proposals`] on a copy of `schemas` where the grids the sample confirms are applied
@@ -244,7 +304,10 @@ fn alternatives_left_out(
 
 /// A table that can be split (`Columns` or `AutoSplit`) with enough data columns.
 pub(super) fn eligible(schema: &TableSchema) -> bool {
-    schema.takes_column_groups() && schema.data_columns().count() >= MIN_TABLE_COLUMNS
+    // the table of a numbered list writes only its own columns, row by row (#264): never grouped nor gridded
+    schema.takes_column_groups()
+        && schema.rank_keys.is_empty()
+        && schema.data_columns().count() >= MIN_TABLE_COLUMNS
 }
 
 /// Where a table is read in the rows Pass 1 keeps, and its sample so far (`None` once its rows did not fit).
@@ -463,7 +526,15 @@ mod tests {
             samples_of_rows(schemas, rows.iter().cloned(), rows.len())
         };
         let registry = RegistryConfig::default();
-        suggest(schemas, &[], &samples, None, &registry, true, embedder)
+        suggest(
+            schemas,
+            &[],
+            &samples,
+            None,
+            &registry,
+            AutoSteps::default(),
+            embedder,
+        )
     }
 
     const KIWI: [&str; 6] = ["kiwi_a", "kiwi_b", "kiwi_c", "kiwi_d", "kiwi_e", "kiwi_f"];
