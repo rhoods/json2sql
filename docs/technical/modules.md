@@ -36,7 +36,7 @@ Règles :
 | Fichier | Rôle |
 |---|---|
 | `main.rs` | Point d'entrée CLI : parse les arguments, gère `inspect`, construit `PipelineConfig` |
-| `pipeline.rs` | `run_pipeline()` indépendant de clap : stdin → Pass 1 → overrides TOML → dry-run ou Pass 2 → rapport |
+| `pipeline.rs` | `run_pipeline()` indépendant de clap : stdin → Pass 1 → overrides TOML → dry-run ou vérifications d'avant DDL → DDL → Pass 2 → rapport |
 | `ipc.rs` | Protocole IHM ↔ worker (config JSON sur stdin, socket Unix, résultat sur disque, `result_path`) — Linux/macOS uniquement |
 | `lib.rs` | Déclare tous les modules publics (nécessaire pour les tests d'intégration dans `tests/`) |
 | `cli.rs` | Définit la struct `Cli` via `clap` — tous les flags et options de la commande |
@@ -193,7 +193,7 @@ Process worker séparé : exécute le pipeline d'import (Pass 2) hors du process
 | Fichier | Rôle |
 |---|---|
 | `main.rs` | Point d'entrée : lit la config sur stdin, verrouille le lockfile, sert le socket en parallèle du pipeline, écrit le résultat, supprime le socket en sortant |
-| `pipeline.rs` | `run_pipeline()` — connexion PG → DDL → Pass 2 → `WorkerResult` (succès, erreur ou annulé), relaie les événements vers `ImportSummary` |
+| `pipeline.rs` | `run_pipeline()` — vérifications d'avant DDL → connexion PG → DDL → Pass 2 → `WorkerResult` (succès, erreur ou annulé), relaie les événements vers `ImportSummary` |
 | `serve.rs` | Sert le socket Unix : diffuse historique + événements en direct, traduit la commande `cancel` (`Command::Cancel`) en annulation |
 | `summary.rs` | `ImportSummary` — état en mémoire de l'import (historique d'événements + notification) |
 

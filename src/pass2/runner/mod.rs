@@ -12,6 +12,8 @@
 //! - fn `Pass2Timing::total_ms` — somme `streaming_ms` + `copy_ms`.
 //! - struct `Pass2Result` — résumé du résultat de Pass 2 (lignes par table, anomalies, warnings, timing).
 //! - fn `find_root_schema` — résout le schéma racine.
+//! - fn `effective_root_table` — nom de la table racine cherchée : première clé du wrapper, sinon `root_table`.
+//! - fn `check_before_ddl` — vérifie avant tout DDL ce sur quoi la Pass 2 échouerait (table racine dans le schéma, entrée lisible, `parallel`, dossier d'anomalies), sinon `--drop-existing` viderait les tables pour rien ; rend le format lu.
 //! - fn `schema_parent_map` — table enfant → table parente (ordre du drain final).
 //! - fn `build_copy_sql_map` — construit les requêtes COPY par table.
 //! - fn `build_freeze_targets` — cibles `COPY FREEZE` : tables enfants, et racine en `wal_level = minimal` (nom qualifié + requête).
@@ -38,7 +40,7 @@ use crate::db::ddl::{
 use crate::error::{J2sError, Result};
 use crate::io::progress::ProgressTracker;
 use crate::io::progress_event::{ProgressEvent, ProgressTx};
-use crate::io::reader::{file_size, JsonReader};
+use crate::io::reader::{detect_format, file_size, JsonFormat, JsonReader};
 use crate::schema::table_schema::TableSchema;
 use crate::schema::PATH_SEP;
 
@@ -85,6 +87,48 @@ fn find_root_schema(schemas: &[TableSchema], root_table: &str, sep: &str) -> Res
         .find(|s| s.path.join(sep) == root_table)
         .cloned()
         .ok_or_else(|| J2sError::Schema(format!("Root table '{root_table}' not found")))
+}
+
+/// Root table name Pass 2 looks up: for wrapper format it comes from the wrapper keys (raw, as
+/// stored in `s.path`), not from `root_table` (the filename-derived fallback).
+fn effective_root_table(format: &JsonFormat, root_table: &str) -> String {
+    match format {
+        JsonFormat::RootWrapper(keys) => {
+            keys.first().map_or(root_table, String::as_str).to_string()
+        }
+        _ => root_table.to_string(),
+    }
+}
+
+/// Checks what Pass 2 would otherwise fail on, after the DDL: `parallel`, the input file, the
+/// anomaly folder (created here), and the root table Pass 2 will look up in `schemas`. Call it
+/// before any DDL: with `--drop-existing`, a failure found only by Pass 2 would have emptied the
+/// existing tables first.
+///
+/// Returns the format it used, to put in `hint_format` so Pass 2 does not scan the file again.
+///
+/// # Errors
+/// [`J2sError::InvalidInput`] for `parallel = 0`; [`J2sError::Schema`] if the root table is
+/// missing; I/O errors of the input file or the anomaly folder.
+pub fn check_before_ddl(
+    path: &Path,
+    schemas: &[TableSchema],
+    config: &Pass2Config,
+) -> Result<JsonFormat> {
+    config::validate_run_params(config.parallel)?;
+    if let Some(ref dir) = config.anomaly_dir {
+        std::fs::create_dir_all(dir)?;
+    }
+    // Without a known format (snapshot older than `detected_format`) the file is scanned.
+    let format = match &config.hint_format {
+        // Opened even then: a missing input must fail before the DROP.
+        Some(known) => std::fs::File::open(path).map(|_| known.clone())?,
+        // The left-out keys only feed the Pass 1 warning.
+        None => detect_format(path)?.0,
+    };
+    let root = effective_root_table(&format, &config.root_table);
+    find_root_schema(schemas, &root, &PATH_SEP.to_string())?;
+    Ok(format)
 }
 
 /// Child table → parent table, used by the flusher to drain parents before children.
@@ -321,17 +365,11 @@ async fn load_and_constrain(
         }
         JsonReader::open(path)?
     };
-    // For wrapper format, root table names come from wrapper keys (raw, as stored in s.path),
-    // not from config.root_table (the filename-derived fallback).
-    let effective_root_table = if let crate::io::reader::JsonFormat::RootWrapper(ref keys) = format
-    {
-        keys.first()
-            .cloned()
-            .unwrap_or_else(|| config.root_table.clone())
-    } else {
-        config.root_table.clone()
-    };
-    let root_schema = find_root_schema(schemas, &effective_root_table, &sep)?;
+    let root_schema = find_root_schema(
+        schemas,
+        &effective_root_table(&format, &config.root_table),
+        &sep,
+    )?;
 
     // The base folder is created now, so a bad path fails before the load; each run writes in its own
     // timestamped subfolder (#71).
@@ -936,5 +974,116 @@ mod tests {
             }
             other => panic!("unexpected event variant: {other:?}"),
         }
+    }
+
+    // -------------------------------------------------------------------------
+    // check_before_ddl — everything Pass 2 would fail on after the DROP
+    // -------------------------------------------------------------------------
+
+    fn check_cfg(root: &str, format: Option<crate::io::reader::JsonFormat>) -> super::Pass2Config {
+        super::Pass2Config {
+            root_table: root.to_string(),
+            pg_schema: "public".to_string(),
+            parallel: 1,
+            anomaly_dir: None,
+            limit: None,
+            mem_flush_threshold_bytes: None,
+            ram_high_watermark: None,
+            ram_low_watermark: None,
+            verbose: false,
+            hint_format: format,
+            skip_constraints: false,
+            tune_wal: false,
+        }
+    }
+
+    fn table(name: &str) -> crate::schema::table_schema::TableSchema {
+        crate::schema::table_schema::TableSchema::new(name.to_string(), vec![name.to_string()], 0)
+    }
+
+    /// A two-line NDJSON input; the file lives as long as the returned guard.
+    fn input() -> tempfile::NamedTempFile {
+        let f = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(f.path(), "{\"a\": 1}\n{\"a\": 2}\n").unwrap();
+        f
+    }
+
+    #[test]
+    fn check_before_ddl_finds_the_root_table_or_names_it() {
+        use crate::io::reader::JsonFormat;
+        let f = input();
+        let lines = Some(JsonFormat::Lines);
+        let format =
+            super::check_before_ddl(f.path(), &[table("t")], &check_cfg("t", lines.clone()));
+        assert_eq!(format.unwrap(), JsonFormat::Lines);
+        let err = super::check_before_ddl(f.path(), &[table("t")], &check_cfg("t2", lines));
+        assert_eq!(
+            err.unwrap_err().to_string(),
+            "Schema error: Root table 't2' not found"
+        );
+        // No known format: the file is read, and the format it has is returned.
+        let format = super::check_before_ddl(f.path(), &[table("t")], &check_cfg("t", None));
+        assert_eq!(format.unwrap(), JsonFormat::Lines);
+    }
+
+    /// A wrapper file's root is its first key: `root_table` is not looked up.
+    #[test]
+    fn check_before_ddl_takes_the_first_wrapper_key() {
+        use crate::io::reader::JsonFormat;
+        let f = input();
+        let wrapper = |keys: &[&str]| {
+            Some(JsonFormat::RootWrapper(
+                keys.iter().map(ToString::to_string).collect(),
+            ))
+        };
+        let schemas = [table("K1"), table("K2")];
+        assert!(super::check_before_ddl(
+            f.path(),
+            &schemas,
+            &check_cfg("other", wrapper(&["K1", "K2"]))
+        )
+        .is_ok());
+        let err =
+            super::check_before_ddl(f.path(), &schemas, &check_cfg("K1", wrapper(&["K3", "K1"])));
+        assert_eq!(
+            err.unwrap_err().to_string(),
+            "Schema error: Root table 'K3' not found"
+        );
+        // An envelope (#83) streams its array into the table of `--table`, not one named after the key.
+        let envelope = Some(JsonFormat::Envelope("features".to_string()));
+        assert!(super::check_before_ddl(f.path(), &schemas, &check_cfg("K1", envelope)).is_ok());
+    }
+
+    /// A missing input, `parallel = 0` and an anomaly folder that cannot be created fail here,
+    /// before the DDL, even when the format is known.
+    #[test]
+    fn check_before_ddl_refuses_what_pass2_would_fail_on() {
+        use crate::io::reader::JsonFormat;
+        let f = input();
+        let schemas = [table("t")];
+        let lines = || check_cfg("t", Some(JsonFormat::Lines));
+        let missing = f.path().with_extension("absent");
+        assert!(super::check_before_ddl(&missing, &schemas, &lines()).is_err());
+        let zero = super::Pass2Config {
+            parallel: 0,
+            ..lines()
+        };
+        assert!(super::check_before_ddl(f.path(), &schemas, &zero).is_err());
+        // A folder under a regular file cannot be created.
+        let bad_dir = super::Pass2Config {
+            anomaly_dir: Some(f.path().join("x")),
+            ..lines()
+        };
+        assert!(super::check_before_ddl(f.path(), &schemas, &bad_dir).is_err());
+        let dir = tempfile::tempdir().unwrap();
+        let ok_dir = super::Pass2Config {
+            anomaly_dir: Some(dir.path().join("a/b")),
+            ..lines()
+        };
+        assert!(super::check_before_ddl(f.path(), &schemas, &ok_dir).is_ok());
+        assert!(
+            dir.path().join("a/b").is_dir(),
+            "the anomaly folder is created before the DDL"
+        );
     }
 }

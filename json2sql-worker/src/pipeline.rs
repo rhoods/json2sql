@@ -2,7 +2,7 @@
 //!
 //! Fonctions :
 //! - fn `build_pg_url` — construit l'URL `postgres://` (composants percent-encodés, host IPv6 entre crochets).
-//! - fn `run_pipeline` — orchestre connexion (timeout 10s) → `create_tables_no_constraints` → Pass 2, vérifie `cancel` entre chaque étape, relaie les `ProgressEvent` vers `ImportSummary` via un channel, retourne un `WorkerResult` (jamais de panic), `Cancelled` si l'arrêt vient de `cancel` (#119).
+//! - fn `run_pipeline` — orchestre les vérifications d'avant DDL (`check_before_ddl` : table racine, entrée, `parallel`, dossier d'anomalies) → connexion (timeout 10s) → `create_tables_no_constraints` → Pass 2, vérifie `cancel` entre chaque étape, relaie les `ProgressEvent` vers `ImportSummary` via un channel, retourne un `WorkerResult` (jamais de panic), `Cancelled` si l'arrêt vient de `cancel` (#119).
 
 use std::sync::Arc;
 
@@ -67,6 +67,12 @@ pub async fn run_pipeline(
         if cancel.is_cancelled() {
             return Err("cancelled".to_string());
         }
+        let mut pass2_cfg = cfg.clone().into_pass2_config();
+        // Before any DDL: a wrong root table must not drop the existing tables (drop_existing).
+        let format =
+            json2sql::pass2::runner::check_before_ddl(&cfg.source_file, &cfg.schemas, &pass2_cfg)
+                .map_err(|e| e.to_string())?;
+        pass2_cfg.hint_format = Some(format);
 
         let client = json2sql::db::connection::connect(&pg_url)
             .await
@@ -90,7 +96,6 @@ pub async fn run_pipeline(
             return Err("cancelled".to_string());
         }
 
-        let pass2_cfg = cfg.clone().into_pass2_config();
         // Cancel (socket command or SIGTERM) stops Pass 2 through its cleanup path, which puts
         // back max_wal_size and autovacuum before the worker exits.
         json2sql::pass2::runner::run_interruptible(
@@ -140,6 +145,8 @@ pub async fn run_pipeline(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use json2sql::io::reader::JsonFormat;
+    use json2sql::schema::table_schema::TableSchema;
     use std::path::PathBuf;
 
     fn base_cfg() -> WorkerConfig {
@@ -216,18 +223,59 @@ mod tests {
         assert!(!summary.lock().await.is_done());
     }
 
+    /// A file that exists, for the check before the DDL: its format is given, so it is only opened.
+    fn readable_input() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml")
+    }
+
     /// A server that refuses the connection gives an error result, never a panic.
     #[tokio::test]
     async fn run_pipeline_with_no_server_returns_an_error_result() {
         // Port 1 on loopback: nothing listens there, the connection is refused at once.
+        // A root table that resolves, so the check before the DDL lets it reach the connection.
         let cfg = WorkerConfig {
             pg_host: "127.0.0.1".to_string(),
             pg_port: 1,
+            schemas: vec![TableSchema::new(
+                "root".to_string(),
+                vec!["root".to_string()],
+                0,
+            )],
+            hint_format: Some(JsonFormat::Lines),
+            source_file: readable_input(),
             ..base_cfg()
         };
         let summary = Arc::new(Mutex::new(ImportSummary::new()));
         let r = run_pipeline(&cfg, summary, CancellationToken::new()).await;
         assert_eq!(r.status, WorkerStatus::Error);
-        assert!(r.message.is_some_and(|m| m != "cancelled"));
+        assert!(r
+            .message
+            .is_some_and(|m| m != "cancelled" && !m.contains("Root table") && !m.contains("I/O")));
+    }
+
+    /// A root table missing from the schemas fails before connecting, so before any DDL
+    /// (`drop_existing` would have emptied the existing tables): port 1 is never tried.
+    #[tokio::test]
+    async fn run_pipeline_with_unknown_root_table_fails_before_connecting() {
+        let cfg = WorkerConfig {
+            pg_host: "127.0.0.1".to_string(),
+            pg_port: 1,
+            drop_existing: true,
+            schemas: vec![TableSchema::new(
+                "other".to_string(),
+                vec!["other".to_string()],
+                0,
+            )],
+            hint_format: Some(JsonFormat::Lines),
+            source_file: readable_input(),
+            ..base_cfg()
+        };
+        let summary = Arc::new(Mutex::new(ImportSummary::new()));
+        let r = run_pipeline(&cfg, summary, CancellationToken::new()).await;
+        assert_eq!(r.status, WorkerStatus::Error);
+        assert_eq!(
+            r.message.as_deref(),
+            Some("Schema error: Root table 'root' not found")
+        );
     }
 }
