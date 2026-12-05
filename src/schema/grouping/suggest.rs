@@ -23,7 +23,7 @@
 //! - fn `proposal_for` — proposition d'une table, à partir de ses colonnes et de ses signaux de données.
 //! - fn `suffix_grid` — la grille que forment les clés d'une table, sans ses suffixes alternatifs (#199) : proposée (#200, T8), appliquée seule quand l'échantillon la confirme sur assez de bases (#243).
 //! - fn `alternatives_left_out` — la grille sans les suffixes alternatifs que trouve l'échantillon (#199).
-//! - fn `eligible` — vrai pour une table de stratégie `Columns` ou `AutoSplit` avec assez de colonnes de données.
+//! - fn `eligible` — vrai pour une table de stratégie `Columns` ou `AutoSplit` avec assez de colonnes de données, sauf la table d'une liste numérotée (#264).
 //! - fn `samples_of_rows` — échantillons gardés par le Pass 1 : présence et valeurs de chaque table éligible dans les lignes de sa racine (#91, phase 2).
 //! - fn `root_of` — table racine d'une table, en remontant ses parents.
 //! - struct `SamplePlan` — où lire une table dans les lignes gardées par le Pass 1, et son échantillon en cours.
@@ -304,7 +304,10 @@ fn alternatives_left_out(
 
 /// A table that can be split (`Columns` or `AutoSplit`) with enough data columns.
 pub(super) fn eligible(schema: &TableSchema) -> bool {
-    schema.takes_column_groups() && schema.data_columns().count() >= MIN_TABLE_COLUMNS
+    // the table of a ranked list writes only its own columns, row by row (#264): never grouped nor gridded
+    schema.takes_column_groups()
+        && schema.rank_keys.is_empty()
+        && schema.data_columns().count() >= MIN_TABLE_COLUMNS
 }
 
 /// Where a table is read in the rows Pass 1 keeps, and its sample so far (`None` once its rows did not fit).

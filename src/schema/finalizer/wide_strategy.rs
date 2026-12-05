@@ -4,7 +4,7 @@
 //! - fn `table_keys` — les clés d'une table telles que le split les lit (ses statistiques, ou celles de ses tables `merged_from` sommées), pour le choix des groupes (#238).
 //! - fn `candidate_keys` — les clés des tables que le split peut couper, par table (seules leurs statistiques sont lues, #217).
 //! - fn `observed_keys_of` — les clés d'une table : à son nom, ou sommées sur ses tables `merged_from` (#137).
-//! - fn `may_split` — vrai pour une table encore `Columns`, ou fusionnée (`SiblingCollapse`) pas encore coupée, sans stratégie du TOML ni de l'IHM : celles que le split peut couper.
+//! - fn `may_split` — vrai pour une table encore `Columns`, ou fusionnée (`SiblingCollapse`) pas encore coupée, sans stratégie du TOML ni de l'IHM, et qui n'est pas la table d'une liste numérotée (#264) : celles que le split peut couper.
 //! - fn `frequency_split_only` — vrai pour la racine et une table fusionnée : coupées par fréquence seulement.
 //! - fn `scalar_col_count` — colonnes de données scalaires d'une table, sans ses tableaux PG ni sa clé sœur.
 //! - struct `WideStats` — mesures d'une table wide (lignes, colonnes scalaires, ratio stable).
@@ -186,7 +186,11 @@ const fn may_split(schema: &TableSchema) -> bool {
         }
         _ => false,
     };
-    splittable && schema.toml_override().is_none() && schema.ui_override().is_none()
+    // the table of a ranked list writes only its own columns, row by row (#264): a key cut out of it would be lost
+    splittable
+        && schema.toml_override().is_none()
+        && schema.ui_override().is_none()
+        && schema.rank_keys.is_empty()
 }
 
 /// The rows of the root are the records of the file: its keys are fields, kept by frequency (#200). A merged table
@@ -709,6 +713,31 @@ mod tests {
         apply_wide_table_strategies(&mut schemas, &stats, &make_config());
         let after: Vec<String> = schemas.iter().map(|s| format!("{s:?}")).collect();
         assert_eq!(before, after);
+    }
+
+    /// #264: the table of a ranked list, however wide and sparse, is never split: Pass 2 writes only its columns.
+    #[test]
+    fn the_table_of_a_ranked_list_is_never_split() {
+        let mut t = TableSchema::new("t_ing".to_string(), vec!["t_ing".to_string()], 1);
+        t.parent_table = Some("t".to_string());
+        t.row_count = 100;
+        t.columns
+            .push(ColumnSchema::generated("j2s_id", PgType::Uuid));
+        let keys = ["a", "b", "c", "d"];
+        t.columns.extend(
+            keys.iter()
+                .map(|k| ColumnSchema::data(k, PgType::Text, false)),
+        );
+        t.rank_keys = vec![crate::schema::table_schema::RankKeys {
+            rank: 1,
+            keys: keys.iter().map(|k| Some(format!("{k}1"))).collect(),
+        }];
+        let stats: Vec<ColumnStats> = keys.iter().map(|k| counted("t_ing", k, 1)).collect();
+        let mut schemas = vec![t];
+        apply_wide_table_strategies(&mut schemas, &stats, &make_config());
+        assert_eq!(schemas.len(), 1);
+        assert_eq!(schemas[0].inferred_strategy, InferredStrategy::Columns);
+        assert_eq!(schemas[0].data_columns().count(), 4);
     }
 
     /// The same table without `merged_from` (a snapshot saved before #137) stays whole: its name holds the statistics

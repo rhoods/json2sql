@@ -362,7 +362,8 @@ famille. Une famille dont les nombres sont des valeurs (années, codes) n'est pa
 **Régler.** `--no-ranked-lists` (ou la case « Ranked lists » de Setup) garde toutes les familles en colonnes ;
 `ranked_lists = false` dans la section d'une table du TOML garde les siennes. Une section avec `suffix_columns`,
 `prefix_columns`, `strategy` ou ses propres `column_groups` garde aussi ses colonnes : elle les nomme. La table de
-lignes est un enfant comme un autre : `strategy = "skip"` dans sa section la retire, et ses clés ne sont pas importées.
+lignes, elle, ne se règle pas dans le TOML : comme une table de groupe automatique, elle n'existe qu'après lui, et une
+section à son nom donne l'avertissement « not found ». Elle n'est ni coupée par le split ni découpée en groupes.
 
 ## `sibling` : des objets de même forme fusionnés en une table
 
