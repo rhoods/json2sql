@@ -13,7 +13,8 @@
 //! and are ready to be serialized or handed directly to Pass 2.
 //!
 //! Fonctions :
-//! - fn `emit_root_wrapper_warning` — log si format wrapper détecté.
+//! - fn `emit_root_wrapper_warning` — log si format wrapper détecté, et avertit des clés racine d'une enveloppe non
+//!   importées (#83).
 //! - fn `send_log` — envoie une ligne de log à l'IHM, s'il y en a une.
 //! - struct `Pass1Config` — tous les paramètres contrôlant un run de Pass 1.
 //! - struct `Pass1Result` — résultat de Pass 1 (schémas, stats, warnings, format détecté).
@@ -67,11 +68,25 @@ use crate::schema::table_schema::TableSchema;
 
 const PROGRESS_INTERVAL: u64 = 1_000;
 
-fn emit_root_wrapper_warning(format: &JsonFormat, progress_tx: Option<&ProgressTx>) {
+fn emit_root_wrapper_warning(
+    format: &JsonFormat,
+    left_out: &[String],
+    progress_tx: Option<&ProgressTx>,
+) {
     if let JsonFormat::RootWrapper(keys) = format {
         let msg = format!(
             "Root wrapper detected — streaming keys: [{}]",
             keys.join(", ")
+        );
+        eprintln!("{msg}");
+        send_log(progress_tx, msg);
+    }
+    if let JsonFormat::Envelope(key) = format {
+        let msg = format!(
+            "Warning: envelope detected — streaming the objects of '{key}' as the root rows; root keys not \
+             imported: [{}]. A file holding one record (a one-line JSON Lines file included) is read the same way: \
+             to import it as one record instead, wrap it in brackets ([ {{...}} ])",
+            left_out.join(", ")
         );
         eprintln!("{msg}");
         send_log(progress_tx, msg);
@@ -159,7 +174,7 @@ pub fn run_before_split(
     let mut registry = SchemaRegistry::new(config.registry.clone());
     send_log(progress_tx.as_ref(), "Detecting JSON format…".to_string());
     let (mut reader, format) = JsonReader::open(path)?;
-    emit_root_wrapper_warning(&format, progress_tx.as_ref());
+    emit_root_wrapper_warning(&format, reader.left_out_keys(), progress_tx.as_ref());
     let mut sampler = RowSampler::new(total_bytes);
     let reading = Progress {
         bar: progress.as_ref(),
@@ -361,7 +376,7 @@ pub fn run_inspect(
 ) -> Result<InspectResult> {
     let mut registry = build_inspect_registry(config);
     let (mut reader, format) = JsonReader::open(path)?;
-    emit_root_wrapper_warning(&format, None);
+    emit_root_wrapper_warning(&format, reader.left_out_keys(), None);
     if let JsonFormat::RootWrapper(keys) = &format {
         if keys.len() > 1 {
             eprintln!(
@@ -534,7 +549,7 @@ fn read_and_dispatch(
 ) -> Result<(u64, Option<crate::error::J2sError>, JsonFormat)> {
     send_log(progress.tx, "Detecting JSON format…".to_string());
     let (mut reader, format) = JsonReader::open(path)?;
-    emit_root_wrapper_warning(&format, progress.tx);
+    emit_root_wrapper_warning(&format, reader.left_out_keys(), progress.tx);
     let mut sent = 0u64;
     // the row index lets the merge put the columns back in the order of the file (#90); a failed send means every
     // worker died, and their error comes out of the join

@@ -21,10 +21,11 @@ Le format est détecté automatiquement :
 |---|---|
 | `[ {...}, {...} ]` | Tableau JSON : un objet = une ligne de la table racine |
 | `{...}` puis `{...}` … | NDJSON : **un objet par ligne** (les objets indentés sur plusieurs lignes ne sont pas supportés) |
-| `{"produits": [...], "magasins": [...]}` | Conteneur : chaque clé devient une table racine. **Toutes** les valeurs doivent être des tableaux |
-| `{...}` seul (même indenté) | Un seul enregistrement |
+| `{"produits": [...], "magasins": [...]}` | Conteneur : chaque clé devient une table racine. **Toutes** les valeurs sont des tableaux d'objets (ou vides) |
+| `{"type": "FeatureCollection", "bbox": [...], "features": [...]}` | Enveloppe : **un seul** tableau d'objets à côté d'autres valeurs. Le tableau est lu en flux : ses objets sont les lignes de la table racine, nommée par `--table` (ou le nom du fichier), pas par la clé, pour que deux fichiers GeoJSON ne se retrouvent pas dans une même table `features`. Les autres clés (`type`, `bbox`, `crs`, `count`…) ne sont pas importées, et un avertissement les nomme (#83). C'est le premier élément qui dit si un tableau est un tableau d'objets |
+| `{...}` seul (même indenté), sans tableau d'objets | Un seul enregistrement, tableaux de scalaires compris (`{"id": 1, "tags": ["a"]}`) |
 
-Un objet unique qui mélange tableaux et autres valeurs (ex. `{"meta": {...}, "foods": [...]}`) est **refusé** car ambigu : conteneur ou enregistrement ? Pour l'importer comme un enregistrement, l'entourer de crochets : `[ {...} ]`.
+Un objet qui contient **plusieurs** tableaux d'objets à côté d'autres valeurs (ex. `{"meta": 1, "foods": [...], "shops": [...]}`) est **refusé** car ambigu : on ne sait pas lequel porte les lignes. Pour importer un tel objet, ou une enveloppe, comme **un seul** enregistrement, l'entourer de crochets : `[ {...} ]`. Attention : un fichier qui ne contient qu'un enregistrement (un fichier JSON Lines d'une seule ligne compris) et qui a un tableau d'objets est lu comme une enveloppe, ses autres champs laissés de côté avec l'avertissement ; les crochets le lisent comme un enregistrement.
 
 ---
 
