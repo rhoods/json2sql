@@ -24,7 +24,7 @@
 //! - fn `AutoSteps::default` — toutes les étapes actives, comme la CLI sans option.
 //! - fn `apply_confirmed_lists` — dépivote, avant les grilles et les groupes, les listes numérotées que confirme l'échantillon (#264).
 //! - fn `list_notices` — l'avis de chaque table de lignes créée, pour que l'import dise ce qu'il a dépivoté (#264).
-//! - fn `toml_list_tables` — tables dont le TOML écarte les listes numérotées : `numbered_pivots = false`, ou une forme déjà décidée.
+//! - fn `toml_list_tables` — tables dont le TOML écarte les listes numérotées : `numbered_pivot = false`, ou une forme déjà décidée.
 //! - fn `apply_confirmed_grids` — applique, avant les groupes, les grilles décidées qui s'appliquent, comme un `suffix_columns` du TOML (#243).
 //! - fn `grid_decisions` — la grille de chaque table éligible et ses signaux : une seule décision pour l'import et `--suggest`, tables pivotées comprises (#152, #249).
 //! - fn `keys_read` — les clés où chercher la grille d'une table : toutes pour une table coupée par fréquence, les siennes pour une table pivotée réduite au plancher (#249).
@@ -271,7 +271,7 @@ fn list_notices(schemas: &[TableSchema], lists: Vec<String>) -> Vec<ConfigWarnin
         .collect()
 }
 
-/// The tables the TOML keeps from the numbered lists: `numbered_pivots = false`, or a table whose shape it already decides
+/// The tables the TOML keeps from the numbered lists: `numbered_pivot = false`, or a table whose shape it already decides
 /// ([`toml_grid_tables`]), whose columns it names.
 fn toml_list_tables(config: &SchemaConfig) -> HashSet<String> {
     let mut owned = toml_grid_tables(config);
@@ -280,7 +280,7 @@ fn toml_list_tables(config: &SchemaConfig) -> HashSet<String> {
             .tables
             .iter()
             .filter(|(_, keys)| {
-                keys.get("numbered_pivots").and_then(toml::Value::as_bool) == Some(false)
+                keys.get("numbered_pivot").and_then(toml::Value::as_bool) == Some(false)
             })
             .map(|(table, _)| table.clone()),
     );

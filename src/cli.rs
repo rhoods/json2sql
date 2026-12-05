@@ -231,7 +231,7 @@ pub struct Cli {
     /// names differ only by a rank following on from 0 or 1 (`strIngredient1..20`) leaves its table for a table of
     /// rows, one per filled rank (`j2s_order` = the rank), when the Pass 1 sample confirms that the filled ranks come
     /// first. Families filled together rank by rank (`strMeasure1..20`) share the table. Numbers that are values
-    /// (`POP1950..POP2050`) stay columns. `numbered_pivots = false`, or a `suffix_columns`, `prefix_columns`, `strategy`
+    /// (`POP1950..POP2050`) stay columns. `numbered_pivot = false`, or a `suffix_columns`, `prefix_columns`, `strategy`
     /// or `column_groups` key, in the --schema-config section of a table keeps its columns.
     #[arg(long, default_value_t = false)]
     pub no_numbered_pivots: bool,

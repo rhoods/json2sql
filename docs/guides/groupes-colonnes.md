@@ -234,7 +234,7 @@ CLI : post_process_schema (pipeline.rs)
      ou column_groups = "auto" (is_auto, 217b) ; sauf tables dont le TOML a leurs propres column_groups ou {}
      (toml_group_tables)
        ├─ apply_confirmed_lists (sauf --no-numbered-pivots, #264) : numbered_pivots de chaque table encore Columns et non
-       │  fusionnée, sauf toml_list_tables (numbered_pivots = false, ou une forme décidée par le TOML), puis
+       │  fusionnée, sauf toml_list_tables (numbered_pivot = false, ou une forme décidée par le TOML), puis
        │  apply_numbered_pivots : table de lignes, membres retirés, statistiques sommées (le split ne les voit plus)
        ├─ apply_confirmed_grids (sauf --no-suffix-grids, #243) → confirmed_grids → grid_decisions (#249) : sur
        │  sample_view (group_view, une table pivotée y étant réduite au plancher), suffix_grid de chaque table eligible

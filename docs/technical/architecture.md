@@ -419,7 +419,7 @@ Sanitisation et déduplication des noms d'identifiants PostgreSQL.
 
 Parsing et application des surcharges manuelles depuis un fichier TOML.
 
-- **`SchemaConfig`** : structure parsée depuis le TOML. `tables` : une section par table (`table_name` → clés de la section : `strategy`, `suffix_columns`, `column_groups`, `numbered_pivots`, types de colonnes…, gardées en `toml::Value`) ; `group` : les groupes de fusion manuels
+- **`SchemaConfig`** : structure parsée depuis le TOML. `tables` : une section par table (`table_name` → clés de la section : `strategy`, `suffix_columns`, `column_groups`, `numbered_pivot`, types de colonnes…, gardées en `toml::Value`) ; `group` : les groupes de fusion manuels
 - **`GroupConfig`** : un groupe de fusion (`strategy`, `members`)
 - **`apply_overrides()`** : applique les surcharges sur la liste de `TableSchema` de la Pass 1, avant le split (#200)
 - **`parse_pg_type()`** : parse les chaînes de type (`INTEGER`, `BIGINT`, `VARCHAR(255)`, etc.)

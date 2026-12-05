@@ -106,7 +106,7 @@ enum Locked {
     Group,
     /// A table the split makes from its parent (`_wide` companion).
     Split,
-    /// The table of rows of a numbered list (#264), set from Setup (Numbered pivots) or `numbered_pivots` in its parent's
+    /// The table of rows of a numbered list (#264), set from Setup (Numbered pivots) or `numbered_pivot` in its parent's
     /// section.
     Numbered,
 }
@@ -1018,7 +1018,7 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
                                     p { style: "font-size:var(--fs-sm);color:var(--fg-3);line-height:1.6;",
                                         "Numbered list of "
                                         span { style: "font-family:'JetBrains Mono',monospace;color:var(--fg-2);", "{group_parent}" }
-                                        ": its numbered columns, one row per filled rank. Turn it off in Setup (Numbered pivots) or with numbered_pivots = false in the section of that table."
+                                        ": its numbered columns, one row per filled rank. Turn it off in Setup (Numbered pivots) or with numbered_pivot = false in the section of that table."
                                     }
                                 } else if is_split_row {
                                     // ── Companion of a split (#217): read-only ──

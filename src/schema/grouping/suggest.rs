@@ -172,7 +172,7 @@ fn lists_markdown(schemas: &[TableSchema], lists: &[String]) -> String {
         return String::new();
     }
     format!(
-        "\n## Numbered pivots\n\nApplied by the import before the groups (`--no-numbered-pivots`, or `numbered_pivots = false` in a \
+        "\n## Numbered pivots\n\nApplied by the import before the groups (`--no-numbered-pivots`, or `numbered_pivot = false` in a \
          table section, keeps the columns):\n\n{}\n",
         lines.join("\n")
     )

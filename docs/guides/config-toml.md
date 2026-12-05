@@ -147,7 +147,7 @@ Ce que chaque avertissement laisse de côté. Tous sont des avertissements : rie
 |---|---|---|
 | `UnknownTable` | une section `[t]` dont le nom n'est pas une table du schéma (nom PostgreSQL, tronqué) | toute la section |
 | `UnknownColumn` | une clé non réservée qui n'est pas une colonne | cette clé |
-| `UnknownType` | une chaîne que `parse_pg_type` ne reconnaît pas (dont `JSONB`), ou une valeur qui n'est pas une chaîne (`age = 5`, une section `[t.columns]`, #131) ; aussi `numbered_pivots` qui n'est pas un booléen (#264) | ce type (la clé `numbered_pivots`) |
+| `UnknownType` | une chaîne que `parse_pg_type` ne reconnaît pas (dont `JSONB`), ou une valeur qui n'est pas une chaîne (`age = 5`, une section `[t.columns]`, #131) ; aussi `numbered_pivot` qui n'est pas un booléen (#264) | ce type (la clé `numbered_pivot`) |
 | `UnknownStrategy` | une valeur de `strategy` inconnue, dont `ignore` | la stratégie |
 | `RemovedStrategy` | `strategy = "normalize_dynamic_keys"`, retirée (#200) : la fusion `sibling` automatique fait le même travail | la stratégie |
 | `UnknownGroupStrategy` | `[group.g]` avec une autre stratégie que `keyed_pivot` | le groupe |
@@ -207,7 +207,7 @@ CLI : run_pipeline
     │     └─ exclude_absorbed_children
     └─ split_with_group_columns → split_with_groups (grouping/auto.rs, partagé avec l'IHM) : les listes
                             numérotées confirmées (apply_confirmed_lists, par défaut sauf --no-numbered-pivots, #264 ;
-                            jamais une table dont la section a numbered_pivots = false, ou une forme décidée par le
+                            jamais une table dont la section a numbered_pivot = false, ou une forme décidée par le
                             TOML), puis les grilles de suffixes confirmées (apply_confirmed_grids → grid_decisions, par défaut sauf
                             --no-suffix-grids, #243, #249 ; jamais si la grille laisse une table large :
                             une SchemaConfig de suffix_columns passée à apply_config, sauf les tables dont la section
@@ -300,7 +300,7 @@ IHM : Pass 1 (AnalysisScreen : run_before_split) ou Load (setup.rs : persistence
   `UnknownType`, comme `age = 5`, sans rien changer (#131). Restent ignorés sans avertissement : un `max_depth` hors
   de 0..255 (remplacé par 1), un `suffix_columns` sans chaîne.
 - **Des noms réservés.** `strategy`, `suffix_columns`, `prefix_columns`, `id_column`, `prefix`, `max_depth`,
-  `column_groups` et `numbered_pivots` (#264) sont des clés de la table : une colonne qui porte un de ces noms ne peut pas être typée. Une table nommée `group` ne peut pas
+  `column_groups` et `numbered_pivot` (#264) sont des clés de la table : une colonne qui porte un de ces noms ne peut pas être typée. Une table nommée `group` ne peut pas
   être configurée : `[group]` est lu comme les groupes de fusion (erreur de lecture du TOML, vérifié). De même
   `snapshot` (217b), lu comme le chemin du snapshot.
 - **`strategy = "ignore"` n'existe pas** : il donne `UnknownStrategy` (vérifié). Skip s'écrit `skip` dans le TOML

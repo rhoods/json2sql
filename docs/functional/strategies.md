@@ -360,12 +360,12 @@ famille. Une famille dont les nombres sont des valeurs (années, codes) n'est pa
 `--suggest` la signale.
 
 **Régler.** `--no-numbered-pivots` (ou la case « Numbered pivots » de Setup) garde toutes les familles en colonnes ;
-`numbered_pivots = false` dans la section d'une table du TOML garde les siennes. Une section avec `suffix_columns`,
+`numbered_pivot = false` dans la section d'une table du TOML garde les siennes. Une section avec `suffix_columns`,
 `prefix_columns`, `strategy` ou ses propres `column_groups` garde aussi ses colonnes : elle les nomme. La table de
 lignes, elle, ne se règle pas dans le TOML : comme une table de groupe automatique, elle n'existe qu'après lui, et une
 section à son nom donne l'avertissement « not found » ; l'écran Stratégie de l'IHM la montre en lecture seule. Elle
 n'est ni coupée par le split ni découpée en groupes. L'import écrit une ligne par table de lignes créée
-(`numbered-pivots: numbered list of 'meals' taken out into 'meals_stringredient'…`). Une valeur de `numbered_pivots` qui n'est
+(`numbered-pivots: numbered list of 'meals' taken out into 'meals_stringredient'…`). Une valeur de `numbered_pivot` qui n'est
 pas un booléen (`"false"`) est signalée et ignorée.
 
 ## `sibling` : des objets de même forme fusionnés en une table
