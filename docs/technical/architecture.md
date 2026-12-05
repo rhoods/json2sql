@@ -120,7 +120,7 @@ Couche d'accès PostgreSQL.
 
 La DDL est séparée en deux temps : **création de tables sans contraintes** (avant le chargement) + **ajout des contraintes** (après le chargement). Cela permet de charger en parallèle sans conflit de FK.
 
-- **`create_tables_no_constraints()`** : crée toutes les tables sans PK ni FK (`IF NOT EXISTS`). Si `drop_existing = true`, supprime d'abord en CASCADE. À appeler avant `pass2::runner::run()`, et après `pass2::runner::check_root_table()`, qui refuse une table racine absente du schéma avant tout `DROP`.
+- **`create_tables_no_constraints()`** : crée toutes les tables sans PK ni FK (`IF NOT EXISTS`). Si `drop_existing = true`, supprime d'abord en CASCADE. À appeler avant `pass2::runner::run()`, et après `pass2::runner::check_before_ddl()`, qui refuse avant tout `DROP` ce sur quoi la Pass 2 échouerait (table racine absente du schéma, entrée illisible, `parallel = 0`, dossier d'anomalies impossible à créer).
 - **`generate_create_table_no_constraints()`** : génère le SQL `CREATE TABLE IF NOT EXISTS` sans contraintes pour un schéma.
 - **`generate_add_pk_sql()`** : génère l'`ALTER TABLE … ADD CONSTRAINT … PRIMARY KEY` pour un schéma.
 - **`generate_add_fk_sql()`** : génère l'`ALTER TABLE … ADD CONSTRAINT … FOREIGN KEY … NOT VALID` pour un schéma enfant (instantané, les lignes ne sont pas encore vérifiées). Retourne `None` pour les tables racines.

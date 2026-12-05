@@ -6,7 +6,7 @@
 //!
 //! Fonctions :
 //! - struct `PipelineConfig` — tous les paramètres résolus d'un import complet json2sql.
-//! - fn `run_pipeline` — enchaîne stdin → Pass 1 → overrides → dry-run ou table racine vérifiée → DB → Pass 2 → rapport.
+//! - fn `run_pipeline` — enchaîne stdin → Pass 1 → overrides → dry-run ou vérifications d'avant DDL → DB → Pass 2 → rapport.
 //!
 //! Pass 2 :
 //! - fn `pass2_config` — la config de Pass 2 tirée de la ligne de commande et du format détecté en Pass 1.
@@ -153,7 +153,7 @@ pub async fn run_pipeline(mut cfg: PipelineConfig) -> Result<()> {
     })?;
     let mut pass2_cfg = pass2_config(&pass1, &cfg);
     // Before any DDL: a wrong --table must not drop the existing tables (--drop-existing).
-    pass2_cfg.hint_format = Some(crate::pass2::runner::check_root_table(
+    pass2_cfg.hint_format = Some(crate::pass2::runner::check_before_ddl(
         &input_path,
         &pass1.schemas,
         &pass2_cfg,

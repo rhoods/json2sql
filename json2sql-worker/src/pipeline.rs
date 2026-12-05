@@ -2,7 +2,7 @@
 //!
 //! Fonctions :
 //! - fn `build_pg_url` — construit l'URL `postgres://` (composants percent-encodés, host IPv6 entre crochets).
-//! - fn `run_pipeline` — orchestre table racine vérifiée (`check_root_table`, avant tout DDL) → connexion (timeout 10s) → `create_tables_no_constraints` → Pass 2, vérifie `cancel` entre chaque étape, relaie les `ProgressEvent` vers `ImportSummary` via un channel, retourne un `WorkerResult` (jamais de panic), `Cancelled` si l'arrêt vient de `cancel` (#119).
+//! - fn `run_pipeline` — orchestre les vérifications d'avant DDL (`check_before_ddl` : table racine, entrée, `parallel`, dossier d'anomalies) → connexion (timeout 10s) → `create_tables_no_constraints` → Pass 2, vérifie `cancel` entre chaque étape, relaie les `ProgressEvent` vers `ImportSummary` via un channel, retourne un `WorkerResult` (jamais de panic), `Cancelled` si l'arrêt vient de `cancel` (#119).
 
 use std::sync::Arc;
 
@@ -70,7 +70,7 @@ pub async fn run_pipeline(
         let mut pass2_cfg = cfg.clone().into_pass2_config();
         // Before any DDL: a wrong root table must not drop the existing tables (drop_existing).
         let format =
-            json2sql::pass2::runner::check_root_table(&cfg.source_file, &cfg.schemas, &pass2_cfg)
+            json2sql::pass2::runner::check_before_ddl(&cfg.source_file, &cfg.schemas, &pass2_cfg)
                 .map_err(|e| e.to_string())?;
         pass2_cfg.hint_format = Some(format);
 
@@ -223,6 +223,11 @@ mod tests {
         assert!(!summary.lock().await.is_done());
     }
 
+    /// A file that exists, for the check before the DDL: its format is given, so it is only opened.
+    fn readable_input() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml")
+    }
+
     /// A server that refuses the connection gives an error result, never a panic.
     #[tokio::test]
     async fn run_pipeline_with_no_server_returns_an_error_result() {
@@ -237,6 +242,7 @@ mod tests {
                 0,
             )],
             hint_format: Some(JsonFormat::Lines),
+            source_file: readable_input(),
             ..base_cfg()
         };
         let summary = Arc::new(Mutex::new(ImportSummary::new()));
@@ -244,7 +250,7 @@ mod tests {
         assert_eq!(r.status, WorkerStatus::Error);
         assert!(r
             .message
-            .is_some_and(|m| m != "cancelled" && !m.contains("Root table")));
+            .is_some_and(|m| m != "cancelled" && !m.contains("Root table") && !m.contains("I/O")));
     }
 
     /// A root table missing from the schemas fails before connecting, so before any DDL
@@ -261,6 +267,7 @@ mod tests {
                 0,
             )],
             hint_format: Some(JsonFormat::Lines),
+            source_file: readable_input(),
             ..base_cfg()
         };
         let summary = Arc::new(Mutex::new(ImportSummary::new()));

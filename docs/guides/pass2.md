@@ -22,7 +22,7 @@ symbols:
   - apply_user_overrides
   - remove_skipped
   - run_interruptible
-  - check_root_table
+  - check_before_ddl
   - load_and_constrain
   - run_pass2
   - run_pipeline
@@ -223,8 +223,9 @@ se partager, et les PK/FK ne sont posées qu'à la fin.
   le texte `\u0000` devient `\\u0000` dans le JSON, où une recherche de `\u0000` la prendrait à tort pour un octet nul.
 - **La stratégie lue est `TableSchema::effective_strategy`**, pas `inferred_strategy` (voir la fiche des stratégies).
 - **Deux points d'entrée.** La CLI (`run_pass2`) et le worker de l'IHM (`run_pipeline` de `json2sql-worker`) appellent
-  tous deux `run_interruptible`, chacun après son propre DDL, lui-même précédé de `check_root_table` (table racine
-  trouvée dans le schéma, sinon échec avant tout `DROP`). Un changement d'appel se fait dans les deux.
+  tous deux `run_interruptible`, chacun après son propre DDL, lui-même précédé de `check_before_ddl` (table racine
+  dans le schéma, entrée lisible, `parallel`, dossier d'anomalies : sinon échec avant tout `DROP`). Un changement
+  d'appel se fait dans les deux, et une nouvelle cause d'échec de la Pass 2 se vérifie dans `check_before_ddl`.
 - **Les tests PostgreSQL passent au vert sans base.** Sans `TEST_DATABASE_URL`, ils affichent `[SKIP]` : un run vert
   n'a alors pas testé le `COPY`, le flusher ni les contraintes.
 
