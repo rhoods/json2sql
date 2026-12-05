@@ -53,7 +53,7 @@ fn base_config(root: &str, input: &str) -> PipelineConfig {
         tune_wal: false,
         group_columns: false,
         suffix_grids: false,
-        ranked_lists: false,
+        numbered_pivots: false,
     }
 }
 
@@ -149,15 +149,15 @@ async fn tables_like(client: &tokio_postgres::Client, schema: &str, prefix: &str
 /// one row per filled rank (115 over 30 rows), the rank in `j2s_order`, the ingredient and the quantity of the same
 /// rank on the same row. With 4 workers the same.
 #[tokio::test]
-async fn test_pipeline_ranked_list_becomes_a_table_of_rows() {
+async fn test_pipeline_numbered_list_becomes_a_table_of_rows() {
     for workers in [1, 4] {
         common::with_schema_url(|client, schema, url| async move {
             let config = PipelineConfig {
                 db_url: Some(url),
                 pg_schema: schema.clone(),
                 num_workers: workers,
-                ranked_lists: true,
-                ..base_config("dishes", "ranked_lists.jsonl")
+                numbered_pivots: true,
+                ..base_config("dishes", "numbered_pivots.jsonl")
             };
             let result = run_pipeline(config).await;
             assert!(result.is_ok(), "pipeline should succeed: {result:?}");
@@ -191,15 +191,15 @@ async fn test_pipeline_ranked_list_becomes_a_table_of_rows() {
     }
 }
 
-/// #264: a ranked list in a child object leaves the child for a table of rows under it.
+/// #264: a numbered list in a child object leaves the child for a table of rows under it.
 #[tokio::test]
-async fn test_pipeline_ranked_list_in_a_child_object() {
+async fn test_pipeline_numbered_list_in_a_child_object() {
     common::with_schema_url(|client, schema, url| async move {
         let config = PipelineConfig {
             db_url: Some(url),
             pg_schema: schema.clone(),
-            ranked_lists: true,
-            ..base_config("dishes", "ranked_lists_child.jsonl")
+            numbered_pivots: true,
+            ..base_config("dishes", "numbered_pivots_child.jsonl")
         };
         let result = run_pipeline(config).await;
         assert!(result.is_ok(), "pipeline should succeed: {result:?}");
@@ -218,14 +218,14 @@ async fn test_pipeline_ranked_list_in_a_child_object() {
 /// #264: under a root the split cuts by frequency, the members go to the table of rows, never to the `_wide`
 /// companion, which keeps the rare keys only.
 #[tokio::test]
-async fn test_pipeline_ranked_list_beside_a_wide_companion() {
+async fn test_pipeline_numbered_list_beside_a_wide_companion() {
     common::with_schema_url(|client, schema, url| async move {
         let config = PipelineConfig {
             db_url: Some(url),
             pg_schema: schema.clone(),
-            ranked_lists: true,
+            numbered_pivots: true,
             wide_column_threshold: 15,
-            ..base_config("dishes", "ranked_lists.jsonl")
+            ..base_config("dishes", "numbered_pivots.jsonl")
         };
         let result = run_pipeline(config).await;
         assert!(result.is_ok(), "pipeline should succeed: {result:?}");
@@ -247,17 +247,17 @@ async fn test_pipeline_ranked_list_beside_a_wide_companion() {
     .await;
 }
 
-/// #264: a table that keeps, once its ranked list is out, enough columns for the automatic groups gets both: the
+/// #264: a table that keeps, once its numbered list is out, enough columns for the automatic groups gets both: the
 /// members go to the table of rows only, never to a group, and the groups take the rest.
 #[tokio::test]
-async fn test_pipeline_ranked_list_beside_column_groups() {
+async fn test_pipeline_numbered_list_beside_column_groups() {
     common::with_schema_url(|client, schema, url| async move {
         let config = PipelineConfig {
             db_url: Some(url),
             pg_schema: schema.clone(),
-            ranked_lists: true,
+            numbered_pivots: true,
             group_columns: true,
-            ..base_config("dishes", "ranked_lists_grouped.jsonl")
+            ..base_config("dishes", "numbered_pivots_grouped.jsonl")
         };
         let result = run_pipeline(config).await;
         assert!(result.is_ok(), "pipeline should succeed: {result:?}");

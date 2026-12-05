@@ -243,7 +243,7 @@ pub(super) fn write_group_rows<S: RowSink, A: AnomalyCollect>(
     Ok(())
 }
 
-/// Write the rows of the ranked lists taken out of `schema` (#264): for each rank of each list, one row under a new
+/// Write the rows of the numbered lists taken out of `schema` (#264): for each rank of each list, one row under a new
 /// id, child of the row just written (`row_id`), with the rank in `j2s_order`; none for a rank whose values are all
 /// empty (null, `""`, spaces: [`has_content`]) or not scalar (an object, an array, which has its own table). A
 /// filled value is written as it is, spaces included. A table of rows the path map does not have (Skip-ed) is
@@ -255,7 +255,7 @@ pub(super) fn write_ranked_rows<S: RowSink, A: AnomalyCollect>(
     obj: &serde_json::Map<String, Value>,
     row_id: Uuid,
 ) -> Result<()> {
-    for name in &schema.ranked_lists {
+    for name in &schema.numbered_pivots {
         let Some(list) = path_map.get(name.as_str()) else {
             continue;
         };
@@ -278,7 +278,7 @@ pub(super) fn write_ranked_rows<S: RowSink, A: AnomalyCollect>(
     Ok(())
 }
 
-/// One row of the table of a ranked list: a new id, `parent_id`, the `rank`, then `values` in column order.
+/// One row of the table of a numbered list: a new id, `parent_id`, the `rank`, then `values` in column order.
 fn write_rank_row<S: RowSink, A: AnomalyCollect>(
     ctx: &mut InsertCtx<'_, S, A>,
     list: &TableSchema,
@@ -562,7 +562,7 @@ const fn is_scalar(v: &Value) -> bool {
 }
 
 /// True when `key` is a column of `schema`, a column or a rare key of one of its column groups (#238), or a member of
-/// one of its ranked lists (#264): written there, not in the companion.
+/// one of its numbered lists (#264): written there, not in the companion.
 fn written_as_column(
     path_map: &HashMap<String, TableSchema>,
     schema: &TableSchema,
@@ -584,7 +584,7 @@ fn written_as_column(
             .filter_map(|g| path_map.get(g.as_str()))
             .any(in_group)
         || schema
-            .ranked_lists
+            .numbered_pivots
             .iter()
             .filter_map(|l| path_map.get(l.as_str()))
             .any(in_list)
@@ -991,9 +991,9 @@ mod tests {
         );
     }
 
-    // --- ranked lists (#264) ---
+    // --- numbered lists (#264) ---
 
-    /// `t` (`a` TEXT) whose ranked list `ing1..3` / `qty1..3` went to `t_ing` (rank keys 1, 2, 3).
+    /// `t` (`a` TEXT) whose numbered list `ing1..3` / `qty1..3` went to `t_ing` (rank keys 1, 2, 3).
     fn listed_table() -> HashMap<String, TableSchema> {
         use crate::schema::table_schema::RankKeys;
         let mut parent = TableSchema::new("t".to_string(), vec!["t".to_string()], 0);
@@ -1001,7 +1001,7 @@ mod tests {
             .columns
             .push(ColumnSchema::generated("j2s_id", PgType::Uuid));
         parent.columns.push(column("a", "a", PgType::Text));
-        parent.ranked_lists.push("t_ing".to_string());
+        parent.numbered_pivots.push("t_ing".to_string());
         let mut list = TableSchema::new("t_ing".to_string(), vec!["t_ing".to_string()], 1);
         list.parent_table = Some("t".to_string());
         list.child_kind = Some(ChildKind::ObjectArray);
@@ -1022,7 +1022,7 @@ mod tests {
     }
 
     #[test]
-    fn a_ranked_list_gets_one_row_per_filled_rank_with_its_rank_in_order() {
+    fn a_numbered_list_gets_one_row_per_filled_rank_with_its_rank_in_order() {
         let mut recorder = Recorder::default();
         let rows = write(
             &listed_table(),
@@ -1074,7 +1074,7 @@ mod tests {
     }
 
     #[test]
-    fn the_members_of_a_ranked_list_never_go_to_the_wide_companion() {
+    fn the_members_of_a_numbered_list_never_go_to_the_wide_companion() {
         let mut path_map = listed_table();
         assert!(super::written_as_column(&path_map, &path_map["t"], "qty2"));
         assert!(!super::written_as_column(&path_map, &path_map["t"], "qty4"));

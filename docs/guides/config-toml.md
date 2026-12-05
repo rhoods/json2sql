@@ -21,7 +21,7 @@ files:
   - tests/integration_overrides.rs
   - tests/fixtures/
 symbols:
-  - ranked_lists
+  - numbered_pivots
   - key_column_name
   - declared_suffixes
   - CheckedGrid::turn_if_upside_down
@@ -32,7 +32,7 @@ symbols:
   - GroupConfig
   - ConfigWarning
   - ConfigWarning::to_message
-  - RankedList
+  - NumberedList
   - apply_overrides
   - apply_overrides_complete
   - apply_config_file
@@ -147,7 +147,7 @@ Ce que chaque avertissement laisse de côté. Tous sont des avertissements : rie
 |---|---|---|
 | `UnknownTable` | une section `[t]` dont le nom n'est pas une table du schéma (nom PostgreSQL, tronqué) | toute la section |
 | `UnknownColumn` | une clé non réservée qui n'est pas une colonne | cette clé |
-| `UnknownType` | une chaîne que `parse_pg_type` ne reconnaît pas (dont `JSONB`), ou une valeur qui n'est pas une chaîne (`age = 5`, une section `[t.columns]`, #131) ; aussi `ranked_lists` qui n'est pas un booléen (#264) | ce type (la clé `ranked_lists`) |
+| `UnknownType` | une chaîne que `parse_pg_type` ne reconnaît pas (dont `JSONB`), ou une valeur qui n'est pas une chaîne (`age = 5`, une section `[t.columns]`, #131) ; aussi `numbered_pivots` qui n'est pas un booléen (#264) | ce type (la clé `numbered_pivots`) |
 | `UnknownStrategy` | une valeur de `strategy` inconnue, dont `ignore` | la stratégie |
 | `RemovedStrategy` | `strategy = "normalize_dynamic_keys"`, retirée (#200) : la fusion `sibling` automatique fait le même travail | la stratégie |
 | `UnknownGroupStrategy` | `[group.g]` avec une autre stratégie que `keyed_pivot` | le groupe |
@@ -171,7 +171,7 @@ Ce que chaque avertissement laisse de côté. Tous sont des avertissements : rie
 | `ColumnGroupTooManyKeys` | groupes automatiques d'une table qui a plus de 2 000 clés au-dessus de `--group-floor` (#238) | les groupes de la table (le split seul la coupe) |
 | `ColumnGroupFusionUnconfirmed` | groupes automatiques (`--group-columns`, case de l'IHM, `"auto"`) d'une table sans signaux de données (pas d'échantillon de la Pass 1, colonnes changées depuis) dont une fusion restait à confirmer (#155) | la fusion (la table est groupée par ses noms seuls) |
 | `FlattenRefused` | `strategy = "flatten"` sur la racine, un tableau d'objets, une table qui n'est pas en `Columns` (Pivot, Jsonb, `AutoSplit`…), ou qui a des tables, des routes ou des colonnes aplaties à elle (#170) | le flatten (la table reste telle quelle) |
-| `RankedList` | pas un problème, un avis : une liste numérotée confirmée sortie de sa table vers une table de lignes (#264) ; la CLI l'affiche en `ranked-lists:` | rien |
+| `NumberedList` | pas un problème, un avis : une liste numérotée confirmée sortie de sa table vers une table de lignes (#264) ; la CLI l'affiche en `numbered-pivots:` | rien |
 
 Les overrides de stratégie, qui les pose et ce qu'en fait `apply_single_user_override` (chemin IHM et snapshot) :
 
@@ -206,8 +206,8 @@ CLI : run_pipeline
     │     ├─ apply_column_groups (column_groups)
     │     └─ exclude_absorbed_children
     └─ split_with_group_columns → split_with_groups (grouping/auto.rs, partagé avec l'IHM) : les listes
-                            numérotées confirmées (apply_confirmed_lists, par défaut sauf --no-ranked-lists, #264 ;
-                            jamais une table dont la section a ranked_lists = false, ou une forme décidée par le
+                            numérotées confirmées (apply_confirmed_lists, par défaut sauf --no-numbered-pivots, #264 ;
+                            jamais une table dont la section a numbered_pivots = false, ou une forme décidée par le
                             TOML), puis les grilles de suffixes confirmées (apply_confirmed_grids → grid_decisions, par défaut sauf
                             --no-suffix-grids, #243, #249 ; jamais si la grille laisse une table large :
                             une SchemaConfig de suffix_columns passée à apply_config, sauf les tables dont la section
@@ -300,7 +300,7 @@ IHM : Pass 1 (AnalysisScreen : run_before_split) ou Load (setup.rs : persistence
   `UnknownType`, comme `age = 5`, sans rien changer (#131). Restent ignorés sans avertissement : un `max_depth` hors
   de 0..255 (remplacé par 1), un `suffix_columns` sans chaîne.
 - **Des noms réservés.** `strategy`, `suffix_columns`, `prefix_columns`, `id_column`, `prefix`, `max_depth`,
-  `column_groups` et `ranked_lists` (#264) sont des clés de la table : une colonne qui porte un de ces noms ne peut pas être typée. Une table nommée `group` ne peut pas
+  `column_groups` et `numbered_pivots` (#264) sont des clés de la table : une colonne qui porte un de ces noms ne peut pas être typée. Une table nommée `group` ne peut pas
   être configurée : `[group]` est lu comme les groupes de fusion (erreur de lecture du TOML, vérifié). De même
   `snapshot` (217b), lu comme le chemin du snapshot.
 - **`strategy = "ignore"` n'existe pas** : il donne `UnknownStrategy` (vérifié). Skip s'écrit `skip` dans le TOML

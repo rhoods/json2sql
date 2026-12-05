@@ -568,7 +568,7 @@ pub enum ChildKind {
     ObjectArray,
 }
 
-/// One row of the table of a ranked list (#264): its rank, written in `j2s_order`, and the JSON key of the parent
+/// One row of the table of a numbered list (#264): its rank, written in `j2s_order`, and the JSON key of the parent
 /// object each data column reads at that rank, in the order of the data columns (`None` when that family has no
 /// member at that rank).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -627,11 +627,11 @@ pub struct TableSchema {
     /// applied. Each of them lists this table as `parent_table`. Empty for a table that was not split.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub column_groups: Vec<String>,
-    /// Names of the tables of rows that hold the ranked lists taken out of this table (#264): each lists this table
+    /// Names of the tables of rows that hold the numbered lists taken out of this table (#264): each lists this table
     /// as `parent_table`. Empty for a table without one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub ranked_lists: Vec<String>,
-    /// For the table of a ranked list (#264): the JSON keys of its rows, one entry per rank, read in the object of
+    pub numbered_pivots: Vec<String>,
+    /// For the table of a numbered list (#264): the JSON keys of its rows, one entry per rank, read in the object of
     /// `parent_table`. Empty for any other table.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rank_keys: Vec<RankKeys>,
@@ -663,7 +663,7 @@ impl TableSchema {
             child_routes: HashMap::new(),
             row_count: 0,
             column_groups: Vec::new(),
-            ranked_lists: Vec::new(),
+            numbered_pivots: Vec::new(),
             rank_keys: Vec::new(),
             skipped_children: Vec::new(),
             merged_from: Vec::new(),

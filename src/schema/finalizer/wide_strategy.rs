@@ -186,7 +186,7 @@ const fn may_split(schema: &TableSchema) -> bool {
         }
         _ => false,
     };
-    // the table of a ranked list writes only its own columns, row by row (#264): a key cut out of it would be lost
+    // the table of a numbered list writes only its own columns, row by row (#264): a key cut out of it would be lost
     splittable
         && schema.toml_override().is_none()
         && schema.ui_override().is_none()
@@ -715,9 +715,9 @@ mod tests {
         assert_eq!(before, after);
     }
 
-    /// #264: the table of a ranked list, however wide and sparse, is never split: Pass 2 writes only its columns.
+    /// #264: the table of a numbered list, however wide and sparse, is never split: Pass 2 writes only its columns.
     #[test]
-    fn the_table_of_a_ranked_list_is_never_split() {
+    fn the_table_of_a_numbered_list_is_never_split() {
         let mut t = TableSchema::new("t_ing".to_string(), vec!["t_ing".to_string()], 1);
         t.parent_table = Some("t".to_string());
         t.row_count = 100;

@@ -21,7 +21,7 @@ Ce que json2sql décide seul, d'après la **structure** du JSON (#200) :
   Setup > Strategy selection.
 
 Ce que json2sql trouve d'après les **noms** des clés et que les **données** confirment, appliqué par défaut : les
-listes numérotées (`strIngredient1..20`), sorties en une table de lignes (#264 ; `--no-ranked-lists` les garde en
+listes numérotées (`strIngredient1..20`), sorties en une table de lignes (#264 ; `--no-numbered-pivots` les garde en
 colonnes, voir [plus bas](#liste-numérotée--des-colonnes-numérotées-en-lignes)), puis la grille de suffixes d'une table enfant, quand l'échantillon de la Pass 1 la confirme (#243 ; `--no-suffix-grids` la
 laisse proposée, voir [plus bas](#grille-de-suffixes-suffix_columns--des-clés-à-suffixes-en-lignes-typées)), puis les
 groupes de colonnes sur les clés qui restent (#238 ; `--no-group-columns` les coupe). `--suggest` écrit ce que les
@@ -359,13 +359,13 @@ racine par des objets (pas sous un tableau d'objets). Une colonne remontée d'un
 famille. Une famille dont les nombres sont des valeurs (années, codes) n'est pas transformée ; le rapport de
 `--suggest` la signale.
 
-**Régler.** `--no-ranked-lists` (ou la case « Ranked lists » de Setup) garde toutes les familles en colonnes ;
-`ranked_lists = false` dans la section d'une table du TOML garde les siennes. Une section avec `suffix_columns`,
+**Régler.** `--no-numbered-pivots` (ou la case « Numbered pivots » de Setup) garde toutes les familles en colonnes ;
+`numbered_pivots = false` dans la section d'une table du TOML garde les siennes. Une section avec `suffix_columns`,
 `prefix_columns`, `strategy` ou ses propres `column_groups` garde aussi ses colonnes : elle les nomme. La table de
 lignes, elle, ne se règle pas dans le TOML : comme une table de groupe automatique, elle n'existe qu'après lui, et une
 section à son nom donne l'avertissement « not found » ; l'écran Stratégie de l'IHM la montre en lecture seule. Elle
 n'est ni coupée par le split ni découpée en groupes. L'import écrit une ligne par table de lignes créée
-(`ranked-lists: ranked list of 'meals' taken out into 'meals_stringredient'…`). Une valeur de `ranked_lists` qui n'est
+(`numbered-pivots: numbered list of 'meals' taken out into 'meals_stringredient'…`). Une valeur de `numbered_pivots` qui n'est
 pas un booléen (`"false"`) est signalée et ignorée.
 
 ## `sibling` : des objets de même forme fusionnés en une table

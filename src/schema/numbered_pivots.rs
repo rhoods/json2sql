@@ -1,7 +1,7 @@
-//! Application of the ranked lists (#264) to the pre-split schema: each list leaves its table for a table of rows.
+//! Application of the numbered lists (#264) to the pre-split schema: each list leaves its table for a table of rows.
 //!
-//! A ranked list ([`RankedList`], detected by [`crate::schema::grouping::ranked`]) is taken out of its table, which
-//! keeps its other columns and lists the new table in `ranked_lists`. The table of rows is `{table}_{name}` (53 bytes
+//! A numbered list ([`NumberedList`], detected by [`crate::schema::grouping::numbered`]) is taken out of its table, which
+//! keeps its other columns and lists the new table in `numbered_pivots`. The table of rows is `{table}_{name}` (53 bytes
 //! at most, a hash when longer; `_2`, `_3`… when the name is taken), an array-of-objects child of the table: a
 //! `j2s_id`, the foreign key to the table, `j2s_order` (the rank, the number of the name: 1 for `strIngredient1`)
 //! and one column per family, whose type is that of its members widened. Its `rank_keys` say which key of the parent
@@ -12,7 +12,7 @@
 //! nothing: applying the lists again to a saved schema is a no-op.
 //!
 //! Fonctions :
-//! - fn `apply_ranked_lists` — sort chaque liste de sa table vers une table de lignes, statistiques comprises.
+//! - fn `apply_numbered_pivots` — sort chaque liste de sa table vers une table de lignes, statistiques comprises.
 //! - fn `apply_one` — sort une liste de sa table, si la table a encore tous ses membres.
 //! - fn `list_table` — la table de lignes d'une liste : colonnes générées, une colonne par famille, clés par rang.
 //! - fn `family_column` — la colonne d'une famille dans la table de lignes : type et échelle élargis de ses membres.
@@ -24,7 +24,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use crate::schema::grouping::ranked::RankedList;
+use crate::schema::grouping::numbered::NumberedList;
 use crate::schema::naming::group_table_name;
 use crate::schema::stats::ColumnStats;
 use crate::schema::table_schema::{ChildKind, ColumnSchema, NumericScale, RankKeys, TableSchema};
@@ -32,10 +32,10 @@ use crate::schema::type_tracker::{widen_pg_types, PgType};
 
 /// Takes each of `lists` out of its table into a table of rows, inserted right after it, and moves the statistics
 /// of its members to that table. Returns the names of the tables of rows created.
-pub fn apply_ranked_lists(
+pub fn apply_numbered_pivots(
     schemas: &mut Vec<TableSchema>,
     stats: &mut Vec<ColumnStats>,
-    lists: &[RankedList],
+    lists: &[NumberedList],
 ) -> Vec<String> {
     lists
         .iter()
@@ -47,7 +47,7 @@ pub fn apply_ranked_lists(
 fn apply_one(
     schemas: &mut Vec<TableSchema>,
     stats: &mut Vec<ColumnStats>,
-    list: &RankedList,
+    list: &NumberedList,
 ) -> Option<String> {
     let at = schemas.iter().position(|t| t.name == list.table)?;
     let members: BTreeSet<&str> = list
@@ -66,14 +66,14 @@ fn apply_one(
     parent
         .columns
         .retain(|c| c.is_generated || !members.contains(c.name.as_str()));
-    parent.ranked_lists.push(name.clone());
-    let offset = parent.column_groups.len() + parent.ranked_lists.len();
+    parent.numbered_pivots.push(name.clone());
+    let offset = parent.column_groups.len() + parent.numbered_pivots.len();
     schemas.insert((at + offset).min(schemas.len()), table);
     Some(name)
 }
 
 /// The table of rows of `list`, named `name`, child of `parent`.
-fn list_table(parent: &TableSchema, name: String, list: &RankedList) -> TableSchema {
+fn list_table(parent: &TableSchema, name: String, list: &NumberedList) -> TableSchema {
     let mut table = TableSchema::new(name.clone(), vec![name], parent.depth + 1);
     table.parent_table = Some(parent.name.clone());
     table.child_kind = Some(ChildKind::ObjectArray);
@@ -105,7 +105,7 @@ fn list_table(parent: &TableSchema, name: String, list: &RankedList) -> TableSch
 /// widened.
 fn family_column(
     parent: &TableSchema,
-    family: &crate::schema::grouping::ranked::RankedColumn,
+    family: &crate::schema::grouping::numbered::RankedColumn,
 ) -> ColumnSchema {
     let members: Vec<&ColumnSchema> = family
         .members
@@ -133,7 +133,7 @@ fn family_column(
 }
 
 /// The JSON key each column of `list` reads at each of its ranks, ranks in order.
-fn rank_keys(parent: &TableSchema, list: &RankedList) -> Vec<RankKeys> {
+fn rank_keys(parent: &TableSchema, list: &NumberedList) -> Vec<RankKeys> {
     let ranks: BTreeSet<i64> = list
         .columns
         .iter()
@@ -181,7 +181,7 @@ fn move_stats(
     stats: &mut Vec<ColumnStats>,
     parent: &TableSchema,
     table: &TableSchema,
-    list: &RankedList,
+    list: &NumberedList,
 ) {
     let summed = take_member_stats(stats, parent, table, list);
     let after = stats
@@ -197,7 +197,7 @@ fn take_member_stats(
     stats: &mut Vec<ColumnStats>,
     parent: &TableSchema,
     table: &TableSchema,
-    list: &RankedList,
+    list: &NumberedList,
 ) -> Vec<ColumnStats> {
     let column_of: HashMap<&str, usize> = list
         .columns
@@ -233,7 +233,7 @@ fn take_member_stats(
 #[cfg_attr(test, allow(clippy::disallowed_methods, clippy::too_many_lines))]
 mod tests {
     use super::*;
-    use crate::schema::grouping::ranked::RankedColumn;
+    use crate::schema::grouping::numbered::RankedColumn;
 
     fn column(name: &str, pg_type: PgType) -> ColumnSchema {
         ColumnSchema {
@@ -260,7 +260,7 @@ mod tests {
     }
 
     /// `meals` (strMeal, strIngredient1..3, strMeasure1..3) and the list of its two families.
-    fn meals() -> (Vec<TableSchema>, Vec<ColumnStats>, RankedList) {
+    fn meals() -> (Vec<TableSchema>, Vec<ColumnStats>, NumberedList) {
         let mut t = TableSchema::new("meals".to_string(), vec!["meals".to_string()], 0);
         t.columns
             .push(ColumnSchema::generated("j2s_id", PgType::Uuid));
@@ -288,7 +288,7 @@ mod tests {
                 .map(|r| (r, format!("{}{r}", stem.to_lowercase())))
                 .collect(),
         };
-        let list = RankedList {
+        let list = NumberedList {
             table: "meals".to_string(),
             name: "strIngredient".to_string(),
             columns: vec![family("strIngredient"), family("strMeasure")],
@@ -299,12 +299,12 @@ mod tests {
     #[test]
     fn a_list_leaves_its_table_for_a_table_of_rows() {
         let (mut schemas, mut stats, list) = meals();
-        let created = apply_ranked_lists(&mut schemas, &mut stats, &[list]);
+        let created = apply_numbered_pivots(&mut schemas, &mut stats, &[list]);
         assert_eq!(created, ["meals_stringredient"]);
         let parent = &schemas[0];
         let kept: Vec<&str> = parent.data_columns().map(|c| c.name.as_str()).collect();
         assert_eq!(kept, ["strmeal"]);
-        assert_eq!(parent.ranked_lists, ["meals_stringredient"]);
+        assert_eq!(parent.numbered_pivots, ["meals_stringredient"]);
         let rows = &schemas[1];
         assert_eq!(rows.parent_table.as_deref(), Some("meals"));
         assert_eq!(rows.child_kind, Some(ChildKind::ObjectArray));
@@ -344,7 +344,7 @@ mod tests {
     #[test]
     fn the_members_statistics_become_one_per_column_of_the_table_of_rows() {
         let (mut schemas, mut stats, list) = meals();
-        apply_ranked_lists(&mut schemas, &mut stats, &[list]);
+        apply_numbered_pivots(&mut schemas, &mut stats, &[list]);
         let shape: Vec<(&str, &str, u64)> = stats
             .iter()
             .map(|s| {
@@ -368,10 +368,10 @@ mod tests {
     #[test]
     fn applying_again_changes_nothing() {
         let (mut schemas, mut stats, list) = meals();
-        apply_ranked_lists(&mut schemas, &mut stats, std::slice::from_ref(&list));
+        apply_numbered_pivots(&mut schemas, &mut stats, std::slice::from_ref(&list));
         let (tables, count) = (schemas.len(), stats.len());
         assert_eq!(
-            apply_ranked_lists(&mut schemas, &mut stats, &[list]),
+            apply_numbered_pivots(&mut schemas, &mut stats, &[list]),
             Vec::<String>::new()
         );
         assert_eq!((schemas.len(), stats.len()), (tables, count));
@@ -385,7 +385,7 @@ mod tests {
             vec!["x".to_string()],
             0,
         ));
-        let created = apply_ranked_lists(&mut schemas, &mut stats, &[list]);
+        let created = apply_numbered_pivots(&mut schemas, &mut stats, &[list]);
         assert_eq!(created, ["meals_stringredient_2"]);
     }
 }

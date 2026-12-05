@@ -5,7 +5,7 @@ verified_at: 7e65096
 files:
   - src/schema/grouping/
   - src/schema/column_groups.rs
-  - src/schema/ranked_lists.rs
+  - src/schema/numbered_pivots.rs
   - src/schema/persistence.rs
   - src/schema/naming.rs
   - src/schema/config.rs
@@ -23,8 +23,8 @@ files:
   - tests/column_groups/mod.rs
   - tests/tc_column_groups.rs
 symbols:
-  - ranked_lists
-  - RankedList
+  - numbered_pivots
+  - NumberedList
   - RankedColumn
   - split_rank
   - fills_in_order
@@ -32,7 +32,7 @@ symbols:
   - MIN_EVIDENCE_ROWS
   - numbered_families
   - apply_confirmed_lists
-  - apply_ranked_lists
+  - apply_numbered_pivots
   - toml_list_tables
   - AutoSteps
   - has_content
@@ -182,7 +182,7 @@ fait deux choses :
 
 - **proposer** (`--suggest`, #78) : un TOML `column_groups` et un rapport, sans toucher la base ;
 - **appliquer** : `apply_column_groups` lit un TOML `column_groups` ; `split_with_groups` sort d'abord les listes
-  numérotées que l'échantillon confirme (`apply_confirmed_lists`, #264, `--no-ranked-lists` pour les garder), puis
+  numérotées que l'échantillon confirme (`apply_confirmed_lists`, #264, `--no-numbered-pivots` pour les garder), puis
   applique les grilles de suffixes que l'échantillon confirme (`apply_confirmed_grids`, #243, `--no-suffix-grids` pour les couper), puis les groupes
   confirmés que la zone propose elle-même, actifs par défaut depuis #238 (`--no-group-columns`, case « Column
   groups » de l'IHM pour les couper, #91), en passant par le même `apply_column_groups`, **avant** le split.
@@ -201,7 +201,7 @@ plusieurs familles n'est confirmé que si un **signal de données** (tableau ci-
 | Découpe des noms | `normalize` (`names.rs`) | non |
 | Sorties de `--suggest` | `to_toml`, `to_markdown` (`render.rs`) | non |
 | Grille proposée par `--suggest` : suffixes alternatifs, grille à l'envers (#199) | `split_alternatives`, `ASPECT_MIN_OVERLAP`, `CheckedGrid::turn_if_upside_down` (`suffixes.rs`), appelés par `suffix_grid` (`suggest.rs`) | non |
-| Liste numérotée sortie en table de lignes (#264) | détection : `ranked_lists`, `split_rank`, `fills_in_order`, `pairs_with`, `MIN_EVIDENCE_ROWS` (`ranked.rs`), sur les familles de `numbered_families` (`names.rs`) ; application : `apply_ranked_lists` (`ranked_lists.rs`), appelée par `apply_confirmed_lists`, sauf `toml_list_tables` (`auto.rs`) ; Pass 2 : `write_ranked_rows`, `written_as_column` (`insert.rs`) | non |
+| Liste numérotée sortie en table de lignes (#264) | détection : `numbered_pivots`, `split_rank`, `fills_in_order`, `pairs_with`, `MIN_EVIDENCE_ROWS` (`numbered.rs`), sur les familles de `numbered_families` (`names.rs`) ; application : `apply_numbered_pivots` (`numbered_pivots.rs`), appelée par `apply_confirmed_lists`, sauf `toml_list_tables` (`auto.rs`) ; Pass 2 : `write_ranked_rows`, `written_as_column` (`insert.rs`) | non |
 | Grille appliquée seule avant les groupes (#243, #249) | `CheckedGrid::confirm_repeated`, `MIN_REPEATED_BASES` (`suffixes.rs`) ; `grid_decisions`, `rest_fits`, `keys_read`, `apply_confirmed_grids`, `toml_grid_tables` (`auto.rs`) | non |
 | Règles d'un groupe appliqué | `apply_column_groups`, `judge`, `check_group`, `forbid_emptying`, `MIN_GROUP_COLUMNS` | non |
 | Nom des tables de groupe | `group_table_name` (`naming.rs`), `avoid_taken_names` | non |
@@ -233,9 +233,9 @@ CLI : post_process_schema (pipeline.rs)
      par défaut (sauf --no-group-columns ; IHM : la case de Setup), tables cochées dans un ancien snapshot de l'IHM,
      ou column_groups = "auto" (is_auto, 217b) ; sauf tables dont le TOML a leurs propres column_groups ou {}
      (toml_group_tables)
-       ├─ apply_confirmed_lists (sauf --no-ranked-lists, #264) : ranked_lists de chaque table encore Columns et non
-       │  fusionnée, sauf toml_list_tables (ranked_lists = false, ou une forme décidée par le TOML), puis
-       │  apply_ranked_lists : table de lignes, membres retirés, statistiques sommées (le split ne les voit plus)
+       ├─ apply_confirmed_lists (sauf --no-numbered-pivots, #264) : numbered_pivots de chaque table encore Columns et non
+       │  fusionnée, sauf toml_list_tables (numbered_pivots = false, ou une forme décidée par le TOML), puis
+       │  apply_numbered_pivots : table de lignes, membres retirés, statistiques sommées (le split ne les voit plus)
        ├─ apply_confirmed_grids (sauf --no-suffix-grids, #243) → confirmed_grids → grid_decisions (#249) : sur
        │  sample_view (group_view, une table pivotée y étant réduite au plancher), suffix_grid de chaque table eligible
        │  d'avant le split encore Columns, avec ses signaux (keys_read : ses propres clés pour une table réduite) ; une
@@ -255,7 +255,7 @@ CLI : post_process_schema (pipeline.rs)
 
 --suggest : suggest_groups → finalized_schema (sans le split) → suggest (suggest.rs), avec l'échantillon de la
   Pass 1 (aucun pour --limit 0), sans relire le fichier (#152)
-  ├─ take_out_lists (sauf --no-ranked-lists, #264) : sur une copie, comme l'import ; lists_markdown les liste dans le
+  ├─ take_out_lists (sauf --no-numbered-pivots, #264) : sur une copie, comme l'import ; lists_markdown les liste dans le
   │  rapport, qui n'a que cette section si plus aucune table n'est eligible
   ├─ grid_decisions (auto.rs, la même décision que l'import, #249) : la grille de chaque table eligible et ses
   │  signaux ; les tables sans échantillon y sont lues aux noms seuls, pour le rapport

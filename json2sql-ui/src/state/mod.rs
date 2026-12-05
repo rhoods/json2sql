@@ -211,14 +211,14 @@ pub struct Derived {
 pub const fn auto_steps(project: &ProjectState) -> json2sql::schema::grouping::auto::AutoSteps {
     json2sql::schema::grouping::auto::AutoSteps {
         suffix_grids: project.suffix_grids,
-        ranked_lists: project.ranked_lists,
+        numbered_pivots: project.numbered_pivots,
     }
 }
 
 /// The Pass 1 schema (before the TOML and the split), then the TOML of the project, then the automatic column groups
 /// (`all_groups`: the Setup switch, like `--group-columns`; before them the suffix grids the sample confirms, when
-/// `steps.suffix_grids`, like `--no-suffix-grids` off, #243, and before those the ranked lists, when
-/// `steps.ranked_lists`, #264), then the split: the order of the CLI (#200, #217, #238). Works on
+/// `steps.suffix_grids`, like `--no-suffix-grids` off, #243, and before those the numbered lists, when
+/// `steps.numbered_pivots`, #264), then the split: the order of the CLI (#200, #217, #238). Works on
 /// clones, so that the Pass 1 stays as it is and deriving again gives the same result. The
 /// split runs even when the TOML does not apply, so that the Pass 1 is never lost.
 pub fn derive(
@@ -423,8 +423,8 @@ pub struct ProjectState {
     pub group_columns: bool,
     /// Apply the suffix grids the Pass 1 sample confirms before the groups (#243, CLI `--no-suffix-grids` off).
     pub suffix_grids: bool,
-    /// Take the ranked lists the Pass 1 sample confirms out into tables of rows (#264, CLI `--no-ranked-lists` off).
-    pub ranked_lists: bool,
+    /// Take the numbered lists the Pass 1 sample confirms out into tables of rows (#264, CLI `--no-numbered-pivots` off).
+    pub numbered_pivots: bool,
 }
 
 impl Default for ProjectState {
@@ -452,7 +452,7 @@ impl Default for ProjectState {
             tune_wal: false,
             group_columns: true,
             suffix_grids: true,
-            ranked_lists: true,
+            numbered_pivots: true,
         }
     }
 }
@@ -1083,7 +1083,7 @@ mod tests {
             false,
             json2sql::schema::grouping::auto::AutoSteps {
                 suffix_grids: false,
-                ranked_lists: false,
+                numbered_pivots: false,
             },
         )
     }
@@ -1242,7 +1242,7 @@ mod tests {
             false,
             json2sql::schema::grouping::auto::AutoSteps {
                 suffix_grids: false,
-                ranked_lists: false,
+                numbered_pivots: false,
             },
         );
         assert_eq!(s.schema.set_derived(d), None);

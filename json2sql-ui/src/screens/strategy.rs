@@ -106,9 +106,9 @@ enum Locked {
     Group,
     /// A table the split makes from its parent (`_wide` companion).
     Split,
-    /// The table of rows of a ranked list (#264), set from Setup (Ranked lists) or `ranked_lists` in its parent's
+    /// The table of rows of a numbered list (#264), set from Setup (Numbered pivots) or `numbered_pivots` in its parent's
     /// section.
-    Ranked,
+    Numbered,
 }
 
 /// Why `table` cannot be set: `None` for a table of the Pass 1, removed ones included (to come back on a Skip).
@@ -123,9 +123,9 @@ fn locked(table: &str, pass1: &[TableSchema], derived: &[TableSchema]) -> Option
         Some(Locked::Group)
     } else if derived
         .iter()
-        .any(|t| t.ranked_lists.iter().any(|l| l == table))
+        .any(|t| t.numbered_pivots.iter().any(|l| l == table))
     {
-        Some(Locked::Ranked)
+        Some(Locked::Numbered)
     } else {
         Some(Locked::Split)
     }
@@ -368,7 +368,7 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
     let lock = locked(&sel_name, &state.read().schema.pass1_schemas, &originals);
     let is_group_row = lock == Some(Locked::Group);
     let is_split_row = lock == Some(Locked::Split);
-    let is_ranked_row = lock == Some(Locked::Ranked);
+    let is_ranked_row = lock == Some(Locked::Numbered);
     let group_parent = selected_table.parent_table.clone().unwrap_or_default();
 
     // Jaccard info + derived display strings — computed only when multi-select is active.
@@ -1014,11 +1014,11 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
                                         ": a 1:1 table with the same j2s_id. Switch it from that table (Column groups)."
                                     }
                                 } else if is_ranked_row {
-                                    // ── Table of rows of a ranked list (#264): read-only ──
+                                    // ── Table of rows of a numbered list (#264): read-only ──
                                     p { style: "font-size:var(--fs-sm);color:var(--fg-3);line-height:1.6;",
-                                        "Ranked list of "
+                                        "Numbered list of "
                                         span { style: "font-family:'JetBrains Mono',monospace;color:var(--fg-2);", "{group_parent}" }
-                                        ": its numbered columns, one row per filled rank. Turn it off in Setup (Ranked lists) or with ranked_lists = false in the section of that table."
+                                        ": its numbered columns, one row per filled rank. Turn it off in Setup (Numbered pivots) or with numbered_pivots = false in the section of that table."
                                     }
                                 } else if is_split_row {
                                     // ── Companion of a split (#217): read-only ──
@@ -1277,7 +1277,7 @@ mod tests {
         let pass1 = vec![make_schema("p", None), make_schema("p_tags", Some("p"))];
         let mut p = make_schema("p", None);
         p.column_groups.push("p_kiwi".to_string());
-        p.ranked_lists.push("p_ing".to_string());
+        p.numbered_pivots.push("p_ing".to_string());
         let derived = vec![
             p,
             make_schema("p_kiwi", Some("p")),
@@ -1291,7 +1291,7 @@ mod tests {
             "removed by a Skip"
         );
         assert_eq!(locked("p_kiwi", &pass1, &derived), Some(Locked::Group));
-        assert_eq!(locked("p_ing", &pass1, &derived), Some(Locked::Ranked));
+        assert_eq!(locked("p_ing", &pass1, &derived), Some(Locked::Numbered));
         assert_eq!(locked("p_wide", &pass1, &derived), Some(Locked::Split));
     }
 

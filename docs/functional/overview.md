@@ -46,7 +46,7 @@ centaines de colonnes presque vides. json2sql les met en forme selon un principe
   fusionnés en une table, avec une colonne `key`, elle-même coupée par le split si elle est large et creuse (#137) ;
 - **les noms proposent, les données confirment** : une liste aplatie en colonnes numérotées (`strIngredient1..20`)
   devient une table de lignes, une par rang rempli, quand l'échantillon de la Pass 1 montre que les rangs se
-  remplissent dans l'ordre (#264 ; `--no-ranked-lists` les garde en colonnes). La grille de suffixes (`sugars`, `sugars_100g`, `sugars_unit`…)
+  remplissent dans l'ordre (#264 ; `--no-numbered-pivots` les garde en colonnes). La grille de suffixes (`sugars`, `sugars_100g`, `sugars_unit`…)
   d'une table enfant s'applique d'elle-même quand l'échantillon de la Pass 1 la confirme : des suffixes remplis
   ensemble, portés par au moins trois noms (#243 ; `--no-suffix-grids` la laisse proposée). Sinon `--suggest` l'écrit
   dans un TOML, que l'utilisateur valide et passe avec `--schema-config`. Les groupes de colonnes (`packaging_*`,

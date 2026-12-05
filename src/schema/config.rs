@@ -302,9 +302,9 @@ pub enum ConfigWarning {
         table: String,
         reason: String,
     },
-    /// Not a problem, a notice (#264): the ranked list of `table` the sample confirms left it for the table of rows
+    /// Not a problem, a notice (#264): the numbered list of `table` the sample confirms left it for the table of rows
     /// `list`, one row per filled rank.
-    RankedList {
+    NumberedList {
         table: String,
         list: String,
     },
@@ -370,9 +370,9 @@ impl ConfigWarning {
                 format!("schema-config: table '{table}' has both 'suffix_columns' and 'prefix_columns' set — suffix_columns is applied, prefix_columns ignored"),
             Self::FlattenRefused { table, reason } =>
                 format!("schema-config: '{table}' cannot be flattened, {reason}: it stays a table of its own"),
-            Self::RankedList { table, list } => format!(
-                "schema-config: ranked list of '{table}' taken out into '{list}', one row per filled rank \
-                 (--no-ranked-lists, or ranked_lists = false in its section, keeps the columns)"
+            Self::NumberedList { table, list } => format!(
+                "schema-config: numbered list of '{table}' taken out into '{list}', one row per filled rank \
+                 (--no-numbered-pivots, or numbered_pivots = false in its section, keeps the columns)"
             ),
         }
     }
@@ -528,7 +528,7 @@ const RESERVED_KEYS: [&str; 8] = [
     "prefix",
     "max_depth",
     "column_groups",
-    "ranked_lists",
+    "numbered_pivots",
 ];
 
 /// The `strategy` value of a table section, read once (#132): each rule below is a `match` with no default arm, so a new
@@ -934,8 +934,8 @@ fn apply_column_type_overrides(
     let mut warnings = Vec::new();
     for (col_name, value) in col_overrides {
         if RESERVED_KEYS.contains(&col_name.as_str()) {
-            // `ranked_lists` is read as a boolean only (#264): said, so that `"false"` does not do nothing unseen
-            if col_name == "ranked_lists" && !value.is_bool() {
+            // `numbered_pivots` is read as a boolean only (#264): said, so that `"false"` does not do nothing unseen
+            if col_name == "numbered_pivots" && !value.is_bool() {
                 warnings.push(ConfigWarning::UnknownType {
                     table: table_name.to_string(),
                     column: col_name.clone(),
@@ -1515,21 +1515,22 @@ mod tests {
         assert_eq!(schemas[0].columns[0].pg_type, PgType::Text);
     }
 
-    /// #264: `ranked_lists` is read as a boolean only; `"false"` is said, not silently taken for "on".
+    /// #264: `numbered_pivots` is read as a boolean only; `"false"` is said, not silently taken for "on".
     #[test]
-    fn a_ranked_lists_key_that_is_not_a_boolean_is_reported() {
+    fn a_numbered_pivots_key_that_is_not_a_boolean_is_reported() {
         let mut schemas = vec![TableSchema::new(
             "items".to_string(),
             vec!["items".to_string()],
             0,
         )];
-        let config: SchemaConfig = toml::from_str("[items]\nranked_lists = \"false\"\n").unwrap();
+        let config: SchemaConfig =
+            toml::from_str("[items]\nnumbered_pivots = \"false\"\n").unwrap();
         let warnings = apply_overrides(&mut schemas, &config).unwrap();
         assert!(
-            matches!(&warnings[..], [ConfigWarning::UnknownType { column, .. }] if column == "ranked_lists"),
+            matches!(&warnings[..], [ConfigWarning::UnknownType { column, .. }] if column == "numbered_pivots"),
             "{warnings:?}"
         );
-        let config: SchemaConfig = toml::from_str("[items]\nranked_lists = false\n").unwrap();
+        let config: SchemaConfig = toml::from_str("[items]\nnumbered_pivots = false\n").unwrap();
         let warnings = apply_overrides(&mut schemas, &config).unwrap();
         assert_eq!(warnings, []);
     }

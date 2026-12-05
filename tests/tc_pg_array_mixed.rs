@@ -44,7 +44,7 @@ fn base_config(
         tune_wal: false,
         group_columns: false,
         suffix_grids: false,
-        ranked_lists: false,
+        numbered_pivots: false,
     }
 }
 

@@ -808,22 +808,22 @@ pub fn SetupScreen(mut state: Signal<AppState>) -> Element {
                                             }
                                         }
                                     }
-                                    // Ranked lists confirmed by the sample (#264): on by default
+                                    // Numbered lists confirmed by the sample (#264): on by default
                                     {
-                                        let lists_on = state.read().project.ranked_lists;
+                                        let lists_on = state.read().project.numbered_pivots;
                                         rsx! {
                                             label { style: "display:flex;align-items:center;gap:8px;cursor:pointer;font-size:var(--fs-sm);",
                                                 input {
                                                     r#type: "checkbox",
                                                     checked: lists_on,
                                                     onchange: move |e| {
-                                                        state.write().project.ranked_lists = e.value() == "true";
+                                                        state.write().project.numbered_pivots = e.value() == "true";
                                                         crate::config::try_save(&state.read().project);
                                                         spawn(async move { let _ = crate::screens::rederive(state).await; });
                                                     },
                                                 }
-                                                span { "Ranked lists " }
-                                                span { style: "color:var(--fg-3);font-size:var(--fs-xs);", "(ranked_lists, on by default: item1..item20 as rows)" }
+                                                span { "Numbered pivots " }
+                                                span { style: "color:var(--fg-3);font-size:var(--fs-xs);", "(numbered_pivots, on by default: item1..item20 as rows)" }
                                             }
                                         }
                                     }

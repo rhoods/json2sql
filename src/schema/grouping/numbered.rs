@@ -1,7 +1,7 @@
-//! Ranked lists (#264): a family of columns whose names differ only by a rank (`strIngredient1..20`) is a list laid
+//! Numbered lists (#264): a family of columns whose names differ only by a rank (`strIngredient1..20`) is a list laid
 //! out flat, which the import turns into a table of rows, one per filled rank.
 //!
-//! A family is a ranked list when three signals agree:
+//! A family is a numbered list when three signals agree:
 //! - **the names**: the family [`numbered_families`] finds, whose names are the same once their one number is taken
 //!   out (`strIngredient7` → `strIngredient`);
 //! - **the numbers**: they follow each other from 0 or 1, each once (`1, 2, 3…`); spaced or large numbers are values,
@@ -17,8 +17,8 @@
 //! Fonctions :
 //! - const `MIN_EVIDENCE_ROWS` — lignes de l'échantillon, en partie remplies, qu'il faut pour juger une famille.
 //! - struct `RankedColumn` — une colonne d'une liste : son nom dans la table de lignes et ses membres par rang.
-//! - struct `RankedList` — une liste numérotée d'une table : son nom et ses colonnes, appariées par rang.
-//! - fn `ranked_lists` — les listes numérotées d'une table que confirme son échantillon.
+//! - struct `NumberedList` — une liste numérotée d'une table : son nom et ses colonnes, appariées par rang.
+//! - fn `numbered_pivots` — les listes numérotées d'une table que confirme son échantillon.
 //! - struct `Family` — une famille numérotée candidate : radicaux et membres par rang.
 //! - fn `candidate_families` — les familles numérotées d'une table dont les rangs se suivent depuis 0 ou 1.
 //! - fn `family_of` — la famille d'un jeu de colonnes, si leurs noms ne diffèrent que par un rang qui se suit.
@@ -43,7 +43,7 @@ const MIN_PAIRED_PERCENT: usize = 90;
 /// A rank has at most this many digits: a longer number is an identifier, not a rank.
 const MAX_RANK_DIGITS: usize = 4;
 
-/// One column of a ranked list: one family.
+/// One column of a numbered list: one family.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RankedColumn {
     /// Its name in the table of rows: the PG name of the members without their number.
@@ -54,9 +54,9 @@ pub struct RankedColumn {
     pub members: Vec<(i64, String)>,
 }
 
-/// A ranked list of a table: one or several families filled together, rank by rank.
+/// A numbered list of a table: one or several families filled together, rank by rank.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RankedList {
+pub struct NumberedList {
     /// The table the list is read from.
     pub table: String,
     /// The JSON name of its first family without the number (`strIngredient`), which names its table of rows.
@@ -71,9 +71,9 @@ struct Family {
     ranks: Vec<i64>,
 }
 
-/// The ranked lists of `table` that its sample in `samples` confirms; none without a sample.
+/// The numbered lists of `table` that its sample in `samples` confirms; none without a sample.
 #[must_use]
-pub fn ranked_lists(table: &TableSchema, samples: &[StoredSample]) -> Vec<RankedList> {
+pub fn numbered_pivots(table: &TableSchema, samples: &[StoredSample]) -> Vec<NumberedList> {
     let Some(sample) = samples.iter().find(|s| s.table == table.name) else {
         return Vec::new();
     };
@@ -207,8 +207,8 @@ fn lists_of(
     table: &str,
     confirmed: Vec<(Family, Vec<usize>)>,
     presence: &Presence,
-) -> Vec<RankedList> {
-    let mut lists: Vec<(Vec<i64>, Vec<usize>, RankedList)> = Vec::new();
+) -> Vec<NumberedList> {
+    let mut lists: Vec<(Vec<i64>, Vec<usize>, NumberedList)> = Vec::new();
     for (family, at) in confirmed {
         let joined = lists
             .iter_mut()
@@ -216,7 +216,7 @@ fn lists_of(
         if let Some((_, _, list)) = joined {
             list.columns.push(family.column);
         } else {
-            let list = RankedList {
+            let list = NumberedList {
                 table: table.to_string(),
                 name: family.column.original.clone(),
                 columns: vec![family.column],
@@ -317,7 +317,7 @@ mod tests {
     fn ingredients_and_measures_filled_in_order_make_one_list_of_two_columns() {
         let t = meal_table();
         let sample = sample_of(&t, &recipes(40, |i| 1 + i % 7));
-        let lists = ranked_lists(&t, &[sample]);
+        let lists = numbered_pivots(&t, &[sample]);
         assert_eq!(lists.len(), 1, "{lists:?}");
         let list = &lists[0];
         assert_eq!(list.name, "strIngredient");
@@ -353,7 +353,7 @@ mod tests {
                 serde_json::Value::Object(row)
             })
             .collect();
-        assert!(ranked_lists(&t, &[sample_of(&t, &rows)])
+        assert!(numbered_pivots(&t, &[sample_of(&t, &rows)])
             .iter()
             .all(|l| l.name != "strIngredient"));
     }
@@ -370,7 +370,7 @@ mod tests {
     fn a_set_always_full_proves_nothing() {
         let t = meal_table();
         let sample = sample_of(&t, &recipes(40, |_| 10));
-        assert_eq!(ranked_lists(&t, &[sample]), Vec::<RankedList>::new());
+        assert_eq!(numbered_pivots(&t, &[sample]), Vec::<NumberedList>::new());
     }
 
     #[test]
@@ -380,12 +380,15 @@ mod tests {
             &t,
             &recipes(40, |i| if i < MIN_EVIDENCE_ROWS - 1 { 3 } else { 10 }),
         );
-        assert_eq!(ranked_lists(&t, &[sample]), Vec::<RankedList>::new());
+        assert_eq!(numbered_pivots(&t, &[sample]), Vec::<NumberedList>::new());
     }
 
     #[test]
     fn no_sample_no_list() {
-        assert_eq!(ranked_lists(&meal_table(), &[]), Vec::<RankedList>::new());
+        assert_eq!(
+            numbered_pivots(&meal_table(), &[]),
+            Vec::<NumberedList>::new()
+        );
     }
 
     #[test]
@@ -409,7 +412,7 @@ mod tests {
                 serde_json::Value::Object(row)
             })
             .collect();
-        let lists = ranked_lists(&t, &[sample_of(&t, &rows)]);
+        let lists = numbered_pivots(&t, &[sample_of(&t, &rows)]);
         let shape: Vec<usize> = lists.iter().map(|l| l.columns.len()).collect();
         assert_eq!(shape, [1, 1], "{lists:?}");
     }

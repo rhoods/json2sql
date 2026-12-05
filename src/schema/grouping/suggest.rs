@@ -76,7 +76,7 @@ pub struct Suggestion {
 }
 
 /// A proposal for every eligible table of the finalized `schemas`, by the rule of the automatic groups (#152): the
-/// ranked lists the sample confirms taken out first when `steps.ranked_lists` (#264), then the suffix grids it
+/// numbered lists the sample confirms taken out first when `steps.numbered_pivots` (#264), then the suffix grids it
 /// confirms applied when `steps.suffix_grids` (as the import does, #243), then the groups of
 /// [`group_proposals`] on [`group_view`], with the Pass 1 `samples` (none: the names alone, with the reason). The
 /// TOML is not changed: every table is proposed, except those it already split. `config` tells which tables decide
@@ -84,7 +84,7 @@ pub struct Suggestion {
 /// The input is not read again.
 ///
 /// # Errors
-/// No table is eligible and no ranked list was taken out. Problems with the data signals are not errors: they turn them off, with a reason.
+/// No table is eligible and no numbered list was taken out. Problems with the data signals are not errors: they turn them off, with a reason.
 pub fn suggest(
     schemas: &[TableSchema],
     stats: &[ColumnStats],
@@ -97,7 +97,7 @@ pub fn suggest(
     let (listed, listed_stats, lists) = take_out_lists(schemas, stats, samples, config, steps);
     let (schemas, stats, grids) = (&listed[..], &listed_stats[..], steps.suffix_grids);
     let view = group_view(schemas, stats, registry);
-    // the ranked lists alone are worth a report: taking them out can leave a table too narrow to split (#264)
+    // the numbered lists alone are worth a report: taking them out can leave a table too narrow to split (#264)
     if lists.is_empty() && !schemas.iter().chain(&view).any(eligible) {
         return Err(J2sError::InvalidInput(format!(
             "no table to split: it needs a Columns or AutoSplit strategy and at least {MIN_TABLE_COLUMNS} data columns"
@@ -127,8 +127,8 @@ pub fn suggest(
     })
 }
 
-/// Copies of `schemas` and `stats` where the ranked lists the sample confirms are taken out, as the import does when
-/// `steps.ranked_lists` (#264), with the names of their tables of rows.
+/// Copies of `schemas` and `stats` where the numbered lists the sample confirms are taken out, as the import does when
+/// `steps.numbered_pivots` (#264), with the names of their tables of rows.
 fn take_out_lists(
     schemas: &[TableSchema],
     stats: &[ColumnStats],
@@ -137,7 +137,7 @@ fn take_out_lists(
     steps: AutoSteps,
 ) -> (Vec<TableSchema>, Vec<ColumnStats>, Vec<String>) {
     let (mut listed, mut listed_stats) = (schemas.to_vec(), stats.to_vec());
-    let lists = if steps.ranked_lists {
+    let lists = if steps.numbered_pivots {
         apply_confirmed_lists(&mut listed, &mut listed_stats, samples, config)
     } else {
         Vec::new()
@@ -145,7 +145,7 @@ fn take_out_lists(
     (listed, listed_stats, lists)
 }
 
-/// The ranked lists taken out into tables of rows (#264), for the report: one line per table of rows, with its
+/// The numbered lists taken out into tables of rows (#264), for the report: one line per table of rows, with its
 /// table, its columns and its ranks; nothing when there are none.
 fn lists_markdown(schemas: &[TableSchema], lists: &[String]) -> String {
     let lines: Vec<String> = lists
@@ -172,7 +172,7 @@ fn lists_markdown(schemas: &[TableSchema], lists: &[String]) -> String {
         return String::new();
     }
     format!(
-        "\n## Ranked lists\n\nApplied by the import before the groups (`--no-ranked-lists`, or `ranked_lists = false` in a \
+        "\n## Numbered pivots\n\nApplied by the import before the groups (`--no-numbered-pivots`, or `numbered_pivots = false` in a \
          table section, keeps the columns):\n\n{}\n",
         lines.join("\n")
     )
@@ -304,7 +304,7 @@ fn alternatives_left_out(
 
 /// A table that can be split (`Columns` or `AutoSplit`) with enough data columns.
 pub(super) fn eligible(schema: &TableSchema) -> bool {
-    // the table of a ranked list writes only its own columns, row by row (#264): never grouped nor gridded
+    // the table of a numbered list writes only its own columns, row by row (#264): never grouped nor gridded
     schema.takes_column_groups()
         && schema.rank_keys.is_empty()
         && schema.data_columns().count() >= MIN_TABLE_COLUMNS

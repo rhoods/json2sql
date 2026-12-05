@@ -131,9 +131,9 @@ pub struct PipelineConfig {
     /// Apply the suffix grids the Pass 1 sample confirms before the column groups (#243); off, `--suggest` only
     /// proposes them.
     pub suffix_grids: bool,
-    /// Take the ranked lists the Pass 1 sample confirms (`strIngredient1..20`) out of their tables into tables of
+    /// Take the numbered lists the Pass 1 sample confirms (`strIngredient1..20`) out of their tables into tables of
     /// rows, before the grids and the groups (#264).
-    pub ranked_lists: bool,
+    pub numbered_pivots: bool,
 }
 
 /// Run the full json2sql import pipeline.
@@ -196,7 +196,7 @@ pub fn suggest_groups(mut cfg: PipelineConfig, model: Option<&Path>) -> Result<S
         &pass1_config(&cfg).registry,
         crate::schema::grouping::auto::AutoSteps {
             suffix_grids: cfg.suffix_grids,
-            ranked_lists: cfg.ranked_lists,
+            numbered_pivots: cfg.numbered_pivots,
         },
         embedder.as_ref(),
     )
@@ -627,16 +627,16 @@ fn split_with_group_columns(pass1: &mut Pass1Result, cfg: &PipelineConfig) -> Re
         (cfg.group_columns, &pass1.group_columns),
         crate::schema::grouping::auto::AutoSteps {
             suffix_grids: cfg.suffix_grids,
-            ranked_lists: cfg.ranked_lists,
+            numbered_pivots: cfg.numbered_pivots,
         },
     );
     pass1.overflow_warnings.extend(overflow);
     for w in warnings {
         let message = w.to_message();
         let message = message.strip_prefix("schema-config: ").unwrap_or(&message);
-        // a ranked list taken out is a notice, not a problem (#264)
-        let label = if matches!(w, crate::schema::config::ConfigWarning::RankedList { .. }) {
-            "ranked-lists"
+        // a numbered list taken out is a notice, not a problem (#264)
+        let label = if matches!(w, crate::schema::config::ConfigWarning::NumberedList { .. }) {
+            "numbered-pivots"
         } else {
             "WARNING: group-columns"
         };
@@ -872,7 +872,7 @@ mod tests {
             tune_wal: false,
             group_columns: false,
             suffix_grids: false,
-            ranked_lists: false,
+            numbered_pivots: false,
         }
     }
 
