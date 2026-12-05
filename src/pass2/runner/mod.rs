@@ -12,6 +12,8 @@
 //! - fn `Pass2Timing::total_ms` — somme `streaming_ms` + `copy_ms`.
 //! - struct `Pass2Result` — résumé du résultat de Pass 2 (lignes par table, anomalies, warnings, timing).
 //! - fn `find_root_schema` — résout le schéma racine.
+//! - fn `effective_root_table` — nom de la table racine cherchée : première clé du wrapper, sinon `root_table`.
+//! - fn `check_root_table` — vérifie avant tout DDL que la table racine existe dans le schéma (sinon `--drop-existing` viderait les tables pour rien).
 //! - fn `schema_parent_map` — table enfant → table parente (ordre du drain final).
 //! - fn `build_copy_sql_map` — construit les requêtes COPY par table.
 //! - fn `build_freeze_targets` — cibles `COPY FREEZE` : tables enfants, et racine en `wal_level = minimal` (nom qualifié + requête).
@@ -38,7 +40,7 @@ use crate::db::ddl::{
 use crate::error::{J2sError, Result};
 use crate::io::progress::ProgressTracker;
 use crate::io::progress_event::{ProgressEvent, ProgressTx};
-use crate::io::reader::{file_size, JsonReader};
+use crate::io::reader::{detect_format, file_size, JsonFormat, JsonReader};
 use crate::schema::table_schema::TableSchema;
 use crate::schema::PATH_SEP;
 
@@ -85,6 +87,32 @@ fn find_root_schema(schemas: &[TableSchema], root_table: &str, sep: &str) -> Res
         .find(|s| s.path.join(sep) == root_table)
         .cloned()
         .ok_or_else(|| J2sError::Schema(format!("Root table '{root_table}' not found")))
+}
+
+/// Root table name Pass 2 looks up: for wrapper format it comes from the wrapper keys (raw, as
+/// stored in `s.path`), not from `root_table` (the filename-derived fallback).
+fn effective_root_table(format: &JsonFormat, root_table: &str) -> String {
+    match format {
+        JsonFormat::RootWrapper(keys) => {
+            keys.first().map_or(root_table, String::as_str).to_string()
+        }
+        _ => root_table.to_string(),
+    }
+}
+
+/// Checks that the root table Pass 2 will look up is in `schemas`. Call it before any DDL: with
+/// `--drop-existing`, a mismatch found only by Pass 2 would have emptied the existing tables first.
+///
+/// # Errors
+/// [`J2sError::Schema`] if the root table is missing; I/O errors of the format detection.
+pub fn check_root_table(path: &Path, schemas: &[TableSchema], config: &Pass2Config) -> Result<()> {
+    // Without a known format the file is scanned, as Pass 2 would do it anyway.
+    let format = match &config.hint_format {
+        Some(known) => known.clone(),
+        None => detect_format(path)?,
+    };
+    let root = effective_root_table(&format, &config.root_table);
+    find_root_schema(schemas, &root, &PATH_SEP.to_string()).map(drop)
 }
 
 /// Child table → parent table, used by the flusher to drain parents before children.
@@ -321,17 +349,11 @@ async fn load_and_constrain(
         }
         JsonReader::open(path)?
     };
-    // For wrapper format, root table names come from wrapper keys (raw, as stored in s.path),
-    // not from config.root_table (the filename-derived fallback).
-    let effective_root_table = if let crate::io::reader::JsonFormat::RootWrapper(ref keys) = format
-    {
-        keys.first()
-            .cloned()
-            .unwrap_or_else(|| config.root_table.clone())
-    } else {
-        config.root_table.clone()
-    };
-    let root_schema = find_root_schema(schemas, &effective_root_table, &sep)?;
+    let root_schema = find_root_schema(
+        schemas,
+        &effective_root_table(&format, &config.root_table),
+        &sep,
+    )?;
 
     // The base folder is created now, so a bad path fails before the load; each run writes in its own
     // timestamped subfolder (#71).

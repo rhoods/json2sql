@@ -86,3 +86,41 @@ async fn test_pipeline_end_to_end_basic() {
     })
     .await;
 }
+
+/// A snapshot reused under another `--table` with `--drop-existing` must fail before any DDL:
+/// the tables of the earlier import keep their rows.
+#[tokio::test]
+async fn test_schema_input_wrong_table_keeps_existing_tables() {
+    common::with_schema_url(|client, schema, url| async move {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let snap = dir.path().join("snap.json");
+        let first = PipelineConfig {
+            db_url: Some(url.clone()),
+            pg_schema: schema.clone(),
+            schema_output: Some(snap.clone()),
+            ..base_config("users", "users.json")
+        };
+        run_pipeline(first).await.expect("first import");
+
+        let second = PipelineConfig {
+            db_url: Some(url),
+            pg_schema: schema.clone(),
+            schema_input: Some(snap),
+            drop_existing: true,
+            ..base_config("users2", "users.json")
+        };
+        let err = run_pipeline(second)
+            .await
+            .expect_err("root table users2 is not in the snapshot");
+        assert!(
+            err.to_string().contains("Root table 'users2' not found"),
+            "{err}"
+        );
+        assert_eq!(
+            common::row_count(&client, &schema, "users").await,
+            3,
+            "users must be untouched"
+        );
+    })
+    .await;
+}

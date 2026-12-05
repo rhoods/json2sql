@@ -49,6 +49,7 @@ symbols:
   - parent_fk_column
   - CONNECT_TIMEOUT
   - connect_and_create_tables
+  - check_root_table
   - print_dry_run_ddl
   - create_tables_no_constraints
   - build_col_defs
@@ -155,6 +156,7 @@ vérifie que chaque variante de `PgType` a sa ligne.
 ## 2. Flux
 
 ```text
+check_root_table (CLI et worker) : table racine trouvée dans le schéma, sinon échec avant toute connexion
 CLI : connect_and_create_tables ─┐
 IHM : run_pipeline (worker)     ─┴─► create_tables_no_constraints
                                        DROP … CASCADE de toutes les tables (si --drop-existing), un seul envoi
@@ -199,6 +201,10 @@ Les deux points d'entrée (CLI et worker de l'IHM) créent les tables chacun de 
   C'est le cas d'un réimport dans une base créée avant #200 : colonne « key » au lieu de « lang_code » ou « key_id », une table
   `_wide` qui reçoit les clés rares, une ancienne table JSONB devenue split. Rien ne compare les colonnes avant le
   `COPY` : l'import échoue sur l'erreur de PostgreSQL. Documenté dans usage.md (`--drop-existing`).
+- **La table racine est vérifiée avant le `DROP`.** `check_root_table` cherche dans le schéma la table racine que
+  la Pass 2 lira (première clé d'un wrapper, sinon `--table`) avant toute connexion. Sans cette vérification, un
+  snapshot rechargé (`--schema-input`) sous un autre `--table` avec `--drop-existing` vidait les tables de l'import
+  précédent puis échouait sur « Root table … not found ». Toute nouvelle étape qui touche la base passe après elle.
 - **`DROP … CASCADE` emporte aussi les objets de l'utilisateur** qui dépendent des tables (vues, FK d'autres tables).
 - **Noms de contraintes à la limite.** Les contraintes s'appellent `pk_<table>` et `fk_<table>_parent`, construits
   par `pk_name` et `fk_name`. `NamingRegistry` limite un nom de table à `PG_TABLE_MAX_IDENT` (53) caractères :
