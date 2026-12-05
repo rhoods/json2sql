@@ -151,9 +151,13 @@ pub async fn run_pipeline(mut cfg: PipelineConfig) -> Result<()> {
                 .to_string(),
         )
     })?;
-    let pass2_cfg = pass2_config(&pass1, &cfg);
+    let mut pass2_cfg = pass2_config(&pass1, &cfg);
     // Before any DDL: a wrong --table must not drop the existing tables (--drop-existing).
-    crate::pass2::runner::check_root_table(&input_path, &pass1.schemas, &pass2_cfg)?;
+    pass2_cfg.hint_format = Some(crate::pass2::runner::check_root_table(
+        &input_path,
+        &pass1.schemas,
+        &pass2_cfg,
+    )?);
     let client =
         connect_and_create_tables(db_url, &pass1.schemas, &cfg.pg_schema, cfg.drop_existing)
             .await?;

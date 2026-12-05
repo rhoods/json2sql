@@ -202,7 +202,8 @@ Les deux points d'entrée (CLI et worker de l'IHM) créent les tables chacun de 
   `_wide` qui reçoit les clés rares, une ancienne table JSONB devenue split. Rien ne compare les colonnes avant le
   `COPY` : l'import échoue sur l'erreur de PostgreSQL. Documenté dans usage.md (`--drop-existing`).
 - **La table racine est vérifiée avant le `DROP`.** `check_root_table` cherche dans le schéma la table racine que
-  la Pass 2 lira (première clé d'un wrapper, sinon `--table`) avant toute connexion. Sans cette vérification, un
+  la Pass 2 lira (première clé d'un wrapper, sinon `--table`) avant toute connexion ; le format qu'elle détecte est
+  repris par la Pass 2. Sans cette vérification, un
   snapshot rechargé (`--schema-input`) sous un autre `--table` avec `--drop-existing` vidait les tables de l'import
   précédent puis échouait sur « Root table … not found ». Toute nouvelle étape qui touche la base passe après elle.
 - **`DROP … CASCADE` emporte aussi les objets de l'utilisateur** qui dépendent des tables (vues, FK d'autres tables).

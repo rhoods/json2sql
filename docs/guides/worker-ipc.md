@@ -56,6 +56,7 @@ symbols:
   - AppState::apply_progress_event
   - AppState::apply_worker_result
   - create_tables_no_constraints
+  - check_root_table
   - add_constraints
   - emit_completion_events
   - Pass2Config
@@ -140,7 +141,7 @@ worker : main
   ├─ serve_connections (tâche à part) ──► handle_connection par client :
   │      historique complet d'ImportSummary, puis les suivants à chaque réveil ;
   │      lit les commandes du client ; ferme après Pass2Done ou à l'annulation
-  ├─ run_pipeline : connexion PG (10 s) → create_tables_no_constraints → run_interruptible (voir pass2.md)
+  ├─ run_pipeline : check_root_table → connexion PG (10 s) → create_tables_no_constraints → run_interruptible (voir pass2.md)
   │      les ProgressEvent passent par un canal → ImportSummary::push
   ├─ write_result (fichier .tmp puis renommage)
   └─ CancellationToken annulé : fin de serve_connections, suppression du socket, sortie

@@ -13,7 +13,7 @@
 //! - struct `Pass2Result` — résumé du résultat de Pass 2 (lignes par table, anomalies, warnings, timing).
 //! - fn `find_root_schema` — résout le schéma racine.
 //! - fn `effective_root_table` — nom de la table racine cherchée : première clé du wrapper, sinon `root_table`.
-//! - fn `check_root_table` — vérifie avant tout DDL que la table racine existe dans le schéma (sinon `--drop-existing` viderait les tables pour rien).
+//! - fn `check_root_table` — vérifie avant tout DDL que la table racine existe dans le schéma (sinon `--drop-existing` viderait les tables pour rien), rend le format lu.
 //! - fn `schema_parent_map` — table enfant → table parente (ordre du drain final).
 //! - fn `build_copy_sql_map` — construit les requêtes COPY par table.
 //! - fn `build_freeze_targets` — cibles `COPY FREEZE` : tables enfants, et racine en `wal_level = minimal` (nom qualifié + requête).
@@ -103,16 +103,23 @@ fn effective_root_table(format: &JsonFormat, root_table: &str) -> String {
 /// Checks that the root table Pass 2 will look up is in `schemas`. Call it before any DDL: with
 /// `--drop-existing`, a mismatch found only by Pass 2 would have emptied the existing tables first.
 ///
+/// Returns the format it used, to put in `hint_format` so Pass 2 does not scan the file again.
+///
 /// # Errors
 /// [`J2sError::Schema`] if the root table is missing; I/O errors of the format detection.
-pub fn check_root_table(path: &Path, schemas: &[TableSchema], config: &Pass2Config) -> Result<()> {
-    // Without a known format the file is scanned, as Pass 2 would do it anyway.
+pub fn check_root_table(
+    path: &Path,
+    schemas: &[TableSchema],
+    config: &Pass2Config,
+) -> Result<JsonFormat> {
+    // Without a known format (snapshot older than `detected_format`) the file is scanned.
     let format = match &config.hint_format {
         Some(known) => known.clone(),
         None => detect_format(path)?,
     };
     let root = effective_root_table(&format, &config.root_table);
-    find_root_schema(schemas, &root, &PATH_SEP.to_string()).map(drop)
+    find_root_schema(schemas, &root, &PATH_SEP.to_string())?;
+    Ok(format)
 }
 
 /// Child table → parent table, used by the flusher to drain parents before children.

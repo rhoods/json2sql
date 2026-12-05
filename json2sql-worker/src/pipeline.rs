@@ -67,10 +67,12 @@ pub async fn run_pipeline(
         if cancel.is_cancelled() {
             return Err("cancelled".to_string());
         }
-        let pass2_cfg = cfg.clone().into_pass2_config();
+        let mut pass2_cfg = cfg.clone().into_pass2_config();
         // Before any DDL: a wrong root table must not drop the existing tables (drop_existing).
-        json2sql::pass2::runner::check_root_table(&cfg.source_file, &cfg.schemas, &pass2_cfg)
-            .map_err(|e| e.to_string())?;
+        let format =
+            json2sql::pass2::runner::check_root_table(&cfg.source_file, &cfg.schemas, &pass2_cfg)
+                .map_err(|e| e.to_string())?;
+        pass2_cfg.hint_format = Some(format);
 
         let client = json2sql::db::connection::connect(&pg_url)
             .await
