@@ -17,7 +17,8 @@
 //! - fn `pass1_registry_config` — seuils de la Pass 1 de l'IHM, pour la Pass 1 et le split d'un snapshot chargé (#200)
 //! - struct `Derived` — le schéma montré et importé, dérivé de la Pass 1 et du TOML du projet (#217 U2)
 //! - struct `Pass1Layer` — la couche Pass 1 que lit `derive` : tables, statistiques, échantillon
-//! - fn `derive` — Pass 1 → TOML → split → groupes automatiques, sur des copies (la Pass 1 ne change jamais) ; le split a lieu même si le TOML échoue
+//! - fn `auto_steps` — les étapes automatiques d'avant le split que règlent les cases de Setup : grilles de suffixes, listes numérotées (#264)
+//! - fn `derive` — Pass 1 → TOML → listes numérotées, grilles, groupes automatiques → split, sur des copies (la Pass 1 ne change jamais) ; le split a lieu même si le TOML échoue
 //! - fn `choice_name` — la `strategy` du TOML d'un choix de l'écran Strategy (#217 U3)
 //! - fn `already_split` — l'avertissement d'un ancien snapshot de l'IHM, déjà coupé (une table `AutoSplit`, #217 U5)
 //! - fn `read_toml_doc` — lit le TOML du projet en document (refusé s'il n'est pas du TOML ou pas une config de schéma)
@@ -205,9 +206,19 @@ pub struct Derived {
     pub grids: json2sql::schema::grouping::auto::GridDecisions,
 }
 
+/// The automatic steps of the project before the split (#243, #264), as the Setup switches set them.
+#[must_use]
+pub const fn auto_steps(project: &ProjectState) -> json2sql::schema::grouping::auto::AutoSteps {
+    json2sql::schema::grouping::auto::AutoSteps {
+        suffix_grids: project.suffix_grids,
+        ranked_lists: project.ranked_lists,
+    }
+}
+
 /// The Pass 1 schema (before the TOML and the split), then the TOML of the project, then the automatic column groups
 /// (`all_groups`: the Setup switch, like `--group-columns`; before them the suffix grids the sample confirms, when
-/// `suffix_grids`, like `--no-suffix-grids` off, #243), then the split: the order of the CLI (#200, #217, #238). Works on
+/// `steps.suffix_grids`, like `--no-suffix-grids` off, #243, and before those the ranked lists, when
+/// `steps.ranked_lists`, #264), then the split: the order of the CLI (#200, #217, #238). Works on
 /// clones, so that the Pass 1 stays as it is and deriving again gives the same result. The
 /// split runs even when the TOML does not apply, so that the Pass 1 is never lost.
 pub fn derive(
@@ -215,7 +226,7 @@ pub fn derive(
     toml: &toml_edit::Document,
     registry: &json2sql::schema::registry::RegistryConfig,
     all_groups: bool,
-    suffix_grids: bool,
+    steps: json2sql::schema::grouping::auto::AutoSteps,
 ) -> Derived {
     let mut schemas = pass1.schemas.to_vec();
     let mut stats = pass1.stats.to_vec();
@@ -233,7 +244,7 @@ pub fn derive(
         config.as_ref().ok(),
         registry,
         (all_groups, &[]),
-        suffix_grids,
+        steps,
     );
     if let Ok(w) = warnings.as_mut() {
         w.extend(more);
@@ -412,6 +423,8 @@ pub struct ProjectState {
     pub group_columns: bool,
     /// Apply the suffix grids the Pass 1 sample confirms before the groups (#243, CLI `--no-suffix-grids` off).
     pub suffix_grids: bool,
+    /// Take the ranked lists the Pass 1 sample confirms out into tables of rows (#264, CLI `--no-ranked-lists` off).
+    pub ranked_lists: bool,
 }
 
 impl Default for ProjectState {
@@ -439,6 +452,7 @@ impl Default for ProjectState {
             tune_wal: false,
             group_columns: true,
             suffix_grids: true,
+            ranked_lists: true,
         }
     }
 }
@@ -1067,7 +1081,10 @@ mod tests {
             toml,
             &pass1_registry_config(HashSet::new()),
             false,
-            false,
+            json2sql::schema::grouping::auto::AutoSteps {
+                suffix_grids: false,
+                ranked_lists: false,
+            },
         )
     }
 
@@ -1223,7 +1240,10 @@ mod tests {
             toml,
             &pass1_registry_config(HashSet::new()),
             false,
-            false,
+            json2sql::schema::grouping::auto::AutoSteps {
+                suffix_grids: false,
+                ranked_lists: false,
+            },
         );
         assert_eq!(s.schema.set_derived(d), None);
         s.schema

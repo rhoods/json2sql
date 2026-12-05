@@ -73,6 +73,10 @@ pub struct ProjectConfig {
     /// saved before (no key) gets them too.
     #[serde(default = "groups_by_default")]
     pub suffix_grids: bool,
+    /// Ranked lists the Pass 1 sample confirms, taken out into tables of rows before the grids (#264), on by default
+    /// as in the CLI; a file saved before (no key) gets them too.
+    #[serde(default = "groups_by_default")]
+    pub ranked_lists: bool,
     /// Pass 2 verbose logs (RAM tick, DISPATCH every 10k rows), saved since #139.
     pub verbose_logs: bool,
 }
@@ -110,6 +114,7 @@ impl ProjectConfig {
             tune_wal: p.tune_wal,
             group_columns: p.group_columns,
             suffix_grids: p.suffix_grids,
+            ranked_lists: p.ranked_lists,
             verbose_logs: p.verbose_logs,
         }
     }
@@ -138,6 +143,7 @@ impl ProjectConfig {
             tune_wal,
             group_columns,
             suffix_grids,
+            ranked_lists,
             verbose_logs,
         } = self;
         p.source_file.clone_from(source_file);
@@ -170,6 +176,7 @@ impl ProjectConfig {
         p.tune_wal = *tune_wal;
         p.group_columns = *group_columns;
         p.suffix_grids = *suffix_grids;
+        p.ranked_lists = *ranked_lists;
         p.verbose_logs = *verbose_logs;
     }
 }

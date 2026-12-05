@@ -20,6 +20,10 @@
 //! - fn `unconfirmed_fusions` — l'avertissement d'une table dont les fusions restent à confirmer faute de signaux de données, avec la raison (#155).
 //! - fn `toml_group_tables` — tables du TOML avec une clé `column_groups` : groupes propres (ou `{}`), puis `"auto"`.
 //! - fn `split_with_groups` — groupes automatiques puis split, partagés par la CLI et l'IHM : groupes proposés sur la vue au plancher, appliqués avant le split ; réglage global, tables cochées, `"auto"` du TOML, jamais une table aux groupes propres (#217, #238).
+//! - struct `AutoSteps` — les étapes automatiques d'avant le split qu'on peut couper : listes numérotées, grilles de suffixes.
+//! - fn `AutoSteps::default` — toutes les étapes actives, comme la CLI sans option.
+//! - fn `apply_confirmed_lists` — dépivote, avant les grilles et les groupes, les listes numérotées que confirme l'échantillon (#264).
+//! - fn `toml_list_tables` — tables dont le TOML écarte les listes numérotées : `ranked_lists = false`, ou une forme déjà décidée.
 //! - fn `apply_confirmed_grids` — applique, avant les groupes, les grilles décidées qui s'appliquent, comme un `suffix_columns` du TOML (#243).
 //! - fn `grid_decisions` — la grille de chaque table éligible et ses signaux : une seule décision pour l'import et `--suggest`, tables pivotées comprises (#152, #249).
 //! - fn `keys_read` — les clés où chercher la grille d'une table : toutes pour une table coupée par fréquence, les siennes pour une table pivotée réduite au plancher (#249).
@@ -37,6 +41,7 @@ use std::collections::{HashMap, HashSet};
 use super::lexical::MAX_COLUMNS;
 use super::proposal::data_status;
 use super::proposal::{DataSignals, DataStatus, Status, TableProposal};
+use super::ranked::ranked_lists;
 use super::sample::StoredSample;
 use super::suffixes::CheckedGrid;
 use super::suggest::{data_columns_by_name, eligible, proposal_for, suffix_grid};
@@ -44,6 +49,7 @@ use crate::error::Result;
 use crate::schema::column_groups::apply_column_groups;
 use crate::schema::config::{ConfigWarning, SchemaConfig};
 use crate::schema::finalizer::OverflowWarning;
+use crate::schema::ranked_lists::apply_ranked_lists;
 use crate::schema::registry::{group_view, sample_view, split_wide_tables, RegistryConfig};
 use crate::schema::stats::{observed_keys_by_table, ColumnStats, ObservedKeys};
 use crate::schema::suffix_detector::build_suffix_schema_from_list;
@@ -175,9 +181,10 @@ pub fn toml_group_tables(config: &SchemaConfig) -> (HashSet<String>, HashSet<Str
 /// sampled), and applied to `schemas` before its split; the statistics of the columns that move go with them. The
 /// split then cuts what is left of each table and each group table still wide by frequency, each into its own
 /// `_wide`. A table with more keys above the floor than the grouping reads (`MAX_COLUMNS`) is left to the split, with
-/// a warning: grouping never fails an import. Before the groups, unless `grids` is off (`--no-suffix-grids`), the
-/// suffix grids the sample confirms are applied ([`apply_confirmed_grids`], #243): the groups take the keys they leave.
-/// Returns the overflow warnings of the split and the warnings of the grids and the groups.
+/// a warning: grouping never fails an import. Before the groups, unless `steps.suffix_grids` is off
+/// (`--no-suffix-grids`), the suffix grids the sample confirms are applied ([`apply_confirmed_grids`], #243): the groups
+/// take the keys they leave. Before everything, unless `steps.ranked_lists` is off (`--no-ranked-lists`), the ranked
+/// lists the sample confirms leave their tables for tables of rows ([`apply_confirmed_lists`], #264). Returns the overflow warnings of the split and the warnings of the grids and the groups.
 pub fn split_with_groups(
     schemas: &mut Vec<TableSchema>,
     stats: &mut Vec<ColumnStats>,
@@ -185,9 +192,13 @@ pub fn split_with_groups(
     config: Option<&SchemaConfig>,
     registry: &RegistryConfig,
     asked: (bool, &[String]),
-    grids: bool,
+    steps: AutoSteps,
 ) -> (Vec<OverflowWarning>, Vec<ConfigWarning>, GridDecisions) {
     let (all, ticked) = asked;
+    if steps.ranked_lists {
+        apply_confirmed_lists(schemas, stats, samples, config);
+    }
+    let grids = steps.suffix_grids;
     let (own, auto) = config.map_or_default(toml_group_tables);
     let wanted = |t: &TableSchema| {
         (all || ticked.contains(&t.name) || auto.contains(&t.name)) && !own.contains(&t.name)
@@ -200,6 +211,59 @@ pub fn split_with_groups(
     }
     let overflow = split_wide_tables(schemas, stats, registry);
     (overflow, warnings, decisions)
+}
+
+/// The automatic steps before the split that can be turned off, all on by default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AutoSteps {
+    /// The suffix grids the sample confirms (#243); off with `--no-suffix-grids`.
+    pub suffix_grids: bool,
+    /// The ranked lists the sample confirms (#264); off with `--no-ranked-lists`.
+    pub ranked_lists: bool,
+}
+
+impl Default for AutoSteps {
+    fn default() -> Self {
+        Self {
+            suffix_grids: true,
+            ranked_lists: true,
+        }
+    }
+}
+
+/// Takes the ranked lists that the Pass 1 sample confirms ([`ranked_lists`]) out of their tables into tables of rows
+/// ([`apply_ranked_lists`]), before anything reads the members: a table still `Columns`, not merged from siblings, that
+/// the TOML does not shape ([`toml_list_tables`]). Returns the names of the tables of rows.
+pub fn apply_confirmed_lists(
+    schemas: &mut Vec<TableSchema>,
+    stats: &mut Vec<ColumnStats>,
+    samples: &[StoredSample],
+    config: Option<&SchemaConfig>,
+) -> Vec<String> {
+    let owned = config.map_or_default(toml_list_tables);
+    let lists: Vec<_> = schemas
+        .iter()
+        .filter(|t| matches!(t.inferred_strategy, InferredStrategy::Columns))
+        .filter(|t| t.merged_from.is_empty() && !owned.contains(&t.name))
+        .flat_map(|t| ranked_lists(t, samples))
+        .collect();
+    apply_ranked_lists(schemas, stats, &lists)
+}
+
+/// The tables the TOML keeps from the ranked lists: `ranked_lists = false`, or a table whose shape it already decides
+/// ([`toml_grid_tables`]), whose columns it names.
+fn toml_list_tables(config: &SchemaConfig) -> HashSet<String> {
+    let mut owned = toml_grid_tables(config);
+    owned.extend(
+        config
+            .tables
+            .iter()
+            .filter(|(_, keys)| {
+                keys.get("ranked_lists").and_then(toml::Value::as_bool) == Some(false)
+            })
+            .map(|(table, _)| table.clone()),
+    );
+    owned
 }
 
 /// The automatic groups of the tables `wanted` keeps, proposed on [`group_view`] ([`group_proposals`]) and applied to
@@ -531,7 +595,7 @@ mod tests {
             config,
             &RegistryConfig::default(),
             (all, &[]),
-            true,
+            AutoSteps::default(),
         );
         schemas
             .iter()

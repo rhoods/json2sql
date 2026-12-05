@@ -106,6 +106,7 @@ async fn main() -> anyhow::Result<()> {
                 tune_wal: cli.tune_wal,
                 group_columns: !cli.no_group_columns,
                 suffix_grids: !cli.no_suffix_grids,
+                ranked_lists: !cli.no_ranked_lists,
             };
             let result = match suggest_groups {
                 Some(ref out) => run_suggest_groups(cfg, out, embedding_model.as_deref()),

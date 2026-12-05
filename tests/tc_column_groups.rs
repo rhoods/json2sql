@@ -74,6 +74,7 @@ fn config(
         tune_wal: false,
         group_columns: false,
         suffix_grids: false,
+        ranked_lists: false,
     };
     (cfg, file)
 }
@@ -282,6 +283,7 @@ async fn test_group_columns_writes_the_groups_its_names_find() {
         run_pipeline(PipelineConfig {
             group_columns: true,
             suffix_grids: true,
+            ranked_lists: true,
             ..grouped_cfg
         })
         .await

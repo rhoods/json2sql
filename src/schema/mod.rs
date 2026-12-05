@@ -21,6 +21,7 @@ pub mod inspector;
 pub mod naming;
 pub mod observer;
 pub mod persistence;
+pub mod ranked_lists;
 pub mod registry;
 pub mod stats;
 pub mod strategies;

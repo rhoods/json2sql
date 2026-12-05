@@ -21,6 +21,7 @@ files:
   - tests/integration_overrides.rs
   - tests/fixtures/
 symbols:
+  - ranked_lists
   - key_column_name
   - declared_suffixes
   - CheckedGrid::turn_if_upside_down
@@ -202,8 +203,10 @@ CLI : run_pipeline
     │     ├─ apply_group_overrides ([group.*]) : apply_keyed_pivot_merge, puis routes du parent vers le groupe
     │     ├─ apply_column_groups (column_groups)
     │     └─ exclude_absorbed_children
-    └─ split_with_group_columns → split_with_groups (grouping/auto.rs, partagé avec l'IHM) : les grilles de
-                            suffixes confirmées (apply_confirmed_grids → grid_decisions, par défaut sauf
+    └─ split_with_group_columns → split_with_groups (grouping/auto.rs, partagé avec l'IHM) : les listes
+                            numérotées confirmées (apply_confirmed_lists, par défaut sauf --no-ranked-lists, #264 ;
+                            jamais une table dont la section a ranked_lists = false, ou une forme décidée par le
+                            TOML), puis les grilles de suffixes confirmées (apply_confirmed_grids → grid_decisions, par défaut sauf
                             --no-suffix-grids, #243, #249 ; jamais si la grille laisse une table large :
                             une SchemaConfig de suffix_columns passée à apply_config, sauf les tables dont la section
                             a suffix_columns, prefix_columns, strategy ou ses propres column_groups), puis les groupes
@@ -294,8 +297,8 @@ IHM : Pass 1 (AnalysisScreen : run_before_split) ou Load (setup.rs : persistence
   `[table.columns]` donne une clé `columns` dont la valeur est une table : `apply_column_type_overrides` la signale en
   `UnknownType`, comme `age = 5`, sans rien changer (#131). Restent ignorés sans avertissement : un `max_depth` hors
   de 0..255 (remplacé par 1), un `suffix_columns` sans chaîne.
-- **Des noms réservés.** `strategy`, `suffix_columns`, `prefix_columns`, `id_column`, `prefix`, `max_depth` et
-  `column_groups` sont des clés de la table : une colonne qui porte un de ces noms ne peut pas être typée. Une table nommée `group` ne peut pas
+- **Des noms réservés.** `strategy`, `suffix_columns`, `prefix_columns`, `id_column`, `prefix`, `max_depth`,
+  `column_groups` et `ranked_lists` (#264) sont des clés de la table : une colonne qui porte un de ces noms ne peut pas être typée. Une table nommée `group` ne peut pas
   être configurée : `[group]` est lu comme les groupes de fusion (erreur de lecture du TOML, vérifié). De même
   `snapshot` (217b), lu comme le chemin du snapshot.
 - **`strategy = "ignore"` n'existe pas** : il donne `UnknownStrategy` (vérifié). Skip s'écrit `skip` dans le TOML

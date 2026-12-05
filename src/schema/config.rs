@@ -510,7 +510,7 @@ fn flatten_refusal(schemas: &[TableSchema], table: &str) -> Option<ConfigWarning
 
 /// The keys of a table section that are not column names (#132). `id_column` belonged to the removed
 /// `normalize_dynamic_keys` (#200): an older TOML that still has it is not taken for a column.
-const RESERVED_KEYS: [&str; 7] = [
+const RESERVED_KEYS: [&str; 8] = [
     "strategy",
     "suffix_columns",
     "prefix_columns",
@@ -518,6 +518,7 @@ const RESERVED_KEYS: [&str; 7] = [
     "prefix",
     "max_depth",
     "column_groups",
+    "ranked_lists",
 ];
 
 /// The `strategy` value of a table section, read once (#132): each rule below is a `match` with no default arm, so a new

@@ -15,6 +15,7 @@
 //! - fn `Presence::select` — la présence de certaines colonnes, dans un ordre donné ; la richesse ne compte qu'elles (#199).
 //! - fn `Presence::rows` — nombre de lignes échantillonnées.
 //! - fn `Presence::present_count` — nombre de lignes où une colonne est présente.
+//! - fn `Presence::is_set` — vrai si une colonne est présente dans une ligne donnée (#264).
 //! - fn `Presence::together` — nombre de lignes où deux colonnes sont présentes ensemble (#199).
 //! - fn `Presence::informative_columns` — colonnes présentes dans 2 % à 98 % des lignes.
 //! - fn `Presence::phi_matrix` — φ ajusté par richesse entre toutes les colonnes informatives.
@@ -102,6 +103,14 @@ impl Presence {
     /// Number of sampled rows.
     pub const fn rows(&self) -> usize {
         self.richness.len()
+    }
+
+    /// True when `column` is present in `row` (#264); false past the last row.
+    #[must_use]
+    pub fn is_set(&self, column: usize, row: usize) -> bool {
+        self.bits[column]
+            .get(row / 64)
+            .is_some_and(|word| word >> (row % 64) & 1 == 1)
     }
 
     /// Number of rows where `column` is present.

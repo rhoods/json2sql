@@ -53,6 +53,7 @@ fn base_config(root: &str, input: &str) -> PipelineConfig {
         tune_wal: false,
         group_columns: false,
         suffix_grids: false,
+        ranked_lists: false,
     }
 }
 
@@ -91,6 +92,123 @@ async fn test_pipeline_end_to_end_basic() {
 /// A GeoJSON `FeatureCollection` streams its `features` into the root table named by `--table`, not `features`, so
 /// two GeoJSON files never share a table; the other root keys are left out, a geometry `null` in one row adds no
 /// column to the parent, and a polygon reads back as the JSON it was (#83).
+/// The tables of `schema` whose name starts with `prefix`, sorted.
+async fn tables_like(client: &tokio_postgres::Client, schema: &str, prefix: &str) -> Vec<String> {
+    client
+        .query(
+            "SELECT table_name::text FROM information_schema.tables \
+             WHERE table_schema = $1 AND starts_with(table_name, $2) ORDER BY 1",
+            &[&schema, &prefix],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect()
+}
+
+/// #264: `ing1..10` and `qty1..10`, filled from rank 1 on and blank after, leave the root for one table of rows:
+/// one row per filled rank (115 over 30 rows), the rank in `j2s_order`, the ingredient and the quantity of the same
+/// rank on the same row. With 4 workers the same.
+#[tokio::test]
+async fn test_pipeline_ranked_list_becomes_a_table_of_rows() {
+    for workers in [1, 4] {
+        common::with_schema_url(|client, schema, url| async move {
+            let config = PipelineConfig {
+                db_url: Some(url),
+                pg_schema: schema.clone(),
+                num_workers: workers,
+                ranked_lists: true,
+                ..base_config("dishes", "ranked_lists.jsonl")
+            };
+            let result = run_pipeline(config).await;
+            assert!(result.is_ok(), "pipeline should succeed: {result:?}");
+            assert_eq!(tables_like(&client, &schema, "dishes").await, ["dishes", "dishes_ing"]);
+            assert_eq!(common::row_count(&client, &schema, "dishes_ing").await, 115);
+            let row: (i64, String, i64) = client
+                .query_one(
+                    &format!(
+                        "SELECT i.j2s_order, i.ing, i.qty::bigint FROM \"{schema}\".dishes d \
+                         JOIN \"{schema}\".dishes_ing i ON i.j2s_dishes_id = d.j2s_id \
+                         WHERE d.id = 3 AND i.j2s_order = 4"
+                    ),
+                    &[],
+                )
+                .await
+                .map(|r| (r.get(0), r.get(1), r.get(2)))
+                .unwrap();
+            assert_eq!(row, (4, "item3_4".to_string(), 43));
+            let leftover: i64 = client
+                .query_one(
+                    "SELECT count(*) FROM information_schema.columns \
+                     WHERE table_schema = $1 AND table_name = 'dishes' AND column_name ~ '^(ing|qty)[0-9]'",
+                    &[&schema],
+                )
+                .await
+                .unwrap()
+                .get(0);
+            assert_eq!(leftover, 0, "no member column left on the root");
+        })
+        .await;
+    }
+}
+
+/// #264: a ranked list in a child object leaves the child for a table of rows under it.
+#[tokio::test]
+async fn test_pipeline_ranked_list_in_a_child_object() {
+    common::with_schema_url(|client, schema, url| async move {
+        let config = PipelineConfig {
+            db_url: Some(url),
+            pg_schema: schema.clone(),
+            ranked_lists: true,
+            ..base_config("dishes", "ranked_lists_child.jsonl")
+        };
+        let result = run_pipeline(config).await;
+        assert!(result.is_ok(), "pipeline should succeed: {result:?}");
+        assert_eq!(
+            tables_like(&client, &schema, "dishes").await,
+            ["dishes", "dishes_recipe", "dishes_recipe_ing"]
+        );
+        assert_eq!(
+            common::row_count(&client, &schema, "dishes_recipe_ing").await,
+            115
+        );
+    })
+    .await;
+}
+
+/// #264: under a root the split cuts by frequency, the members go to the table of rows, never to the `_wide`
+/// companion, which keeps the rare keys only.
+#[tokio::test]
+async fn test_pipeline_ranked_list_beside_a_wide_companion() {
+    common::with_schema_url(|client, schema, url| async move {
+        let config = PipelineConfig {
+            db_url: Some(url),
+            pg_schema: schema.clone(),
+            ranked_lists: true,
+            wide_column_threshold: 15,
+            ..base_config("dishes", "ranked_lists.jsonl")
+        };
+        let result = run_pipeline(config).await;
+        assert!(result.is_ok(), "pipeline should succeed: {result:?}");
+        let tables = tables_like(&client, &schema, "dishes").await;
+        let wide = tables.iter().find(|t| t.ends_with("_wide")).expect("a _wide companion");
+        let (rows, members): (i64, i64) = client
+            .query_one(
+                &format!(
+                    "SELECT count(*), count(*) FILTER (WHERE key ~ '^(ing|qty)[0-9]') FROM \"{schema}\".\"{wide}\""
+                ),
+                &[],
+            )
+            .await
+            .map(|r| (r.get(0), r.get(1)))
+            .unwrap();
+        assert_eq!((rows, members), (30, 0), "the 30 rare notes only");
+        assert_eq!(common::row_count(&client, &schema, "dishes_ing").await, 115);
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn test_pipeline_feature_collection_keeps_polygons() {
     common::with_schema_url(|client, schema, url| async move {

@@ -130,6 +130,9 @@ pub struct PipelineConfig {
     /// Apply the suffix grids the Pass 1 sample confirms before the column groups (#243); off, `--suggest` only
     /// proposes them.
     pub suffix_grids: bool,
+    /// Take the ranked lists the Pass 1 sample confirms (`strIngredient1..20`) out of their tables into tables of
+    /// rows, before the grids and the groups (#264).
+    pub ranked_lists: bool,
 }
 
 /// Run the full json2sql import pipeline.
@@ -183,7 +186,10 @@ pub fn suggest_groups(mut cfg: PipelineConfig, model: Option<&Path>) -> Result<S
         samples,
         config.as_ref(),
         &pass1_config(&cfg).registry,
-        cfg.suffix_grids,
+        crate::schema::grouping::auto::AutoSteps {
+            suffix_grids: cfg.suffix_grids,
+            ranked_lists: cfg.ranked_lists,
+        },
         embedder.as_ref(),
     )
 }
@@ -606,7 +612,10 @@ fn split_with_group_columns(pass1: &mut Pass1Result, cfg: &PipelineConfig) -> Re
         config.as_ref(),
         &pass1_config(cfg).registry,
         (cfg.group_columns, &pass1.group_columns),
-        cfg.suffix_grids,
+        crate::schema::grouping::auto::AutoSteps {
+            suffix_grids: cfg.suffix_grids,
+            ranked_lists: cfg.ranked_lists,
+        },
     );
     pass1.overflow_warnings.extend(overflow);
     for w in warnings {
@@ -846,6 +855,7 @@ mod tests {
             tune_wal: false,
             group_columns: false,
             suffix_grids: false,
+            ranked_lists: false,
         }
     }
 

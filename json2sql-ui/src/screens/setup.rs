@@ -808,6 +808,25 @@ pub fn SetupScreen(mut state: Signal<AppState>) -> Element {
                                             }
                                         }
                                     }
+                                    // Ranked lists confirmed by the sample (#264): on by default
+                                    {
+                                        let lists_on = state.read().project.ranked_lists;
+                                        rsx! {
+                                            label { style: "display:flex;align-items:center;gap:8px;cursor:pointer;font-size:var(--fs-sm);",
+                                                input {
+                                                    r#type: "checkbox",
+                                                    checked: lists_on,
+                                                    onchange: move |e| {
+                                                        state.write().project.ranked_lists = e.value() == "true";
+                                                        crate::config::try_save(&state.read().project);
+                                                        spawn(async move { let _ = crate::screens::rederive(state).await; });
+                                                    },
+                                                }
+                                                span { "Ranked lists " }
+                                                span { style: "color:var(--fg-3);font-size:var(--fs-xs);", "(ranked_lists, on by default: item1..item20 as rows)" }
+                                            }
+                                        }
+                                    }
                                 }
                                 p { style: "font-size:var(--fs-xs);color:var(--fg-4);margin:8px 0 0;",
                                     "Wide-table split is mandatory and always runs. Column groups splits the wide tables into 1:1 tables by "

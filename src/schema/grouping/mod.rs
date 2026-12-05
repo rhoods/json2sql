@@ -9,6 +9,7 @@
 //! - [`numeric`] — signaux numériques : corrélation de rang et formes précises (année, epoch, degrés) (T1d)
 //! - [`placement`] — pour chaque colonne laissée dans la table, les deux groupes les plus proches de son nom en embedding (T2)
 //! - [`presence`] — co-présence des colonnes dans un échantillon de lignes : φ ajusté par richesse de fiche (T1c)
+//! - [`ranked`] — listes numérotées (`strIngredient1..20`) confirmées par l'échantillon, dépivotées en table de lignes (#264)
 //! - [`proposal`] — assemblage d'une proposition : règle des deux signaux, noms de groupes, familles signalées (T1e)
 //! - [`render`] — sorties d'une proposition : TOML `column_groups` et rapport Markdown (T1e)
 //! - [`sample`] — échantillon à pas régulier des lignes d'une table, relu dans le fichier d'entrée (T1c)
@@ -26,6 +27,7 @@ pub mod packed;
 pub mod placement;
 pub mod presence;
 pub mod proposal;
+pub mod ranked;
 pub mod render;
 pub mod sample;
 pub mod shared;
