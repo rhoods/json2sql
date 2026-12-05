@@ -39,6 +39,12 @@ pub struct ProjectConfig {
     /// `sslmode` of the connection (#247); a file saved before gets `prefer`.
     #[serde(default = "json2sql::ipc::default_ssl_mode")]
     pub pg_ssl_mode: String,
+    /// `sslrootcert` of `verify-ca` / `verify-full`: a CA file, `system`, or empty for libpq's default (#259).
+    #[serde(default)]
+    pub pg_ssl_root_cert: String,
+    /// `channel_binding=require` (#259).
+    #[serde(default)]
+    pub pg_channel_binding: bool,
     // pg_password intentionally absent — never persisted
     pub pg_schema: String,
     pub drop_existing: bool,
@@ -86,6 +92,8 @@ impl ProjectConfig {
             pg_database: p.pg.database.clone(),
             pg_username: p.pg.username.clone(),
             pg_ssl_mode: p.pg.ssl_mode.clone(),
+            pg_ssl_root_cert: p.pg.ssl_root_cert.clone(),
+            pg_channel_binding: p.pg.channel_binding,
             pg_schema: p.pg_schema.clone(),
             drop_existing: p.drop_existing,
             anomaly_dir: p.anomaly_dir.clone(),
@@ -116,6 +124,8 @@ impl ProjectConfig {
             pg_database,
             pg_username,
             pg_ssl_mode,
+            pg_ssl_root_cert,
+            pg_channel_binding,
             pg_schema,
             drop_existing,
             anomaly_dir,
@@ -141,6 +151,8 @@ impl ProjectConfig {
         } else {
             json2sql::ipc::default_ssl_mode()
         };
+        p.pg.ssl_root_cert.clone_from(pg_ssl_root_cert);
+        p.pg.channel_binding = *pg_channel_binding;
         // password intentionally NOT restored
         p.pg_schema.clone_from(pg_schema);
         p.drop_existing = *drop_existing;
@@ -372,11 +384,24 @@ mod tests {
             toml::from_str("pg_host = \"h\"\n").expect("a file saved before #247 loads");
         assert_eq!(old.pg_ssl_mode, "prefer");
         let mut odd = ProjectState::default();
-        toml::from_str::<ProjectConfig>("pg_ssl_mode = \"verify-full\"\n")
+        toml::from_str::<ProjectConfig>("pg_ssl_mode = \"verify-all\"\n")
             .expect("deserialize")
             .apply_to(&mut odd);
         assert_eq!(odd.pg.ssl_mode, "prefer", "a value the list does not offer");
         assert!(back.pg.to_url().ends_with("?sslmode=require"));
+        // #259: the CA file of a verify mode and channel binding are kept, and reach the URL.
+        p.pg.ssl_mode = "verify-full".to_string();
+        p.pg.ssl_root_cert = "/etc/ca.pem".to_string();
+        p.pg.channel_binding = true;
+        let toml_str = toml::to_string(&ProjectConfig::from_project(&p)).expect("serialize");
+        toml::from_str::<ProjectConfig>(&toml_str)
+            .expect("deserialize")
+            .apply_to(&mut back);
+        assert_eq!(back.pg.ssl_root_cert, "/etc/ca.pem");
+        assert!(back
+            .pg
+            .to_url()
+            .ends_with("&sslrootcert=%2Fetc%2Fca%2Epem&channel_binding=require"));
     }
 
     #[test]

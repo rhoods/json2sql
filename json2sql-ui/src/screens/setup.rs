@@ -6,6 +6,9 @@
 //! Fonctions :
 //! - fn `SetupScreen` — composant : les 4 accordéons (source, sorties optionnelles, cible PG, options avancées), lance le picker de fichier et déclenche le test de connexion
 //! - fn `load_snapshot_into` — charge un snapshot comme Pass 1 de l'état et dérive le schéma avec le TOML du projet (groupes automatiques compris) ; l'erreur du TOML à afficher (#217)
+//! - fn `TlsSettings` — réglages TLS de la connexion : `sslmode`, fichier de CA des modes verify, channel binding (#247, #259).
+//! - const `DEFAULT_ROOT_HINT` — l'aide du champ de CA : le fichier de CA par défaut de libpq selon le système (#259).
+//! - fn `relative_path` — un chemin de CA relatif, qui dépendrait du dossier de lancement de l'IHM (#259).
 //! - fn `connection_changed` — un champ de connexion a changé : efface le résultat du dernier test et sauve le projet (#247).
 //! - fn `PgConnectionForm` — composant : formulaire de connexion `PostgreSQL` (hôte/port/base/identifiants)
 #![allow(clippy::disallowed_methods, clippy::derive_partial_eq_without_eq)]
@@ -946,6 +949,120 @@ async fn load_snapshot_into(
         .map(|e| format!("Failed: {e} — the snapshot is loaded without the TOML")))
 }
 
+/// The TLS settings of the connection: `sslmode`, the CA file of the verify modes, channel binding (#247, #259).
+#[component]
+fn TlsSettings(mut state: Signal<AppState>) -> Element {
+    let (ssl_mode, root_cert, channel_binding) = {
+        let pg = &state.read().project.pg;
+        (
+            pg.ssl_mode.clone(),
+            pg.ssl_root_cert.clone(),
+            pg.channel_binding,
+        )
+    };
+    let verify = ssl_mode.starts_with("verify-");
+    let mut pick_error = use_signal(|| None::<String>);
+    rsx! {
+        div { class: "field mt-sm",
+            label { "SSL mode" }
+            select {
+                class: "input",
+                value: "{ssl_mode}",
+                onchange: move |e| {
+                    state.write().project.pg.ssl_mode = e.value();
+                    connection_changed(state);
+                },
+                for (mode, text) in [
+                    ("prefer", "prefer — encrypted when the server offers it"),
+                    ("require", "require — always encrypted"),
+                    ("verify-ca", "verify-ca — encrypted, certificate signed by the CA"),
+                    ("verify-full", "verify-full — encrypted, certificate signed by the CA for this host"),
+                    ("disable", "disable — never encrypted"),
+                ] {
+                    option { value: mode, selected: ssl_mode == mode, "{text}" }
+                }
+            }
+            p { class: "fg-3", style: "font-size:var(--fs-xs);margin:4px 0 0;",
+                if verify {
+                    "The server certificate is checked against the CA below. verify-full also checks the host name: only it stops a server posing as another."
+                } else {
+                    "The server certificate is not checked, as with libpq's prefer and require (unless PGSSLROOTCERT is set, then require checks it like verify-ca): use verify-full to check it."
+                }
+            }
+        }
+        if verify {
+            div { class: "field mt-sm",
+                label { "CA certificate (sslrootcert)" }
+                div { style: "display:flex;gap:8px;",
+                    input {
+                        class: "input",
+                        r#type: "text",
+                        value: "{root_cert}",
+                        placeholder: "{DEFAULT_ROOT_HINT}",
+                        oninput: move |e| {
+                            state.write().project.pg.ssl_root_cert = e.value();
+                            connection_changed(state);
+                        },
+                    }
+                    button {
+                        class: "btn sm",
+                        onclick: move |_| async move {
+                            pick_error.set(None);
+                            match pick_file(&[("CA certificate", "*.crt *.pem *.cer")]).await {
+                                PickResult::Selected(path) => {
+                                    state.write().project.pg.ssl_root_cert = path.display().to_string();
+                                    connection_changed(state);
+                                }
+                                PickResult::Cancelled => {}
+                                PickResult::NotAvailable => {
+                                    pick_error.set(Some("No file dialog here: type the path.".to_string()));
+                                }
+                            }
+                        },
+                        "Browse…"
+                    }
+                }
+                if relative_path(&root_cert) {
+                    p { style: "color:var(--warning);font-size:var(--fs-xs);margin:4px 0 0;",
+                        "⚠ A relative path depends on the folder the app starts from: give the full path."
+                    }
+                }
+                if let Some(err) = pick_error() {
+                    p { class: "fg-3", style: "font-size:var(--fs-xs);margin:4px 0 0;", "{err}" }
+                }
+            }
+        }
+        label { class: "mt-sm", style: "display:flex;align-items:center;gap:8px;cursor:pointer;font-size:var(--fs-sm);",
+            input {
+                r#type: "checkbox",
+                checked: channel_binding && ssl_mode != "disable",
+                disabled: ssl_mode == "disable",
+                onchange: move |e| {
+                    state.write().project.pg.channel_binding = e.value() == "true";
+                    connection_changed(state);
+                },
+            }
+            span { "Require channel binding " }
+            span { style: "color:var(--fg-3);font-size:var(--fs-xs);",
+                "(SCRAM password bound to the TLS channel: a server posing as this one cannot complete the login)"
+            }
+        }
+    }
+}
+
+/// The CA field's hint: libpq's default CA file is not at the same place on Windows.
+#[cfg(windows)]
+const DEFAULT_ROOT_HINT: &str =
+    "empty: %APPDATA%\\postgresql\\root.crt; a full file path; or system (verify-full only)";
+#[cfg(not(windows))]
+const DEFAULT_ROOT_HINT: &str =
+    "empty: ~/.postgresql/root.crt; a full file path; or system (verify-full only)";
+
+/// A CA path that is neither empty, `system` nor absolute: it would be read from the folder the app starts in.
+fn relative_path(root_cert: &str) -> bool {
+    !root_cert.is_empty() && root_cert != "system" && std::path::Path::new(root_cert).is_relative()
+}
+
 /// A connection field changed: the last test result no longer holds (#247); the project is saved.
 fn connection_changed(mut state: Signal<AppState>) {
     state.write().project.pg_ok = None;
@@ -971,7 +1088,6 @@ fn PgConnectionForm(mut state: Signal<AppState>) -> Element {
     let pg_user = state.read().project.pg.username.clone();
     let pg_pass = state.read().project.pg.password.clone();
     let pg_schema = state.read().project.pg_schema.clone();
-    let ssl_mode = state.read().project.pg.ssl_mode.clone();
     let schema_invalid = !pg_schema.chars().all(|c| c.is_alphanumeric() || c == '_');
 
     rsx! {
@@ -1053,28 +1169,7 @@ fn PgConnectionForm(mut state: Signal<AppState>) -> Element {
                     }
                 }
             }
-            // SSL mode (#247)
-            div { class: "field mt-sm",
-                label { "SSL mode" }
-                select {
-                    class: "input",
-                    value: "{ssl_mode}",
-                    onchange: move |e| {
-                        state.write().project.pg.ssl_mode = e.value();
-                        connection_changed(state);
-                    },
-                    for (mode, text) in [
-                        ("prefer", "prefer — encrypted when the server offers it"),
-                        ("require", "require — always encrypted"),
-                        ("disable", "disable — never encrypted"),
-                    ] {
-                        option { value: mode, selected: ssl_mode == mode, "{text}" }
-                    }
-                }
-                p { class: "fg-3", style: "font-size:var(--fs-xs);margin:4px 0 0;",
-                    "The server certificate is not checked, as with libpq's prefer and require."
-                }
-            }
+            TlsSettings { state }
             // Schema
             div { class: "field mt-sm",
                 label { "Schema" }

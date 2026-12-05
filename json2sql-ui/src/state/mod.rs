@@ -107,8 +107,12 @@ pub struct PgConfig {
     pub database: String,
     pub username: String,
     pub password: String,
-    /// `sslmode` added to the URL: `disable`, `prefer` or `require` (#247).
+    /// `sslmode` added to the URL, one of `SSL_MODES` (#247, #259).
     pub ssl_mode: String,
+    /// `sslrootcert` of `verify-ca` / `verify-full`: a CA file, `system`, or empty for `~/.postgresql/root.crt` (#259).
+    pub ssl_root_cert: String,
+    /// `channel_binding=require` (#259).
+    pub channel_binding: bool,
 }
 
 impl Drop for PgConfig {
@@ -126,6 +130,8 @@ impl Default for PgConfig {
             username: String::new(),
             password: String::new(),
             ssl_mode: json2sql::ipc::default_ssl_mode(),
+            ssl_root_cert: String::new(),
+            channel_binding: false,
         }
     }
 }
@@ -146,13 +152,13 @@ impl PgConfig {
         };
 
         Zeroizing::new(format!(
-            "postgres://{}:{}@{}:{}/{}?sslmode={}",
+            "postgres://{}:{}@{}:{}/{}?{}",
             encode(&self.username),
             encode(&self.password),
             host,
             self.port,
             encode(&self.database),
-            encode(&self.ssl_mode)
+            json2sql::ipc::tls_query(&self.ssl_mode, &self.ssl_root_cert, self.channel_binding)
         ))
     }
 

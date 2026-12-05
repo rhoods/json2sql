@@ -11,7 +11,9 @@
 //! - struct `WorkerResult` — résultat final écrit atomiquement dans `result_file` avant fermeture du socket.
 //! - fn `new_socket_path` — génère un chemin de socket Unix temporaire unique (UUID v7).
 //! - fn `result_path` — le fichier résultat d'un socket : seule règle qui relie les deux noms (#122).
-//! - const `SSL_MODES` — les valeurs de `sslmode` que `connect` accepte (#247).
+//! - const `SSL_MODES` — les valeurs de `sslmode` que l'IHM propose (#247, #259).
+//! - fn `tls_query` — les options TLS d'une URL de connexion (`sslmode`, `sslrootcert`, `channel_binding`), encodées ;
+//!   l'IHM et le worker construisent leur URL avec (#259).
 //! - fn `default_ssl_mode` — le `sslmode` d'une connexion qui ne le précise pas : `prefer`, comme libpq (#247).
 //! - fn `test_worker_config` — la `WorkerConfig` des tests, unique (feature `test-support`, #123).
 //! - fn `lockfile_path` — chemin du lockfile empêchant plusieurs workers concurrents.
@@ -32,9 +34,15 @@ pub struct WorkerConfig {
     pub pg_port: u16,
     pub pg_database: String,
     pub pg_user: String,
-    /// `sslmode` of the connection: `disable`, `prefer` or `require` (#247). Absent from an older config: `prefer`.
+    /// `sslmode` of the connection, one of `SSL_MODES` (#247). Absent from an older config: `prefer`.
     #[serde(default = "default_ssl_mode")]
     pub pg_ssl_mode: String,
+    /// `sslrootcert` of `verify-ca` / `verify-full`: a CA file or `system`; empty for libpq's default (#259).
+    #[serde(default)]
+    pub pg_ssl_root_cert: String,
+    /// `channel_binding=require`: SCRAM authentication bound to the TLS channel (#259).
+    #[serde(default)]
+    pub pg_channel_binding: bool,
     pub pg_schema: String,
     pub schemas: Vec<TableSchema>,
     pub drop_existing: bool,
@@ -132,8 +140,26 @@ pub fn result_path(socket_path: &Path) -> PathBuf {
     socket_path.with_extension("json")
 }
 
-/// The `sslmode` values `connect` takes (#247).
-pub const SSL_MODES: [&str; 3] = ["disable", "prefer", "require"];
+/// The `sslmode` values the UI offers (#247, #259); `connect` also takes `allow`.
+pub const SSL_MODES: [&str; 5] = ["disable", "prefer", "require", "verify-ca", "verify-full"];
+
+/// The TLS options of a connection URL, percent-encoded: `sslmode`, the `sslrootcert` of a verify mode when given, and
+/// `channel_binding=require` when asked and TLS is possible (left out with `disable`, where it could only fail). The UI and the worker build their URLs with it (#259).
+#[must_use]
+pub fn tls_query(ssl_mode: &str, root_cert: &str, channel_binding: bool) -> String {
+    let encode = |s: &str| {
+        percent_encoding::utf8_percent_encode(s, percent_encoding::NON_ALPHANUMERIC).to_string()
+    };
+    let mut query = format!("sslmode={}", encode(ssl_mode));
+    if ssl_mode.starts_with("verify-") && !root_cert.is_empty() {
+        query.push_str("&sslrootcert=");
+        query.push_str(&encode(root_cert));
+    }
+    if channel_binding && ssl_mode != "disable" {
+        query.push_str("&channel_binding=require");
+    }
+    query
+}
 
 /// The `sslmode` of a connection that does not say: `prefer`, the default of libpq and `tokio-postgres` (#247).
 #[must_use]
@@ -153,6 +179,8 @@ pub fn test_worker_config(socket_path: PathBuf, result_file: PathBuf) -> WorkerC
         pg_database: "mydb".to_string(),
         pg_user: "user".to_string(),
         pg_ssl_mode: default_ssl_mode(),
+        pg_ssl_root_cert: String::new(),
+        pg_channel_binding: false,
         pg_schema: "public".to_string(),
         schemas: vec![],
         drop_existing: false,
@@ -267,6 +295,22 @@ mod tests {
         ] {
             assert_eq!(serde_json::to_string(&status).unwrap(), name);
         }
+    }
+
+    /// The root file goes with a verify mode only, encoded; channel binding when asked (#259).
+    #[test]
+    fn tls_query_carries_the_root_cert_of_a_verify_mode() {
+        assert_eq!(tls_query("prefer", "/ca.pem", false), "sslmode=prefer");
+        assert_eq!(
+            tls_query("verify-full", "/my ca/ca.pem", true),
+            "sslmode=verify%2Dfull&sslrootcert=%2Fmy%20ca%2Fca%2Epem&channel_binding=require"
+        );
+        assert_eq!(tls_query("verify-ca", "", false), "sslmode=verify%2Dca");
+        assert_eq!(
+            tls_query("disable", "", true),
+            "sslmode=disable",
+            "no channel binding without TLS"
+        );
     }
 
     #[test]

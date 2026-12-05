@@ -3155,6 +3155,7 @@ dependencies = [
  "rayon",
  "regex",
  "rustls",
+ "rustls-native-certs",
  "ryu",
  "serde",
  "serde_json",
