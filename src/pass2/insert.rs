@@ -245,8 +245,9 @@ pub(super) fn write_group_rows<S: RowSink, A: AnomalyCollect>(
 
 /// Write the rows of the ranked lists taken out of `schema` (#264): for each rank of each list, one row under a new
 /// id, child of the row just written (`row_id`), with the rank in `j2s_order`; none for a rank whose values are all
-/// empty (null, `""`, spaces, `[]`, `{}`: [`has_content`]). A filled value is written as it is, spaces included. A
-/// table of rows the path map does not have (Skip-ed) is skipped: its keys are dropped on purpose.
+/// empty (null, `""`, spaces: [`has_content`]) or not scalar (an object, an array, which has its own table). A
+/// filled value is written as it is, spaces included. A table of rows the path map does not have (Skip-ed) is
+/// skipped: its keys are dropped on purpose.
 pub(super) fn write_ranked_rows<S: RowSink, A: AnomalyCollect>(
     path_map: &HashMap<String, TableSchema>,
     ctx: &mut InsertCtx<'_, S, A>,
@@ -268,7 +269,8 @@ pub(super) fn write_ranked_rows<S: RowSink, A: AnomalyCollect>(
                         .unwrap_or(&Value::Null)
                 })
                 .collect();
-            if values.iter().any(|v| has_content(v)) {
+            // an object or an array has its own table: alone, it would make a row of NULLs
+            if values.iter().any(|v| is_scalar(v) && has_content(v)) {
                 write_rank_row(ctx, list, &values, row_id, rank.rank)?;
             }
         }
@@ -1059,6 +1061,16 @@ mod tests {
             &mut recorder,
         );
         assert_eq!(rows["t_ing"][1][3..], [" ".to_string(), "3".to_string()]);
+    }
+
+    #[test]
+    fn a_rank_holding_only_an_object_gets_no_row() {
+        let rows = write(
+            &listed_table(),
+            r#"{"ing1": "salt", "ing2": {"name": "oil"}, "qty3": [1]}"#,
+            &mut Recorder::default(),
+        );
+        assert_eq!(rows["t_ing"].len(), 1, "only rank 1 holds a scalar");
     }
 
     #[test]

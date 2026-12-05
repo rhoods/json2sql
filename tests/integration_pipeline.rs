@@ -209,6 +209,40 @@ async fn test_pipeline_ranked_list_beside_a_wide_companion() {
     .await;
 }
 
+/// #264: a table that keeps, once its ranked list is out, enough columns for the automatic groups gets both: the
+/// members go to the table of rows only, never to a group, and the groups take the rest.
+#[tokio::test]
+async fn test_pipeline_ranked_list_beside_column_groups() {
+    common::with_schema_url(|client, schema, url| async move {
+        let config = PipelineConfig {
+            db_url: Some(url),
+            pg_schema: schema.clone(),
+            ranked_lists: true,
+            group_columns: true,
+            ..base_config("dishes", "ranked_lists_grouped.jsonl")
+        };
+        let result = run_pipeline(config).await;
+        assert!(result.is_ok(), "pipeline should succeed: {result:?}");
+        let tables = tables_like(&client, &schema, "dishes").await;
+        assert_eq!(tables, ["dishes", "dishes_ing", "dishes_kiwi", "dishes_zulu"]);
+        let members: i64 = client
+            .query_one(
+                "SELECT count(*) FROM information_schema.columns \
+                 WHERE table_schema = $1 AND table_name <> 'dishes_ing' AND column_name ~ '^(ing|qty)[0-9]'",
+                &[&schema],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(members, 0, "no member is a column anywhere");
+        // row i fills its ranks 1 to 1 + i % 10: 6 × (1 + … + 10)
+        assert_eq!(common::row_count(&client, &schema, "dishes_ing").await, 330);
+        assert_eq!(common::row_count(&client, &schema, "dishes_kiwi").await, 30);
+        assert_eq!(common::row_count(&client, &schema, "dishes_zulu").await, 20);
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn test_pipeline_feature_collection_keeps_polygons() {
     common::with_schema_url(|client, schema, url| async move {

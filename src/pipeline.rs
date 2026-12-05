@@ -620,10 +620,14 @@ fn split_with_group_columns(pass1: &mut Pass1Result, cfg: &PipelineConfig) -> Re
     pass1.overflow_warnings.extend(overflow);
     for w in warnings {
         let message = w.to_message();
-        eprintln!(
-            "WARNING: group-columns: {}",
-            message.strip_prefix("schema-config: ").unwrap_or(&message)
-        );
+        let message = message.strip_prefix("schema-config: ").unwrap_or(&message);
+        // a ranked list taken out is a notice, not a problem (#264)
+        let label = if matches!(w, crate::schema::config::ConfigWarning::RankedList { .. }) {
+            "ranked-lists"
+        } else {
+            "WARNING: group-columns"
+        };
+        eprintln!("{label}: {message}");
     }
     Ok(())
 }

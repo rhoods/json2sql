@@ -337,8 +337,8 @@ CREATE TABLE meals_stringredient (
 | 1 | soy sauce | 3/4 cup |
 | 2 | water | 1/2 cup |
 
-Le rang 3 ne donne pas de ligne : toutes ses valeurs sont vides (`null`, `""`, une chaîne faite d'espaces, `[]`,
-`{}`). Une valeur remplie est écrite telle quelle. Les recettes qui contiennent de l'eau se trouvent par une jointure
+Le rang 3 ne donne pas de ligne : toutes ses valeurs sont vides (`null`, `""`, une chaîne faite d'espaces) ou ne
+sont pas des valeurs simples (un objet ou un tableau, qui a sa propre table). Une valeur remplie est écrite telle quelle. Les recettes qui contiennent de l'eau se trouvent par une jointure
 (`WHERE i.stringredient = 'water'`), au lieu de 20 conditions `OR`.
 
 **Quand.** Une famille d'au moins 8 colonnes devient une liste quand trois signaux sont d'accord :
@@ -363,7 +363,10 @@ famille. Une famille dont les nombres sont des valeurs (années, codes) n'est pa
 `ranked_lists = false` dans la section d'une table du TOML garde les siennes. Une section avec `suffix_columns`,
 `prefix_columns`, `strategy` ou ses propres `column_groups` garde aussi ses colonnes : elle les nomme. La table de
 lignes, elle, ne se règle pas dans le TOML : comme une table de groupe automatique, elle n'existe qu'après lui, et une
-section à son nom donne l'avertissement « not found ». Elle n'est ni coupée par le split ni découpée en groupes.
+section à son nom donne l'avertissement « not found » ; l'écran Stratégie de l'IHM la montre en lecture seule. Elle
+n'est ni coupée par le split ni découpée en groupes. L'import écrit une ligne par table de lignes créée
+(`ranked-lists: ranked list of 'meals' taken out into 'meals_stringredient'…`). Une valeur de `ranked_lists` qui n'est
+pas un booléen (`"false"`) est signalée et ignorée.
 
 ## `sibling` : des objets de même forme fusionnés en une table
 

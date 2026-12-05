@@ -23,6 +23,7 @@
 //! - struct `AutoSteps` — les étapes automatiques d'avant le split qu'on peut couper : listes numérotées, grilles de suffixes.
 //! - fn `AutoSteps::default` — toutes les étapes actives, comme la CLI sans option.
 //! - fn `apply_confirmed_lists` — dépivote, avant les grilles et les groupes, les listes numérotées que confirme l'échantillon (#264).
+//! - fn `list_notices` — l'avis de chaque table de lignes créée, pour que l'import dise ce qu'il a dépivoté (#264).
 //! - fn `toml_list_tables` — tables dont le TOML écarte les listes numérotées : `ranked_lists = false`, ou une forme déjà décidée.
 //! - fn `apply_confirmed_grids` — applique, avant les groupes, les grilles décidées qui s'appliquent, comme un `suffix_columns` du TOML (#243).
 //! - fn `grid_decisions` — la grille de chaque table éligible et ses signaux : une seule décision pour l'import et `--suggest`, tables pivotées comprises (#152, #249).
@@ -184,7 +185,9 @@ pub fn toml_group_tables(config: &SchemaConfig) -> (HashSet<String>, HashSet<Str
 /// a warning: grouping never fails an import. Before the groups, unless `steps.suffix_grids` is off
 /// (`--no-suffix-grids`), the suffix grids the sample confirms are applied ([`apply_confirmed_grids`], #243): the groups
 /// take the keys they leave. Before everything, unless `steps.ranked_lists` is off (`--no-ranked-lists`), the ranked
-/// lists the sample confirms leave their tables for tables of rows ([`apply_confirmed_lists`], #264). Returns the overflow warnings of the split and the warnings of the grids and the groups.
+/// lists the sample confirms leave their tables for tables of rows ([`apply_confirmed_lists`], #264). Returns the
+/// overflow warnings of the split; the notices of the ranked lists and the warnings of the grids and the groups; the
+/// grid decided for each table, applied or not.
 pub fn split_with_groups(
     schemas: &mut Vec<TableSchema>,
     stats: &mut Vec<ColumnStats>,
@@ -195,9 +198,12 @@ pub fn split_with_groups(
     steps: AutoSteps,
 ) -> (Vec<OverflowWarning>, Vec<ConfigWarning>, GridDecisions) {
     let (all, ticked) = asked;
-    if steps.ranked_lists {
-        apply_confirmed_lists(schemas, stats, samples, config);
-    }
+    let mut warnings = if steps.ranked_lists {
+        let lists = apply_confirmed_lists(schemas, stats, samples, config);
+        list_notices(schemas, lists)
+    } else {
+        Vec::new()
+    };
     let grids = steps.suffix_grids;
     let (own, auto) = config.map_or_default(toml_group_tables);
     let wanted = |t: &TableSchema| {
@@ -205,7 +211,7 @@ pub fn split_with_groups(
     };
     // decided even when `grids` is off: the UI shows the grid each table would get (#199)
     let decisions = grid_decisions(schemas, stats, samples, config, registry, (grids, false));
-    let mut warnings = apply_confirmed_grids(schemas, stats, &decisions);
+    warnings.extend(apply_confirmed_grids(schemas, stats, &decisions));
     if all || !ticked.is_empty() || !auto.is_empty() {
         warnings.extend(apply_auto_groups(schemas, stats, samples, registry, wanted));
     }
@@ -248,6 +254,21 @@ pub fn apply_confirmed_lists(
         .flat_map(|t| ranked_lists(t, samples))
         .collect();
     apply_ranked_lists(schemas, stats, &lists)
+}
+
+/// One notice per table of rows in `lists` (#264): an import says which columns it turned into rows.
+fn list_notices(schemas: &[TableSchema], lists: Vec<String>) -> Vec<ConfigWarning> {
+    lists
+        .into_iter()
+        .map(|list| ConfigWarning::RankedList {
+            table: schemas
+                .iter()
+                .find(|t| t.name == list)
+                .and_then(|t| t.parent_table.clone())
+                .unwrap_or_default(),
+            list,
+        })
+        .collect()
 }
 
 /// The tables the TOML keeps from the ranked lists: `ranked_lists = false`, or a table whose shape it already decides

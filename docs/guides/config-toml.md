@@ -32,6 +32,7 @@ symbols:
   - GroupConfig
   - ConfigWarning
   - ConfigWarning::to_message
+  - RankedList
   - apply_overrides
   - apply_overrides_complete
   - apply_config_file
@@ -146,7 +147,7 @@ Ce que chaque avertissement laisse de côté. Tous sont des avertissements : rie
 |---|---|---|
 | `UnknownTable` | une section `[t]` dont le nom n'est pas une table du schéma (nom PostgreSQL, tronqué) | toute la section |
 | `UnknownColumn` | une clé non réservée qui n'est pas une colonne | cette clé |
-| `UnknownType` | une chaîne que `parse_pg_type` ne reconnaît pas (dont `JSONB`), ou une valeur qui n'est pas une chaîne (`age = 5`, une section `[t.columns]`, #131) | ce type |
+| `UnknownType` | une chaîne que `parse_pg_type` ne reconnaît pas (dont `JSONB`), ou une valeur qui n'est pas une chaîne (`age = 5`, une section `[t.columns]`, #131) ; aussi `ranked_lists` qui n'est pas un booléen (#264) | ce type (la clé `ranked_lists`) |
 | `UnknownStrategy` | une valeur de `strategy` inconnue, dont `ignore` | la stratégie |
 | `RemovedStrategy` | `strategy = "normalize_dynamic_keys"`, retirée (#200) : la fusion `sibling` automatique fait le même travail | la stratégie |
 | `UnknownGroupStrategy` | `[group.g]` avec une autre stratégie que `keyed_pivot` | le groupe |
@@ -170,6 +171,7 @@ Ce que chaque avertissement laisse de côté. Tous sont des avertissements : rie
 | `ColumnGroupTooManyKeys` | groupes automatiques d'une table qui a plus de 2 000 clés au-dessus de `--group-floor` (#238) | les groupes de la table (le split seul la coupe) |
 | `ColumnGroupFusionUnconfirmed` | groupes automatiques (`--group-columns`, case de l'IHM, `"auto"`) d'une table sans signaux de données (pas d'échantillon de la Pass 1, colonnes changées depuis) dont une fusion restait à confirmer (#155) | la fusion (la table est groupée par ses noms seuls) |
 | `FlattenRefused` | `strategy = "flatten"` sur la racine, un tableau d'objets, une table qui n'est pas en `Columns` (Pivot, Jsonb, `AutoSplit`…), ou qui a des tables, des routes ou des colonnes aplaties à elle (#170) | le flatten (la table reste telle quelle) |
+| `RankedList` | pas un problème, un avis : une liste numérotée confirmée sortie de sa table vers une table de lignes (#264) ; la CLI l'affiche en `ranked-lists:` | rien |
 
 Les overrides de stratégie, qui les pose et ce qu'en fait `apply_single_user_override` (chemin IHM et snapshot) :
 
