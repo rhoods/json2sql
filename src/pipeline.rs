@@ -6,9 +6,10 @@
 //!
 //! Fonctions :
 //! - struct `PipelineConfig` — tous les paramètres résolus d'un import complet json2sql.
-//! - fn `run_pipeline` — enchaîne stdin → Pass 1 → overrides → dry-run ou DB → Pass 2 → rapport.
+//! - fn `run_pipeline` — enchaîne stdin → Pass 1 → overrides → dry-run ou vérifications d'avant DDL → DB → Pass 2 → rapport.
 //!
 //! Pass 2 :
+//! - fn `pass2_config` — la config de Pass 2 tirée de la ligne de commande et du format détecté en Pass 1.
 //! - fn `connect_and_create_tables` — connecte PG et crée les tables (DDL sans contraintes).
 //! - fn `run_pass2` — lance l'insertion des données (interruptible par Ctrl-C).
 //! - fn `ctrl_c_interrupt` — se résout sur Ctrl-C (arrêt propre de la Pass 2).
@@ -150,10 +151,17 @@ pub async fn run_pipeline(mut cfg: PipelineConfig) -> Result<()> {
                 .to_string(),
         )
     })?;
+    let mut pass2_cfg = pass2_config(&pass1, &cfg);
+    // Before any DDL: a wrong --table must not drop the existing tables (--drop-existing).
+    pass2_cfg.hint_format = Some(crate::pass2::runner::check_before_ddl(
+        &input_path,
+        &pass1.schemas,
+        &pass2_cfg,
+    )?);
     let client =
         connect_and_create_tables(db_url, &pass1.schemas, &cfg.pg_schema, cfg.drop_existing)
             .await?;
-    let pass2 = run_pass2(&input_path, &pass1, &client, db_url, &cfg).await?;
+    let pass2 = run_pass2(&input_path, &pass1, &client, db_url, &pass2_cfg).await?;
     finalize_pass2(&pass2, &cfg)
 }
 
@@ -203,12 +211,30 @@ async fn connect_and_create_tables(
     Ok(client)
 }
 
+/// The Pass 2 config of an import: command line, and the format Pass 1 (or the snapshot) detected.
+fn pass2_config(pass1: &Pass1Result, cfg: &PipelineConfig) -> crate::pass2::Pass2Config {
+    crate::pass2::Pass2Config {
+        root_table: cfg.root_table.clone(),
+        pg_schema: cfg.pg_schema.clone(),
+        parallel: cfg.parallel,
+        anomaly_dir: cfg.anomaly_dir.clone(),
+        limit: cfg.limit,
+        mem_flush_threshold_bytes: None,
+        ram_high_watermark: None,
+        ram_low_watermark: None,
+        verbose: false,
+        hint_format: pass1.detected_format.clone(),
+        skip_constraints: cfg.skip_constraints,
+        tune_wal: cfg.tune_wal,
+    }
+}
+
 async fn run_pass2(
     input_path: &Path,
     pass1: &Pass1Result,
     client: &tokio_postgres::Client,
     db_url: &str,
-    cfg: &PipelineConfig,
+    pass2_cfg: &crate::pass2::Pass2Config,
 ) -> Result<crate::pass2::runner::Pass2Result> {
     eprintln!("\nPass 2: inserting data...");
     crate::pass2::runner::run_interruptible(
@@ -216,20 +242,7 @@ async fn run_pass2(
         &pass1.schemas,
         client,
         db_url,
-        &crate::pass2::Pass2Config {
-            root_table: cfg.root_table.clone(),
-            pg_schema: cfg.pg_schema.clone(),
-            parallel: cfg.parallel,
-            anomaly_dir: cfg.anomaly_dir.clone(),
-            limit: cfg.limit,
-            mem_flush_threshold_bytes: None,
-            ram_high_watermark: None,
-            ram_low_watermark: None,
-            verbose: false,
-            hint_format: pass1.detected_format.clone(),
-            skip_constraints: cfg.skip_constraints,
-            tune_wal: cfg.tune_wal,
-        },
+        pass2_cfg,
         None,
         ctrl_c_interrupt(),
     )
