@@ -184,7 +184,9 @@ split_wide_tables(schemas, stats: ColumnStats de la Pass 1, RegistryConfig)
    │           apply_wide_strategy → AutoSplit (racine, table fusionnée, table de groupe ou reste d'une
    │           table groupée, #238) ou apply_non_autosplit_strategy
    │           (apply_pivot_split si un seul type, sinon AutoSplit ; jamais de grille de suffixes :
-   │           la grille confirmée passe avant, dans split_with_groups, #243) ;
+   │           la grille confirmée passe avant, dans split_with_groups, #243) ; may_split
+   │           saute la table d'une liste numérotée (rank_keys non vide, #264) : la Pass 2 n'écrit
+   │           que ses colonnes ;
    │           compagnons _wide / _pivot ajoutés à la fin, dans l'ordre des tables
    └─ phase 4  apply_column_limit_guard (si apply_pg_guard), puis exclude_absorbed_children
 → Vec<OverflowWarning>

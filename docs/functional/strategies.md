@@ -20,8 +20,9 @@ Ce que json2sql décide seul, d'après la **structure** du JSON (#200) :
 - la fusion **`sibling`** des objets de même forme, qui se désactive avec `--disable-strategy sibling` ou dans
   Setup > Strategy selection.
 
-Ce que json2sql trouve d'après les **noms** des clés et que les **données** confirment, appliqué par défaut : la
-grille de suffixes d'une table enfant, quand l'échantillon de la Pass 1 la confirme (#243 ; `--no-suffix-grids` la
+Ce que json2sql trouve d'après les **noms** des clés et que les **données** confirment, appliqué par défaut : les
+listes numérotées (`strIngredient1..20`), sorties en une table de lignes (#264 ; `--no-numbered-pivots` les garde en
+colonnes, voir [plus bas](#liste-numérotée--des-colonnes-numérotées-en-lignes)), puis la grille de suffixes d'une table enfant, quand l'échantillon de la Pass 1 la confirme (#243 ; `--no-suffix-grids` la
 laisse proposée, voir [plus bas](#grille-de-suffixes-suffix_columns--des-clés-à-suffixes-en-lignes-typées)), puis les
 groupes de colonnes sur les clés qui restent (#238 ; `--no-group-columns` les coupe). `--suggest` écrit ce que les
 noms proposent dans un TOML ; l'utilisateur garde ce qui lui convient et relance avec `--schema-config`. Le reste se
@@ -306,6 +307,66 @@ objet, `title_fr`… serait proposé en `suffix_columns` avec une colonne par la
 > reprendre, et un réimport dans une base créée avant garde l'ancien schéma sans `--drop-existing`.
 
 ---
+
+## Liste numérotée : des colonnes numérotées en lignes
+
+Certains JSON aplatissent une liste en colonnes numérotées : une recette [TheMealDB](https://www.themealdb.com) a
+`strIngredient1` à `strIngredient20` et `strMeasure1` à `strMeasure20`, presque toujours vides au-delà des premiers
+rangs. Depuis #264, json2sql en fait une **table de lignes**, une par rang rempli :
+
+```json
+{"idMeal": "52772", "strMeal": "Teriyaki Chicken Casserole",
+ "strIngredient1": "soy sauce",   "strMeasure1": "3/4 cup",
+ "strIngredient2": "water",       "strMeasure2": "1/2 cup",
+ "strIngredient3": "",            "strMeasure3": " "}
+```
+
+```sql
+CREATE TABLE meals (j2s_id UUID NOT NULL, idmeal VARCHAR(5), strmeal TEXT);   -- colonnes abrégées
+CREATE TABLE meals_stringredient (
+    j2s_id UUID NOT NULL,
+    j2s_meals_id UUID NOT NULL,   -- la recette
+    j2s_order BIGINT NOT NULL,    -- le rang : le numéro du nom (1 pour strIngredient1)
+    stringredient TEXT,
+    strmeasure TEXT
+);
+```
+
+| j2s_order | stringredient | strmeasure |
+|---|---|---|
+| 1 | soy sauce | 3/4 cup |
+| 2 | water | 1/2 cup |
+
+Le rang 3 ne donne pas de ligne : toutes ses valeurs sont vides (`null`, `""`, une chaîne faite d'espaces) ou ne
+sont pas des valeurs simples (un objet ou un tableau, qui a sa propre table). Une valeur remplie est écrite telle quelle. Les recettes qui contiennent de l'eau se trouvent par une jointure
+(`WHERE i.stringredient = 'water'`), au lieu de 20 conditions `OR`.
+
+**Quand.** Une famille d'au moins 8 colonnes devient une liste quand trois signaux sont d'accord :
+
+- **les noms** : ils ne diffèrent que par un nombre, toujours au même endroit (`strIngredient7`, `item_7_name`) ;
+- **les nombres** : ils se suivent à partir de 0 ou 1, chacun une fois. Des nombres espacés ou grands sont des valeurs :
+  `POP1950`, `POP1955`… (des années) restent des colonnes ;
+- **le remplissage**, dans l'échantillon de la Pass 1 : dans une ligne, les rangs remplis viennent d'abord, les vides
+  ensuite. Seules les lignes en partie remplies comptent ; il en faut au moins 10, et 95 % d'entre elles doivent suivre
+  cet ordre. Une famille toujours pleine ne prouve rien et reste en colonnes.
+
+Deux familles de mêmes rangs, remplies ensemble rang par rang (90 % des cas, comptés sur tous les rangs à la fois),
+partagent la table : une colonne par famille. Sinon, chacune a la sienne. Sur TheMealDB (790 recettes), les ingrédients
+et les mesures sont remplis ensemble dans 99,6 % des cas, et 8 152 lignes remplacent 40 colonnes.
+
+**Limites.** Seule une table à au moins 20 colonnes de données a un échantillon, et seule une table atteinte depuis la
+racine par des objets (pas sous un tableau d'objets). Une colonne remontée d'un enfant (`flatten`) n'entre dans aucune
+famille. Une famille dont les nombres sont des valeurs (années, codes) n'est pas transformée ; le rapport de
+`--suggest` la signale.
+
+**Régler.** `--no-numbered-pivots` (ou la case « Numbered pivots » de Setup) garde toutes les familles en colonnes ;
+`numbered_pivot = false` dans la section d'une table du TOML garde les siennes. Une section avec `suffix_columns`,
+`prefix_columns`, `strategy` ou ses propres `column_groups` garde aussi ses colonnes : elle les nomme. La table de
+lignes, elle, ne se règle pas dans le TOML : comme une table de groupe automatique, elle n'existe qu'après lui, et une
+section à son nom donne l'avertissement « not found » ; l'écran Stratégie de l'IHM la montre en lecture seule. Elle
+n'est ni coupée par le split ni découpée en groupes. L'import écrit une ligne par table de lignes créée
+(`numbered-pivots: numbered list of 'meals' taken out into 'meals_stringredient'…`). Une valeur de `numbered_pivot` qui n'est
+pas un booléen (`"false"`) est signalée et ignorée.
 
 ## `sibling` : des objets de même forme fusionnés en une table
 

@@ -10,8 +10,8 @@
 //! - fn `compute_jaccard_display` — calcule les infos d'affichage Jaccard pour une sélection de tables
 //! - fn `choose` — écrit le choix de tables dans le TOML du projet (ou le retire), puis relance le recalcul (#217 U3)
 //! - fn `choose_groups` — coche ou décoche les groupes de colonnes de tables dans le TOML, puis relance le recalcul
-//! - enum `Locked` — table listée que le TOML ne règle pas : table de groupe ou compagnon du découpage
-//! - fn `locked` — pourquoi le TOML ne peut pas régler une table listée (table de groupe, compagnon du découpage)
+//! - enum `Locked` — table listée que le TOML ne règle pas : table de groupe, table d'une liste numérotée (#264) ou compagnon du découpage
+//! - fn `locked` — pourquoi le TOML ne peut pas régler une table listée (table de groupe, table de lignes, compagnon du découpage)
 //! - fn `save_project_ui` — boutons Save / Save as… : le TOML ouvert, un nouveau dossier projet, ou une variante
 //! - fn `pick_save_target` — le TOML que choisit le dialogue : une variante, ou un nouveau dossier projet
 //! - fn `save_dialog` — titre, dossier et nom proposés par le dialogue d'enregistrement
@@ -106,6 +106,9 @@ enum Locked {
     Group,
     /// A table the split makes from its parent (`_wide` companion).
     Split,
+    /// The table of rows of a numbered list (#264), set from Setup (Numbered pivots) or `numbered_pivot` in its parent's
+    /// section.
+    Numbered,
 }
 
 /// Why `table` cannot be set: `None` for a table of the Pass 1, removed ones included (to come back on a Skip).
@@ -118,6 +121,11 @@ fn locked(table: &str, pass1: &[TableSchema], derived: &[TableSchema]) -> Option
         .any(|t| t.column_groups.iter().any(|g| g == table))
     {
         Some(Locked::Group)
+    } else if derived
+        .iter()
+        .any(|t| t.numbered_pivots.iter().any(|l| l == table))
+    {
+        Some(Locked::Numbered)
     } else {
         Some(Locked::Split)
     }
@@ -360,6 +368,7 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
     let lock = locked(&sel_name, &state.read().schema.pass1_schemas, &originals);
     let is_group_row = lock == Some(Locked::Group);
     let is_split_row = lock == Some(Locked::Split);
+    let is_ranked_row = lock == Some(Locked::Numbered);
     let group_parent = selected_table.parent_table.clone().unwrap_or_default();
 
     // Jaccard info + derived display strings — computed only when multi-select is active.
@@ -1004,6 +1013,13 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
                                         span { style: "font-family:'JetBrains Mono',monospace;color:var(--fg-2);", "{group_parent}" }
                                         ": a 1:1 table with the same j2s_id. Switch it from that table (Column groups)."
                                     }
+                                } else if is_ranked_row {
+                                    // ── Table of rows of a numbered list (#264): read-only ──
+                                    p { style: "font-size:var(--fs-sm);color:var(--fg-3);line-height:1.6;",
+                                        "Numbered list of "
+                                        span { style: "font-family:'JetBrains Mono',monospace;color:var(--fg-2);", "{group_parent}" }
+                                        ": its numbered columns, one row per filled rank. Turn it off in Setup (Numbered pivots) or with numbered_pivot = false in the section of that table."
+                                    }
                                 } else if is_split_row {
                                     // ── Companion of a split (#217): read-only ──
                                     p { style: "font-size:var(--fs-sm);color:var(--fg-3);line-height:1.6;",
@@ -1127,7 +1143,7 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
                                     }
 
                                     // Suffix grid (#199): its state, its columns, the suffixes to type
-                                    if !is_group_row && !is_split_row {
+                                    if lock.is_none() {
                                         crate::screens::strategy_grid::SuffixGridSection { key: "{sel_name}", state, table: sel_name.clone() }
                                     }
 
@@ -1261,9 +1277,11 @@ mod tests {
         let pass1 = vec![make_schema("p", None), make_schema("p_tags", Some("p"))];
         let mut p = make_schema("p", None);
         p.column_groups.push("p_kiwi".to_string());
+        p.numbered_pivots.push("p_ing".to_string());
         let derived = vec![
             p,
             make_schema("p_kiwi", Some("p")),
+            make_schema("p_ing", Some("p")),
             make_schema("p_wide", Some("p")),
         ];
         assert_eq!(locked("p", &pass1, &derived), None);
@@ -1273,6 +1291,7 @@ mod tests {
             "removed by a Skip"
         );
         assert_eq!(locked("p_kiwi", &pass1, &derived), Some(Locked::Group));
+        assert_eq!(locked("p_ing", &pass1, &derived), Some(Locked::Numbered));
         assert_eq!(locked("p_wide", &pass1, &derived), Some(Locked::Split));
     }
 

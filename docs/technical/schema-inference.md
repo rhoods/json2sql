@@ -152,6 +152,22 @@ Les colonnes tableau restent toujours dans la table principale.
 
 ---
 
+## 5 bis. Listes numérotées : des colonnes numérotées en table de lignes (#264)
+
+Avant les grilles et les groupes, `grouping::auto::apply_confirmed_lists` (sauf `--no-numbered-pivots`) cherche, dans chaque table encore `Columns` et non fusionnée, les familles de `names::numbered_families` (au moins 8 colonnes, mêmes mots, un numéro). `grouping::numbered::numbered_pivots` n'en garde une que si trois signaux sont d'accord :
+
+- **le nom** : chaque nom, JSON et PG, n'a qu'un nombre (au plus 4 chiffres), et le reste est le même pour tous (`split_rank` : `strIngredient12` → `strIngredient`, `item_3_name` → `item_name`) ;
+- **les nombres** : ils se suivent à partir de 0 ou 1, sans trou ni doublon (`item1` et `item01` sont refusés) ; des années (`POP1950`, `POP1955`) ne passent pas ;
+- **le remplissage** (`fills_in_order`), dans l'échantillon de la Pass 1 : parmi les lignes où la famille est en partie remplie (au moins `MIN_EVIDENCE_ROWS`, 10), 95 % ont leurs rangs remplis d'abord. Une famille toujours pleine ou toujours vide ne prouve rien.
+
+La présence de l'échantillon compte une chaîne faite d'espaces comme absente (`sample::has_content`) : TheMealDB met `" "` dans ses mesures inutilisées. Ce changement vaut aussi pour les signaux des groupes de colonnes ; la Pass 2, elle, écrit une valeur `" "` telle quelle.
+
+Deux familles aux mêmes rangs partagent une liste quand elles sont remplies ensemble (`pairs_with`) : parmi les cases (ligne, rang) où l'une est remplie, 90 % ont les deux. Le taux se compte sur tous les rangs à la fois, pour qu'un rang qui diverge ne coupe pas la paire.
+
+`schema::numbered_pivots::apply_numbered_pivots` crée alors la table de lignes (`{table}_{nom}`, enfant `ObjectArray` avec `j2s_order` = le rang, une colonne par famille au type élargi de ses membres, `rank_keys`), retire les membres de la table et somme leurs statistiques en une par colonne : le split, qui ne lit que les statistiques, ne les voit plus, et ne les envoie jamais dans `_wide`. La Pass 2 (`write_ranked_rows`) écrit une ligne par rang dont une valeur simple au moins a du contenu (un objet ou un tableau a sa propre table). `split_with_groups` rend un avis `ConfigWarning::NumberedList` par table de lignes, que la CLI affiche en `numbered-pivots:` et l'IHM avec ses avertissements.
+
+Mesuré sur deux jeux réels : TheMealDB (790 recettes, `strIngredient1..20` et `strMeasure1..20`) donne une table de 8 152 lignes, les rangs remplis dans l'ordre pour 778 et 773 lignes sur 778, et les deux familles remplies ensemble à 99,6 % ; Natural Earth (lieux, `POP1950..POP2050`) garde ses colonnes. Le snapshot garde la Pass 1 et son échantillon : la liste est sortie de nouveau à chaque relecture (`--schema-input`), comme les grilles. Limites : une table sans échantillon (moins de 20 colonnes de données, ou sous un tableau d'objets) n'est jamais dépivotée ; une colonne issue d'un `flatten` n'entre dans aucune famille.
+
 ## 6. Grille de suffixes (StructuredPivot) : proposée, appliquée seule quand les données la confirment
 
 **Fichier :** `src/schema/suffix_detector.rs`

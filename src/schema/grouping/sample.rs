@@ -35,6 +35,7 @@
 //! - fn `array_on_path` — erreur « tableau non pris en charge » sur le chemin d'une table.
 //! - fn `value_at` — valeur d'une colonne dans l'objet de la table, en suivant son chemin de clés.
 //! - fn `is_present` — vrai sauf pour null, la chaîne vide, le tableau vide et l'objet vide.
+//! - fn `has_content` — la présence de l'échantillon : `is_present`, et une chaîne faite d'espaces est absente aussi (#264).
 
 use std::path::Path;
 
@@ -151,7 +152,7 @@ pub fn observe_row(sample: &mut TableSample, row: &Value, target: &SampleTarget<
     for object in objects {
         sample
             .presence
-            .push_row(cells(object, target.columns).map(|cell| cell.is_some_and(is_present)));
+            .push_row(cells(object, target.columns).map(|cell| cell.is_some_and(has_content)));
         sample.values.observe_row(cells(object, target.columns));
     }
     Ok(())
@@ -316,6 +317,12 @@ pub fn is_present(value: &Value) -> bool {
     }
 }
 
+/// The presence rule of the sample: [`is_present`], and a string made only of spaces is absent too (#264): an API
+/// that fills its unused fields with `" "` (`TheMealDB`) has nothing in them. Pass 2 keeps such a value as it is.
+pub fn has_content(value: &Value) -> bool {
+    is_present(value) && value.as_str().is_none_or(|text| !text.trim().is_empty())
+}
+
 #[cfg(test)]
 #[cfg_attr(test, allow(clippy::disallowed_methods))]
 mod tests {
@@ -397,6 +404,16 @@ mod tests {
 
     fn counts(p: &Presence, columns: usize) -> Vec<usize> {
         (0..columns).map(|c| p.present_count(c)).collect()
+    }
+
+    #[test]
+    fn a_string_of_spaces_has_no_content_but_stays_present() {
+        let blank = serde_json::json!(" \t ");
+        assert!(is_present(&blank));
+        assert!(!has_content(&blank));
+        assert!(has_content(&serde_json::json!(" a ")));
+        assert!(has_content(&serde_json::json!(0)));
+        assert!(!has_content(&serde_json::Value::Null));
     }
 
     #[test]

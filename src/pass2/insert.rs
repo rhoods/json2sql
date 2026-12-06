@@ -24,10 +24,12 @@
 //! - fn `child_table` — table d'un champ : sa route d'abord (enfant rattaché sans fusion, #180), puis son chemin.
 //! - fn `write_row_of` — écrit la ligne d'une table pour un objet : colonnes générées puis colonnes de données.
 //! - fn `write_group_rows` — écrit les lignes des tables de groupes de colonnes d'une table (une par groupe qui a au moins une valeur).
+//! - fn `write_ranked_rows` — écrit les lignes des listes numérotées sorties d'une table : une par rang rempli, rang dans `j2s_order` (#264).
+//! - fn `write_rank_row` — une ligne d'une table de liste numérotée : nouvel id, parent, rang, puis les valeurs.
 //! - fn `column_value` — valeur JSON d'une colonne de données dans l'objet de sa table (via le champ d'origine si elle vient d'un `Flatten`).
 //! - fn `write_wide_row` — écrit une ligne EAV (clé, valeur) de la table wide compagnon.
 //! - fn `is_scalar` — vrai pour une valeur qui peut aller dans un compagnon (ni objet ni tableau).
-//! - fn `written_as_column` — vrai pour une clé écrite en colonne de la table ou d'un de ses groupes.
+//! - fn `written_as_column` — vrai pour une clé écrite en colonne de la table, d'un de ses groupes ou d'une de ses listes numérotées (#264).
 //! - fn `write_autosplit_rows` — écrit les paires clé/valeur de fréquence moyenne en lignes EAV
 //!   dans la table wide compagnon (stratégie `AutoSplit`), ou la grille de suffixes en lignes par
 //!   base quand le compagnon est un `StructuredPivot` (#163).
@@ -36,6 +38,7 @@
 //!   (table `AutoSplit`, ou table fusionnée coupée, #137).
 //! - fn `write_eav_rows` — une ligne EAV (clé, valeur) par clé moyenne du compagnon `AutoSplit`.
 //! - fn `push_data_col` — résout et coerce la valeur d'une colonne de données (flatten, JSONB, coercition).
+//! - fn `push_data_value` — écrit une valeur JSON déjà lue dans une colonne de données (JSONB, objet ou tableau à NULL, coercition).
 //! - fn `push_generated_col_insert` — écrit une colonne générée (`j2s_id`, `j2s_parent_id`, `j2s_order`).
 //! - fn `push_jsonb_col` — sérialise une valeur JSON brute en colonne JSONB ; octet nul (jsonb refuse `\u0000`) →
 //!   `NULL` + anomalie (#192).
@@ -51,7 +54,7 @@ use crate::db::copy_text::CopyEscaped;
 use crate::error::Result;
 use crate::pass2::coercer::contains_null_byte;
 use crate::pass2::sink::RowSink;
-use crate::schema::grouping::sample::is_present;
+use crate::schema::grouping::sample::{has_content, is_present};
 use crate::schema::table_schema::{InferredStrategy, TableSchema};
 use crate::schema::PATH_SEP;
 
@@ -102,18 +105,29 @@ fn push_data_col<A: AnomalyCollect>(
     obj: &serde_json::Map<String, Value>,
     row_id: Uuid,
 ) -> Result<()> {
-    let json_val = column_value(schema, col, obj);
+    push_data_value(
+        builder,
+        anomalies,
+        &schema.name,
+        col,
+        row_id,
+        column_value(schema, col, obj),
+    )
+}
 
+/// Pushes `json_val` into the data column `col` of `table`: raw JSON for a JSONB column, `NULL` for an object or an
+/// array that is not a PG array column (they have their own tables), else coerced to the column's type.
+fn push_data_value<A: AnomalyCollect>(
+    builder: &mut RowBuilder,
+    anomalies: &mut A,
+    table: &str,
+    col: &crate::schema::table_schema::ColumnSchema,
+    row_id: Uuid,
+    json_val: &Value,
+) -> Result<()> {
     // JSONB columns accept any JSON value — serialize the raw value directly.
     if matches!(col.pg_type, crate::schema::type_tracker::PgType::Jsonb) {
-        return push_jsonb_col(
-            builder,
-            anomalies,
-            &schema.name,
-            &col.name,
-            row_id,
-            json_val,
-        );
+        return push_jsonb_col(builder, anomalies, table, &col.name, row_id, json_val);
     }
 
     // Objects and non-array-typed arrays become child tables, not columns.
@@ -125,7 +139,7 @@ fn push_data_col<A: AnomalyCollect>(
         return Ok(());
     }
 
-    push_coerced(builder, anomalies, &schema.name, col, row_id, json_val)
+    push_coerced(builder, anomalies, table, col, row_id, json_val)
 }
 
 pub fn insert_object<S: RowSink, A: AnomalyCollect>(
@@ -161,6 +175,7 @@ pub fn insert_object<S: RowSink, A: AnomalyCollect>(
     }
 
     write_group_rows(path_map, ctx, schema, obj, row_id)?;
+    write_ranked_rows(path_map, ctx, schema, obj, row_id)?;
     write_autosplit_rows(path_map, ctx, schema, obj, row_id)?;
     recurse_children(path_map, ctx, schema, obj, row_id)?;
     Ok(())
@@ -226,6 +241,63 @@ pub(super) fn write_group_rows<S: RowSink, A: AnomalyCollect>(
         }
     }
     Ok(())
+}
+
+/// Write the rows of the numbered lists taken out of `schema` (#264): for each rank of each list, one row under a new
+/// id, child of the row just written (`row_id`), with the rank in `j2s_order`; none for a rank whose values are all
+/// empty (null, `""`, spaces: [`has_content`]) or not scalar (an object, an array, which has its own table). A
+/// filled value is written as it is, spaces included. A table of rows the path map does not have (Skip-ed) is
+/// skipped: its keys are dropped on purpose.
+pub(super) fn write_ranked_rows<S: RowSink, A: AnomalyCollect>(
+    path_map: &HashMap<String, TableSchema>,
+    ctx: &mut InsertCtx<'_, S, A>,
+    schema: &TableSchema,
+    obj: &serde_json::Map<String, Value>,
+    row_id: Uuid,
+) -> Result<()> {
+    for name in &schema.numbered_pivots {
+        let Some(list) = path_map.get(name.as_str()) else {
+            continue;
+        };
+        for rank in &list.rank_keys {
+            let values: Vec<&Value> = rank
+                .keys
+                .iter()
+                .map(|key| {
+                    key.as_deref()
+                        .and_then(|k| obj.get(k))
+                        .unwrap_or(&Value::Null)
+                })
+                .collect();
+            // an object or an array has its own table: alone, it would make a row of NULLs
+            if values.iter().any(|v| is_scalar(v) && has_content(v)) {
+                write_rank_row(ctx, list, &values, row_id, rank.rank)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// One row of the table of a numbered list: a new id, `parent_id`, the `rank`, then `values` in column order.
+fn write_rank_row<S: RowSink, A: AnomalyCollect>(
+    ctx: &mut InsertCtx<'_, S, A>,
+    list: &TableSchema,
+    values: &[&Value],
+    parent_id: Uuid,
+    rank: i64,
+) -> Result<()> {
+    let id = Uuid::now_v7();
+    let mut builder = RowBuilder::new();
+    let mut data = values.iter();
+    for col in &list.columns {
+        if col.is_generated {
+            push_generated_col_insert(&mut builder, col, id, Some(parent_id), Some(rank));
+        } else {
+            let value = data.next().copied().unwrap_or(&Value::Null);
+            push_data_value(&mut builder, ctx.anomalies, &list.name, col, id, value)?;
+        }
+    }
+    write_row(ctx.sinks, ctx.anomalies, &list.name, builder)
 }
 
 /// The rare keys of a group table the split cut by frequency, and its `_wide` companion (#238): only those keys go
@@ -489,8 +561,8 @@ const fn is_scalar(v: &Value) -> bool {
     !matches!(v, Value::Object(_) | Value::Array(_))
 }
 
-/// True when `key` is a column of `schema`, or a column or a rare key of one of its column groups (#238): written
-/// there, not in the companion.
+/// True when `key` is a column of `schema`, a column or a rare key of one of its column groups (#238), or a member of
+/// one of its numbered lists (#264): written there, not in the companion.
 fn written_as_column(
     path_map: &HashMap<String, TableSchema>,
     schema: &TableSchema,
@@ -500,12 +572,22 @@ fn written_as_column(
         g.find_by_original(key).is_some()
             || rare_keys(&g.effective_strategy()).is_some_and(|(keys, _)| keys.contains(key))
     };
+    let in_list = |l: &TableSchema| {
+        l.rank_keys
+            .iter()
+            .any(|r| r.keys.iter().flatten().any(|k| k == key))
+    };
     schema.find_by_original(key).is_some()
         || schema
             .column_groups
             .iter()
             .filter_map(|g| path_map.get(g.as_str()))
             .any(in_group)
+        || schema
+            .numbered_pivots
+            .iter()
+            .filter_map(|l| path_map.get(l.as_str()))
+            .any(in_list)
 }
 
 /// One EAV row (`key`, `value`) per medium key of the `AutoSplit` companion `wide_table_name`.
@@ -907,6 +989,102 @@ mod tests {
             1,
             "seule la ligne de t est comptée (#167)"
         );
+    }
+
+    // --- numbered lists (#264) ---
+
+    /// `t` (`a` TEXT) whose numbered list `ing1..3` / `qty1..3` went to `t_ing` (rank keys 1, 2, 3).
+    fn listed_table() -> HashMap<String, TableSchema> {
+        use crate::schema::table_schema::RankKeys;
+        let mut parent = TableSchema::new("t".to_string(), vec!["t".to_string()], 0);
+        parent
+            .columns
+            .push(ColumnSchema::generated("j2s_id", PgType::Uuid));
+        parent.columns.push(column("a", "a", PgType::Text));
+        parent.numbered_pivots.push("t_ing".to_string());
+        let mut list = TableSchema::new("t_ing".to_string(), vec!["t_ing".to_string()], 1);
+        list.parent_table = Some("t".to_string());
+        list.child_kind = Some(ChildKind::ObjectArray);
+        list.columns
+            .push(ColumnSchema::generated("j2s_id", PgType::Uuid));
+        list.columns.push(ColumnSchema::parent_fk("t"));
+        list.columns
+            .push(ColumnSchema::generated("j2s_order", PgType::BigInt));
+        list.columns.push(column("ing", "ing", PgType::Text));
+        list.columns.push(column("qty", "qty", PgType::Integer));
+        list.rank_keys = (1..=3)
+            .map(|rank| RankKeys {
+                rank,
+                keys: vec![Some(format!("ing{rank}")), Some(format!("qty{rank}"))],
+            })
+            .collect();
+        HashMap::from([("t".to_string(), parent), ("t_ing".to_string(), list)])
+    }
+
+    #[test]
+    fn a_numbered_list_gets_one_row_per_filled_rank_with_its_rank_in_order() {
+        let mut recorder = Recorder::default();
+        let rows = write(
+            &listed_table(),
+            r#"{"a": "A", "ing1": "salt", "qty1": 2, "ing2": "oil", "qty2": null, "ing3": " ", "qty3": ""}"#,
+            &mut recorder,
+        );
+        let id = ID.to_string();
+        assert_eq!(rows["t"], [[id.clone(), "A".to_string()]]);
+        let rows: Vec<Vec<String>> = rows["t_ing"].iter().map(|r| r[1..].to_vec()).collect();
+        assert_eq!(
+            rows,
+            [
+                [
+                    id.clone(),
+                    "1".to_string(),
+                    "salt".to_string(),
+                    "2".to_string()
+                ],
+                [id, "2".to_string(), "oil".to_string(), "\\N".to_string()],
+            ],
+            "rank 3 holds only spaces and an empty string: no row"
+        );
+        assert_eq!(
+            recorder.totals["t_ing"], 2,
+            "each row counts as a row written"
+        );
+        assert!(recorder.anomalies.is_empty(), "{:?}", recorder.anomalies);
+    }
+
+    #[test]
+    fn a_filled_rank_keeps_its_spaces() {
+        let mut recorder = Recorder::default();
+        let rows = write(
+            &listed_table(),
+            r#"{"ing1": "salt", "qty1": 1, "ing2": " ", "qty2": 3}"#,
+            &mut recorder,
+        );
+        assert_eq!(rows["t_ing"][1][3..], [" ".to_string(), "3".to_string()]);
+    }
+
+    #[test]
+    fn a_rank_holding_only_an_object_gets_no_row() {
+        let rows = write(
+            &listed_table(),
+            r#"{"ing1": "salt", "ing2": {"name": "oil"}, "qty3": [1]}"#,
+            &mut Recorder::default(),
+        );
+        assert_eq!(rows["t_ing"].len(), 1, "only rank 1 holds a scalar");
+    }
+
+    #[test]
+    fn the_members_of_a_numbered_list_never_go_to_the_wide_companion() {
+        let mut path_map = listed_table();
+        assert!(super::written_as_column(&path_map, &path_map["t"], "qty2"));
+        assert!(!super::written_as_column(&path_map, &path_map["t"], "qty4"));
+        path_map.remove("t_ing");
+        let rows = write(
+            &path_map,
+            r#"{"a": "A", "ing1": "salt"}"#,
+            &mut Recorder::default(),
+        );
+        assert_eq!(rows["t"].len(), 1, "a Skip-ed table of rows drops its keys");
     }
 
     #[test]
