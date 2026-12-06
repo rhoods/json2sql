@@ -24,6 +24,10 @@ de colonne (#267) :
 | pivot de suffixes (`suffix_pivot`) | base (`energy`, `fat`) | `name`, `value`, une par suffixe (`_100g` → `100g`, `_unit` → `unit`) |
 | pivot numéroté (`numbered_pivot`) | rang rempli (1, 2…) | `j2s_order`, une par base (`strIngredient`, `strMeasure`) |
 
+Le pivot de suffixes lit aussi la grille à l'envers, parties en début de clé (`min_temperature` : la colonne `min`,
+avec `prefix_columns`, voir [plus bas](#grille-de-suffixes-suffix_columns--des-clés-à-suffixes-en-lignes-typées)) :
+même table, même nom.
+
 La **fusion sibling** (`sibling_merge`) n'est pas un pivot : elle réunit des objets frères de même forme dans une
 seule table, une ligne par objet, au lieu d'une table par clé ; la **fusion par forme** (`sibling_merge_by_shape`) fait
 une table par forme quand ces objets n'ont pas tous les mêmes colonnes.

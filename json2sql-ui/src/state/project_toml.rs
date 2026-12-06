@@ -185,7 +185,7 @@ pub fn save_project(
 }
 
 /// The tables whose section of the TOML has a `strategy` the Strategy screen shows as a choice (Pivot, Jsonb, Skip,
-/// Columns). Other strategies (`flatten`, `structured_pivot`) are rules of the TOML, not buttons of the screen.
+/// Columns). Another strategy (`flatten`) is a rule of the TOML, not a button of the screen.
 pub fn toml_strategies(doc: &toml_edit::Document) -> HashMap<String, UserOverride> {
     doc.iter()
         .filter_map(|(table, item)| {
