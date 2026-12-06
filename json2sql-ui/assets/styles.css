@@ -42,7 +42,8 @@
   --s-default:  #6aa9ff;
   --s-jsonb:    #b48cf0;
   --s-flatten:  #5bcf8e;
-  --s-norm:     #f0b072;
+  --s-split:    #f0b072;
+  --s-merge:    #4fc8d0;
   --s-pivot:    #f0b072;
   --s-skip:     #e87862;
 
@@ -391,7 +392,8 @@ button { font-family: inherit; }
 .badge.default  { color: var(--s-default); border-color: rgba(106,169,255,.4); background: rgba(106,169,255,.1); }
 .badge.jsonb    { color: var(--s-jsonb);   border-color: rgba(180,140,240,.4); background: rgba(180,140,240,.1); }
 .badge.flatten  { color: var(--s-flatten); border-color: rgba(91,207,142,.4); background: rgba(91,207,142,.1); }
-.badge.normalize{ color: var(--s-norm);    border-color: rgba(240,176,114,.4); background: rgba(240,176,114,.12); }
+.badge.split    { color: var(--s-split);   border-color: rgba(240,176,114,.4); background: rgba(240,176,114,.12); }
+.badge.merge    { color: var(--s-merge);   border-color: rgba(79,200,208,.4); background: rgba(79,200,208,.1); }
 .badge.pivot    { color: var(--s-pivot);   border-color: rgba(240,176,114,.4); background: rgba(240,176,114,.12); }
 .badge.skip     { color: var(--s-skip);    border-color: rgba(232,120,98,.4); background: rgba(232,120,98,.1); }
 .badge.warn     { color: var(--warning);   border-color: rgba(240,176,114,.4); background: rgba(240,176,114,.12); }

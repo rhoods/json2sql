@@ -145,7 +145,7 @@ async fn test_pg_array_suffix_pivot_keeps_arrays_e2e() {
     .await;
 }
 
-/// Issue #61 — `SiblingCollapse` where a field is scalar in some siblings and a pg array in
+/// Issue #61 — `SiblingMerge` where a field is scalar in some siblings and a pg array in
 /// another: the union column stays an array (scalars wrapped as `{x}`) instead of TEXT + NULLs.
 #[tokio::test]
 async fn test_pg_array_sibling_union_keeps_arrays_e2e() {

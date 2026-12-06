@@ -33,7 +33,8 @@ mod design_css_tests {
         let css = design_css();
         assert!(css.contains(".badge.default"), "missing default badge");
         assert!(css.contains(".badge.jsonb"), "missing jsonb badge");
-        assert!(css.contains(".badge.normalize"), "missing normalize badge");
+        assert!(css.contains(".badge.split"), "missing split badge");
+        assert!(css.contains(".badge.merge"), "missing merge badge");
         assert!(css.contains(".badge.skip"), "missing skip badge");
         assert!(css.contains(".badge.flatten"), "missing flatten badge");
     }

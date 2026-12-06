@@ -45,7 +45,7 @@ pub fn apply_column_limit_guard(schemas: &mut [TableSchema]) -> Vec<OverflowWarn
     warnings
 }
 
-/// (Pivot, Jsonb, `SuffixPivot`, `SiblingCollapse`). `AutoSplit` does NOT absorb children.
+/// (Pivot, Jsonb, `SuffixPivot`, `SiblingMerge`). `AutoSplit` does NOT absorb children.
 ///
 /// The schemas must be topologically sorted (parents before children) for the single-pass
 /// transitive exclusion to work correctly. Safe to call multiple times (idempotent).
@@ -89,7 +89,7 @@ fn sibling_companions(schemas: &[TableSchema]) -> std::collections::HashSet<Stri
     schemas
         .iter()
         .filter_map(|s| match &*s.effective_strategy() {
-            InferredStrategy::SiblingCollapse(sibling) => Some(
+            InferredStrategy::SiblingMerge(sibling) => Some(
                 sibling
                     .wide_table_name
                     .iter()
@@ -162,7 +162,7 @@ mod tests {
     #[test]
     fn the_companion_of_a_split_merged_table_is_kept() {
         let mut merged = child("p", "root");
-        merged.inferred_strategy = InferredStrategy::SiblingCollapse(SiblingSchema {
+        merged.inferred_strategy = InferredStrategy::SiblingMerge(SiblingSchema {
             key_col_name: "key".to_string(),
             key_shape: KeyShape::Slug,
             array_children: false,

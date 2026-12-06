@@ -134,9 +134,9 @@ async fn test_limit_with_parallel() {
     .await;
 }
 
-// FR7: --limit composable with --disable-strategy.
+// FR7: --limit composable with --no-sibling-merge.
 #[tokio::test]
-async fn test_limit_composable_with_disable_strategy() {
+async fn test_limit_composable_with_no_sibling_merge() {
     use json2sql::schema::strategies::StrategyName;
     use std::collections::HashSet;
 
@@ -159,7 +159,7 @@ async fn test_limit_composable_with_disable_strategy() {
         assert_eq!(
             *p2.rows_per_table.get("users").unwrap_or(&0),
             2,
-            "--disable-strategy sibling + --limit 2 must import exactly 2 root objects"
+            "--no-sibling-merge + --limit 2 must import exactly 2 root objects"
         );
         assert_eq!(common::row_count(&client, &schema, "users").await, 2);
     })

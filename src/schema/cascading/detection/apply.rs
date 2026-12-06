@@ -51,7 +51,7 @@ fn apply_single_collapse(
     }
     parent.columns.push(key_column(key_col_name));
     parent.columns.extend(union_cols.iter().cloned());
-    parent.inferred_strategy = InferredStrategy::SiblingCollapse(sibling_schema);
+    parent.inferred_strategy = InferredStrategy::SiblingMerge(sibling_schema);
     let parent_name = schemas[collapse.parent_idx].name.clone();
     let absorbed = &collapse.absorbed_indices;
     co_sibling_groups(schemas, absorbed, obj_map, arr_map, &parent_name)
@@ -170,7 +170,7 @@ fn build_multi_group_entry(
     schema.columns = cols;
     schema.child_kind = Some(ChildKind::Object);
     schema.inferred_strategy =
-        InferredStrategy::SiblingCollapse(subgroup_sibling_schema(g, parent.array_children));
+        InferredStrategy::SiblingMerge(subgroup_sibling_schema(g, parent.array_children));
     schema.row_count = source_row_count;
     schema.merged_from = merged_sources(schemas, &absorbed_idx);
     (schema, co_siblings)
@@ -198,7 +198,7 @@ pub(super) fn apply_multi_collapse(
         })
         .collect();
     schemas[collapse.parent_idx].inferred_strategy =
-        InferredStrategy::SiblingCollapseMulti(sibling_groups);
+        InferredStrategy::SiblingMergeByShape(sibling_groups);
     let parent_ctx = ParentCtx {
         name: &schemas[collapse.parent_idx].name.clone(),
         path: &schemas[collapse.parent_idx].path.clone(),

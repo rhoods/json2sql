@@ -901,7 +901,7 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
                                     div { class: "section",
                                         h4 { "Bulk strategy" }
                                         div { class: "sub-h",
-                                            "Applied to all {selection_count} tables. Per-table strategies (normalize, pivot) must be set individually."
+                                            "Applied to all {selection_count} tables. A suffix grid is set table by table."
                                         }
                                         div { class: "strat-list",
                                             // Default
@@ -941,8 +941,8 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
                                                 },
                                                 span { class: "radio" }
                                                 span { class: "nm",
-                                                    "Pivot (EAV)"
-                                                    span { class: "dsc", "entity-attribute-value" }
+                                                    "Pivot — one row per key"
+                                                    span { class: "dsc", "key/value rows, as the split makes them; mixed types become TEXT" }
                                                 }
                                                 span { class: "badge pivot", "pivot" }
                                             }
@@ -1067,8 +1067,8 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
                                             },
                                             span { class: "radio" }
                                             span { class: "nm",
-                                                "Pivot (EAV)"
-                                                span { class: "dsc", "key/value rows in 3-column table" }
+                                                "Pivot — one row per key"
+                                                span { class: "dsc", "key/value rows, as the split makes them; mixed types become TEXT" }
                                             }
                                             span { class: "badge pivot", "pivot" }
                                         }
@@ -1149,7 +1149,7 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
 
                                     // Auto-detected notice
                                     if current_override.is_none() && matches!(inferred_strategy,
-                                        InferredStrategy::SuffixPivot(_) | InferredStrategy::SiblingCollapse(_) | InferredStrategy::AutoSplit { .. }
+                                        InferredStrategy::SuffixPivot(_) | InferredStrategy::SiblingMerge(_) | InferredStrategy::AutoSplit { .. }
                                     ) {
                                         p { style: "font-size:var(--fs-xs);color:var(--fg-4);margin-top:12px;font-style:italic;line-height:1.5;",
                                             "Auto-detected strategy — configurable via CLI only. Override above if needed."

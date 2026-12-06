@@ -743,7 +743,7 @@ async fn test_auto_split_strategy() {
 }
 
 // ---------------------------------------------------------------------------
-// InferredStrategy::SiblingCollapse sur une table intermédiaire pure container.
+// InferredStrategy::SiblingMerge sur une table intermédiaire pure container.
 // Fixture : 2 produits, chacun avec un objet `translations` contenant
 // exactement 3 clés ISO (fr, en, de) — chaque clé est un objet {label, desc}.
 // `translations` est un pure container (0 colonnes scalaires).
@@ -755,7 +755,7 @@ async fn test_auto_split_strategy() {
 //
 // Assertions :
 //   - 2 schemas (products + products_translations)
-//   - products_translations a SiblingCollapse, key TEXT, label TEXT, desc TEXT (colonne clé `key` : #200)
+//   - products_translations a SiblingMerge, key TEXT, label TEXT, desc TEXT (colonne clé `key` : #200)
 //   - 2 lignes dans products, 6 dans products_translations
 //   - Widget/fr → label="Bonjour", desc="Rouge"
 //   - Gadget/de → desc="Blau"
@@ -764,7 +764,7 @@ async fn test_auto_split_strategy() {
 async fn test_keyed_pivot_strategy() {
     common::with_schema_url(|client, schema, url| async move {
         let path = common::fixture("keyed_pivot.jsonl");
-        // sibling_threshold=3 : au moins 3 siblings pour déclencher SiblingCollapse
+        // sibling_threshold=3 : au moins 3 siblings pour déclencher SiblingMerge
         // sibling_jaccard=0.5 : Jaccard min acceptable
         let p1 = pass1::runner::run(&path, &common::pass1_config("products"), None).unwrap();
 
@@ -791,9 +791,9 @@ async fn test_keyed_pivot_strategy() {
         assert!(
             matches!(
                 translations_schema.inferred_strategy,
-                InferredStrategy::SiblingCollapse(_)
+                InferredStrategy::SiblingMerge(_)
             ),
-            "products_translations doit avoir la stratégie SiblingCollapse"
+            "products_translations doit avoir la stratégie SiblingMerge"
         );
 
         let data_cols: Vec<_> = translations_schema.data_columns().collect();
@@ -887,7 +887,7 @@ async fn test_keyed_pivot_strategy() {
 }
 
 // ---------------------------------------------------------------------------
-// SiblingCollapse pure container — siblings dont les enfants sont eux-mêmes des
+// SiblingMerge pure container — siblings dont les enfants sont eux-mêmes des
 // objets (pas de scalaires directs). L'union est vide mais data JSONB capture
 // la sous-structure complète.
 //
@@ -897,7 +897,7 @@ async fn test_keyed_pivot_strategy() {
 //
 // Assertions Pass 1 :
 //   - 2 schemas (graph + graph_genomes), gcf_* et NC_* absorbés
-//   - graph_genomes a SiblingCollapse, union_cols vide, colonne data JSONB présente
+//   - graph_genomes a SiblingMerge, union_cols vide, colonne data JSONB présente
 //
 // Assertions Pass 2 :
 //   - 6 lignes dans graph_genomes (2 records × 3 génomes)
@@ -932,9 +932,9 @@ async fn test_keyed_pivot_pure_container() {
         assert!(
             matches!(
                 genomes_schema.inferred_strategy,
-                InferredStrategy::SiblingCollapse(_)
+                InferredStrategy::SiblingMerge(_)
             ),
-            "graph_genomes doit avoir SiblingCollapse"
+            "graph_genomes doit avoir SiblingMerge"
         );
 
         // Union vide (pure containers)
@@ -970,7 +970,7 @@ async fn test_keyed_pivot_pure_container() {
 }
 
 // ---------------------------------------------------------------------------
-// InferredStrategy::SiblingCollapse sur des siblings ObjectArray.
+// InferredStrategy::SiblingMerge sur des siblings ObjectArray.
 // Fixture : 2 enregistrements "graph", chacun avec un objet `genomes`
 // contenant 3 clés génome (gcf_001/002/003) qui valent chacune un tableau
 // d'objets {length, source, target}. gcf_001 a 2 éléments pour id=1.
@@ -982,7 +982,7 @@ async fn test_keyed_pivot_pure_container() {
 //
 // Assertions Pass 1 :
 //   - 2 schemas (graph + graph_genomes), tables gcf_* absorbées
-//   - graph_genomes a SiblingCollapse avec array_children=true
+//   - graph_genomes a SiblingMerge avec array_children=true
 //   - graph_genomes a j2s_order parmi les colonnes générées
 //
 // Assertions Pass 2 :
@@ -1018,13 +1018,13 @@ async fn test_keyed_pivot_array_strategy() {
             .find(|s| s.name == "graph_genomes")
             .unwrap();
 
-        // La stratégie doit être SiblingCollapse avec array_children=true
+        // La stratégie doit être SiblingMerge avec array_children=true
         match &genomes_schema.inferred_strategy {
-            InferredStrategy::SiblingCollapse(SiblingSchema {
+            InferredStrategy::SiblingMerge(SiblingSchema {
                 array_children: true,
                 ..
             }) => {}
-            other => panic!("expected SiblingCollapse(array_children=true), got {other:?}"),
+            other => panic!("expected SiblingMerge(array_children=true), got {other:?}"),
         }
 
         // j2s_order doit être présent parmi les colonnes générées
@@ -1150,7 +1150,7 @@ async fn test_keyed_pivot_array_strategy() {
 // Tests end-to-end disabled_strategies dans Pass1Config
 // ---------------------------------------------------------------------------
 
-// disable sibling → aucune table SiblingCollapse dans le résultat
+// disable sibling → aucune table SiblingMerge dans le résultat
 #[test]
 fn test_disable_sibling_no_keyed_pivot_integration() {
     use json2sql::schema::strategies::StrategyName;
@@ -1158,17 +1158,17 @@ fn test_disable_sibling_no_keyed_pivot_integration() {
     use std::collections::HashSet;
 
     let path = common::fixture("keyed_pivot.jsonl");
-    // Avec sibling activé : SiblingCollapse attendu
+    // Avec sibling activé : SiblingMerge attendu
     let p1_normal = pass1::runner::run(&path, &common::pass1_config("products"), None).unwrap();
     assert!(
         p1_normal
             .schemas
             .iter()
-            .any(|s| matches!(s.inferred_strategy, InferredStrategy::SiblingCollapse(_))),
-        "sibling enabled → SiblingCollapse attendu dans le schema normal"
+            .any(|s| matches!(s.inferred_strategy, InferredStrategy::SiblingMerge(_))),
+        "sibling enabled → SiblingMerge attendu dans le schema normal"
     );
 
-    // Avec sibling désactivé : aucun SiblingCollapse
+    // Avec sibling désactivé : aucun SiblingMerge
     let config_disabled = pass1::runner::Pass1Config {
         registry: RegistryConfig {
             disabled_strategies: HashSet::from([StrategyName::Sibling]),
@@ -1181,8 +1181,8 @@ fn test_disable_sibling_no_keyed_pivot_integration() {
         !p1_disabled
             .schemas
             .iter()
-            .any(|s| matches!(s.inferred_strategy, InferredStrategy::SiblingCollapse(_))),
-        "sibling disabled → aucun SiblingCollapse dans le schema"
+            .any(|s| matches!(s.inferred_strategy, InferredStrategy::SiblingMerge(_))),
+        "sibling disabled → aucun SiblingMerge dans le schema"
     );
 }
 
@@ -1263,7 +1263,7 @@ async fn test_jsonb_strategy_root_table() {
 
 // ---------------------------------------------------------------------------
 // #200, T8 — la grille de suffixes n'est plus appliquée sans le TOML : la table, large et d'un seul type de valeur,
-// passe par le split identité/compagnon (Pivot), et `--disable-strategy structured_pivot` est refusé.
+// passe par le split identité/compagnon (Pivot) ; `structured_pivot` n'est pas une stratégie désactivable.
 // ---------------------------------------------------------------------------
 #[test]
 fn test_suffix_grid_is_not_applied_without_the_toml_integration() {
@@ -1921,7 +1921,7 @@ async fn test_object_array_heterogeneous_keeps_typed_columns_end_to_end() {
 // #137 : une table fusionnée large est coupée par fréquence, sur les statistiques de ses tables
 // sources additionnées.
 // Fixture : 20 lignes ; `translations` a trois objets sœurs (fr, en, de) fusionnés en une table
-// `m_translations` (SiblingCollapse, 60 lignes), et leurs `details` en une table synthétique
+// `m_translations` (SiblingMerge, 60 lignes), et leurs `details` en une table synthétique
 // `m_translations_details` (Columns, 60 lignes). Chaque objet a trois clés stables et une clé rare
 // sur cinq (r0..r4, s0..s4 : 12 lignes sur 60, 20 %, sous le seuil de 50 %).
 // ---------------------------------------------------------------------------
@@ -1961,7 +1961,7 @@ async fn test_merged_tables_are_split_by_frequency() {
             .unwrap();
         assert!(matches!(
             &merged.inferred_strategy,
-            InferredStrategy::SiblingCollapse(SiblingSchema { wide_table_name: Some(w), .. })
+            InferredStrategy::SiblingMerge(SiblingSchema { wide_table_name: Some(w), .. })
                 if w == "m_translations_wide"
         ));
         let kept: Vec<&str> = merged

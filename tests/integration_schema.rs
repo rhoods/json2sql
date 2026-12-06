@@ -203,7 +203,7 @@ fn test_schema_inference_no_db() {
 // Fixture : 2 produits avec un objet `images` qui a 3 clés numériques (schema
 // {imgid, uploader}) et 3 clés textuelles (schema {imgid, rev}).
 //
-// Résultat attendu : SiblingCollapseMulti — deux tables pivots distinctes.
+// Résultat attendu : SiblingMergeByShape — deux tables pivots distinctes.
 //   products_images_num  ← absorbe les clés numériques (imgid, uploader)
 //   products_images_key  ← absorbe les clés textuelles (imgid, rev)
 // Les 12 enfants originaux sont exclus du schéma.
@@ -216,7 +216,7 @@ fn test_keyed_pivot_mixed_key_shapes() {
 
     let names: Vec<&str> = p1.schemas.iter().map(|s| s.name.as_str()).collect();
 
-    // products + products_images (parent SiblingCollapseMulti) + 2 tables pivots synthétiques.
+    // products + products_images (parent SiblingMergeByShape) + 2 tables pivots synthétiques.
     assert_eq!(p1.schemas.len(), 4, "attendu 4 schemas, obtenu: {names:?}");
     assert!(names.contains(&"products"), "products manquant");
     assert!(
@@ -240,9 +240,9 @@ fn test_keyed_pivot_mixed_key_shapes() {
     assert!(
         matches!(
             images.inferred_strategy,
-            InferredStrategy::SiblingCollapseMulti(_)
+            InferredStrategy::SiblingMergeByShape(_)
         ),
-        "products_images doit avoir SiblingCollapseMulti"
+        "products_images doit avoir SiblingMergeByShape"
     );
 
     // Table pivot numérique : key + imgid + uploader
@@ -253,7 +253,7 @@ fn test_keyed_pivot_mixed_key_shapes() {
         .unwrap();
     assert!(matches!(
         num_pivot.inferred_strategy,
-        InferredStrategy::SiblingCollapse(_)
+        InferredStrategy::SiblingMerge(_)
     ));
     let num_cols: Vec<&str> = num_pivot.data_columns().map(|c| c.name.as_str()).collect();
     assert!(
@@ -277,7 +277,7 @@ fn test_keyed_pivot_mixed_key_shapes() {
         .unwrap();
     assert!(matches!(
         key_pivot.inferred_strategy,
-        InferredStrategy::SiblingCollapse(_)
+        InferredStrategy::SiblingMerge(_)
     ));
     let key_cols: Vec<&str> = key_pivot.data_columns().map(|c| c.name.as_str()).collect();
     assert!(
@@ -298,10 +298,10 @@ fn test_keyed_pivot_mixed_key_shapes() {
 // Fixture: images has 3 numeric-keyed tables (front_*, ingredients_*, nutrition_*)
 // AND an "uploaded" sub-object that is itself a pure container with 3 numeric children.
 // Expected:
-//   - images → SiblingCollapseMulti (text group = front/ingredients/nutrition, NOT uploaded)
-//   - images_key → SiblingCollapse for text children
+//   - images → SiblingMergeByShape (text group = front/ingredients/nutrition, NOT uploaded)
+//   - images_key → SiblingMerge for text children
 //   - images_uploaded → remains as independent table (significant container)
-//   - images_uploaded_num → SiblingCollapse for the numeric uploaded children
+//   - images_uploaded_num → SiblingMerge for the numeric uploaded children
 // ---------------------------------------------------------------------------
 #[test]
 fn test_sibling_significant_container_not_diluting_jaccard() {
@@ -325,18 +325,18 @@ fn test_sibling_significant_container_not_diluting_jaccard() {
         "root_images_key (pivot textuel) doit exister; schemas: {names:?}"
     );
 
-    // T1: images parent — all text children → synthetic pivot → SiblingCollapseMulti with one group.
+    // T1: images parent — all text children → synthetic pivot → SiblingMergeByShape with one group.
     let images = p1.schemas.iter().find(|s| s.name == "root_images").unwrap();
     assert!(
         matches!(
             images.inferred_strategy,
-            InferredStrategy::SiblingCollapseMulti(_)
+            InferredStrategy::SiblingMergeByShape(_)
         ),
-        "root_images doit avoir SiblingCollapseMulti; actual: {:?}",
+        "root_images doit avoir SiblingMergeByShape; actual: {:?}",
         images.inferred_strategy
     );
 
-    // Pure container detection: images_uploaded is itself a pure container → classic SiblingCollapse.
+    // Pure container detection: images_uploaded is itself a pure container → classic SiblingMerge.
     // Its numeric children (100..108) are collapsed into it directly.
     let uploaded = p1
         .schemas
@@ -346,19 +346,19 @@ fn test_sibling_significant_container_not_diluting_jaccard() {
     assert!(
         matches!(
             uploaded.inferred_strategy,
-            InferredStrategy::SiblingCollapse(_)
+            InferredStrategy::SiblingMerge(_)
         ),
-        "root_images_uploaded doit avoir SiblingCollapse (pure container); actual: {:?}",
+        "root_images_uploaded doit avoir SiblingMerge (pure container); actual: {:?}",
         uploaded.inferred_strategy
     );
     let cols: Vec<&str> = uploaded.data_columns().map(|c| c.name.as_str()).collect();
     assert!(
         cols.contains(&"uploaded_t"),
-        "SiblingCollapse uploaded : uploaded_t manquant; cols: {cols:?}"
+        "SiblingMerge uploaded : uploaded_t manquant; cols: {cols:?}"
     );
     assert!(
         cols.contains(&"uploader"),
-        "SiblingCollapse uploaded : uploader manquant; cols: {cols:?}"
+        "SiblingMerge uploaded : uploader manquant; cols: {cols:?}"
     );
 
     // The individual numeric children must have been absorbed (excluded from schema).
@@ -379,7 +379,7 @@ fn test_sibling_significant_container_not_diluting_jaccard() {
 //             (imgid, rev, angle, geometry, x1, x2, y1, y2, white_magic, normalize).
 //
 // Sans filtre : Jaccard(uploaded.1, uploaded.4) = 2/12 ≈ 0.17 < 0.5 → pas de collapse.
-// Avec filtre : colonnes rares exclues → Jaccard = 1.0 → images_uploaded = SiblingCollapse.
+// Avec filtre : colonnes rares exclues → Jaccard = 1.0 → images_uploaded = SiblingMerge.
 // ---------------------------------------------------------------------------
 #[test]
 fn test_sibling_noisy_schema_jaccard_filter() {
@@ -401,9 +401,9 @@ fn test_sibling_noisy_schema_jaccard_filter() {
     assert!(
         matches!(
             uploaded.inferred_strategy,
-            InferredStrategy::SiblingCollapse(_)
+            InferredStrategy::SiblingMerge(_)
         ),
-        "root_images_uploaded doit avoir SiblingCollapse; actual: {:?}",
+        "root_images_uploaded doit avoir SiblingMerge; actual: {:?}",
         uploaded.inferred_strategy
     );
 
@@ -434,7 +434,7 @@ fn test_sibling_noisy_schema_jaccard_filter() {
 // le filtre significant-container les élimine tous → regular vide → pas de collapse.
 //
 // Avec fix all-pure + fix child_routes : wave 0 fusionne uploaded.{1,2,3} en
-// SiblingCollapse, waves 1-2 créent les tables fusionnées pour les co-siblings et
+// SiblingMerge, waves 1-2 créent les tables fusionnées pour les co-siblings et
 // celles-ci survivent à exclude_absorbed_children via child_routes.
 // ---------------------------------------------------------------------------
 #[test]
@@ -446,7 +446,7 @@ fn test_sibling_all_pure_container_collapse() {
 
     let names: Vec<&str> = p1.schemas.iter().map(|s| s.name.as_str()).collect();
 
-    // root_uploaded doit exister et avoir SiblingCollapse.
+    // root_uploaded doit exister et avoir SiblingMerge.
     let uploaded = p1.schemas.iter().find(|s| s.name == "root_uploaded");
     assert!(
         uploaded.is_some(),
@@ -455,9 +455,9 @@ fn test_sibling_all_pure_container_collapse() {
     assert!(
         matches!(
             uploaded.unwrap().inferred_strategy,
-            InferredStrategy::SiblingCollapse(_)
+            InferredStrategy::SiblingMerge(_)
         ),
-        "root_uploaded doit avoir SiblingCollapse; actual: {:?}",
+        "root_uploaded doit avoir SiblingMerge; actual: {:?}",
         uploaded.unwrap().inferred_strategy
     );
 
@@ -502,11 +502,11 @@ fn test_sibling_all_pure_container_collapse() {
 // ---------------------------------------------------------------------------
 // Régression : les tables créées par cascade wave 1+ (co-sibling merge) ne
 // doivent pas être exclues par exclude_absorbed_children même quand leur
-// parent synthétique a SiblingCollapse (absorbs_children = true).
+// parent synthétique a SiblingMerge (absorbs_children = true).
 // Les tables enregistrées dans child_routes doivent être protégées.
 //
 // Structure : root.front.{en,fr,de}.sizes = {w, h}
-//   Wave 0 : front.{en,fr,de} → root_front (SiblingCollapse)
+//   Wave 0 : front.{en,fr,de} → root_front (SiblingMerge)
 //   Wave 1 : front.*.sizes → root_front_sizes (T, via child_routes)
 //   Bug    : T était exclu car root_front.absorbs_children() = true
 // ---------------------------------------------------------------------------
@@ -519,7 +519,7 @@ fn test_cascade_wave1_child_route_target_survives_keyed_pivot_parent() {
 
     let names: Vec<&str> = p1.schemas.iter().map(|s| s.name.as_str()).collect();
 
-    // root_front doit avoir SiblingCollapse (wave 0 a fusionné en, fr, de).
+    // root_front doit avoir SiblingMerge (wave 0 a fusionné en, fr, de).
     let front = p1.schemas.iter().find(|s| s.name == "root_front");
     assert!(
         front.is_some(),
@@ -528,9 +528,9 @@ fn test_cascade_wave1_child_route_target_survives_keyed_pivot_parent() {
     assert!(
         matches!(
             front.unwrap().inferred_strategy,
-            InferredStrategy::SiblingCollapse(_)
+            InferredStrategy::SiblingMerge(_)
         ),
-        "root_front doit avoir SiblingCollapse; actual: {:?}",
+        "root_front doit avoir SiblingMerge; actual: {:?}",
         front.unwrap().inferred_strategy
     );
 
@@ -598,7 +598,7 @@ fn test_sibling_pure_diluter_absorbed() {
 
     let names: Vec<&str> = p1.schemas.iter().map(|s| s.name.as_str()).collect();
 
-    // root_uploaded doit avoir SiblingCollapse.
+    // root_uploaded doit avoir SiblingMerge.
     let uploaded = p1.schemas.iter().find(|s| s.name == "root_uploaded");
     assert!(
         uploaded.is_some(),
@@ -608,9 +608,9 @@ fn test_sibling_pure_diluter_absorbed() {
     assert!(
         matches!(
             uploaded.inferred_strategy,
-            InferredStrategy::SiblingCollapse(_)
+            InferredStrategy::SiblingMerge(_)
         ),
-        "root_uploaded doit avoir SiblingCollapse; actual: {:?}",
+        "root_uploaded doit avoir SiblingMerge; actual: {:?}",
         uploaded.inferred_strategy
     );
 
@@ -636,11 +636,11 @@ fn test_sibling_pure_diluter_absorbed() {
 // ---------------------------------------------------------------------------
 // T3: is_mixed fallback unifié — quand ni le sous-groupe numérique (< threshold)
 // ni le sous-groupe texte (< threshold) n'est suffisant, mais que le groupe
-// combiné l'est, collapser en un seul SiblingCollapse avec key TEXT.
+// combiné l'est, collapser en un seul SiblingMerge avec key TEXT.
 //
 // Fixture : sizes.{100, 400} (numériques, 2 < threshold=3) + sizes.{full}
 // (texte, 1 < threshold). Séparément : ni num_ok ni non_ok. Combiné : 3
-// tables, toutes avec {w, h} → Jaccard = 1.0 → SiblingCollapse unifié.
+// tables, toutes avec {w, h} → Jaccard = 1.0 → SiblingMerge unifié.
 // ---------------------------------------------------------------------------
 #[test]
 fn test_sibling_mixed_unified_fallback() {
@@ -651,7 +651,7 @@ fn test_sibling_mixed_unified_fallback() {
 
     let names: Vec<&str> = p1.schemas.iter().map(|s| s.name.as_str()).collect();
 
-    // root_sizes doit exister et avoir SiblingCollapse (pas SiblingCollapseMulti).
+    // root_sizes doit exister et avoir SiblingMerge (pas SiblingMergeByShape).
     let sizes = p1.schemas.iter().find(|s| s.name == "root_sizes");
     assert!(
         sizes.is_some(),
@@ -659,11 +659,8 @@ fn test_sibling_mixed_unified_fallback() {
     );
     let sizes = sizes.unwrap();
     assert!(
-        matches!(
-            sizes.inferred_strategy,
-            InferredStrategy::SiblingCollapse(_)
-        ),
-        "root_sizes doit avoir SiblingCollapse (fallback unifié); actual: {:?}",
+        matches!(sizes.inferred_strategy, InferredStrategy::SiblingMerge(_)),
+        "root_sizes doit avoir SiblingMerge (fallback unifié); actual: {:?}",
         sizes.inferred_strategy
     );
 
@@ -1275,7 +1272,7 @@ async fn test_no_duplicate_pk_on_num_key_collision_structure() {
     .await;
 }
 
-/// Regression test for findings 1+2: `SiblingCollapseMulti` with two non-numeric clusters must
+/// Regression test for findings 1+2: `SiblingMergeByShape` with two non-numeric clusters must
 /// populate BOTH pivot tables, not just the last one (path collision bug).
 ///
 /// The fixture nests them under `attrs`: the root never takes a one-row-per-key strategy (#172).
@@ -1292,12 +1289,12 @@ async fn test_multi_cluster_non_numeric_both_pivots_populated() {
         cfg.registry.sibling_jaccard = 0.5;
         let p1 = pass1::runner::run(&path, &cfg, None).unwrap();
 
-        // Find the SiblingCollapseMulti parent and extract both pivot table names.
+        // Find the SiblingMergeByShape parent and extract both pivot table names.
         let pivot_tables: Vec<String> = p1
             .schemas
             .iter()
             .filter_map(|s| {
-                if let InferredStrategy::SiblingCollapseMulti(groups) = &s.inferred_strategy {
+                if let InferredStrategy::SiblingMergeByShape(groups) = &s.inferred_strategy {
                     Some(
                         groups
                             .iter()
@@ -1314,7 +1311,7 @@ async fn test_multi_cluster_non_numeric_both_pivots_populated() {
         assert_eq!(
             pivot_tables.len(),
             2,
-            "expected exactly 2 pivot tables from SiblingCollapseMulti; got {pivot_tables:?}"
+            "expected exactly 2 pivot tables from SiblingMergeByShape; got {pivot_tables:?}"
         );
 
         db::ddl::create_tables_no_constraints(&client, &p1.schemas, &schema, false, None)
@@ -1348,7 +1345,7 @@ async fn test_multi_cluster_non_numeric_both_pivots_populated() {
 // Régression : une table protégée comme cible de route garde ses propres cibles.
 //
 // Structure : root.images.selected.<type>.<langue> = {imgid, rev, sizes: {...}}
-//   Post-passe keyed-pivot : fr/en/de → p_images_selected_key (SiblingCollapse)
+//   Post-passe keyed-pivot : fr/en/de → p_images_selected_key (SiblingMerge)
 //   p_images_selected_key.child_routes["sizes"] → p_images_selected_key_sizes
 //   Bug : p_images_selected_key est sous une table absorbante, ses routes étaient
 //   jugées périmées → p_images_selected_key_sizes exclue, sizes perdus en Pass 2.
@@ -1378,7 +1375,7 @@ fn test_every_child_route_target_is_in_the_schema() {
 
 // ---------------------------------------------------------------------------
 // Invariant : une clé de `child_routes` est une clé du JSON (#182). Les segments
-// des pivots `SiblingCollapseMulti` (`key`, `num`, `num_2`) n'en sont pas : une
+// des pivots `SiblingMergeByShape` (`key`, `num`, `num_2`) n'en sont pas : une
 // route sous ce nom mène à une table que la Pass 2 ne remplit jamais.
 // ---------------------------------------------------------------------------
 #[test]

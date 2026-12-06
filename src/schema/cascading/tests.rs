@@ -51,19 +51,19 @@ fn test_jaccard_large_pure_containers_fast() {
         "finalize() grew ×{ratio:.1} from 2.5k to 10k pure-container siblings ({small:?} → {large:?}) — likely O(N²)"
     );
 
-    // The genomes table must have become a SiblingCollapse
+    // The genomes table must have become a SiblingMerge
     let genomes_schema = schemas.iter().find(|s| s.name == "root_genomes");
     assert!(genomes_schema.is_some(), "root_genomes table must exist");
     assert!(
         matches!(
             genomes_schema.unwrap().inferred_strategy,
-            InferredStrategy::SiblingCollapse(_)
+            InferredStrategy::SiblingMerge(_)
         ),
-        "root_genomes must be SiblingCollapse"
+        "root_genomes must be SiblingMerge"
     );
 }
 
-/// 500 homogeneous siblings (identical schemas) → all similar → collapsed into `SiblingCollapse`.
+/// 500 homogeneous siblings (identical schemas) → all similar → collapsed into `SiblingMerge`.
 #[test]
 fn test_jaccard_large_homogeneous_collapses() {
     let mut reg = SchemaRegistry::new(RegistryConfig {
@@ -86,9 +86,9 @@ fn test_jaccard_large_homogeneous_collapses() {
     assert!(
         matches!(
             translations.unwrap().inferred_strategy,
-            InferredStrategy::SiblingCollapse(_)
+            InferredStrategy::SiblingMerge(_)
         ),
-        "500 identical siblings must collapse into SiblingCollapse"
+        "500 identical siblings must collapse into SiblingMerge"
     );
 }
 
@@ -117,9 +117,9 @@ fn test_jaccard_outlier_in_large_group_rejected() {
     assert!(
         !matches!(
             items_schema.unwrap().inferred_strategy,
-            InferredStrategy::SiblingCollapse(_)
+            InferredStrategy::SiblingMerge(_)
         ),
-        "group with outlier (0 column overlap) must not collapse into SiblingCollapse"
+        "group with outlier (0 column overlap) must not collapse into SiblingMerge"
     );
 }
 
@@ -325,7 +325,7 @@ fn sibling_detection_schema_names_are_deterministic() {
     );
 }
 
-/// With threshold=2, a pair of 2 identical siblings must be auto-merged into a `SiblingCollapse`.
+/// With threshold=2, a pair of 2 identical siblings must be auto-merged into a `SiblingMerge`.
 #[test]
 fn test_sibling_threshold_two_detects_pair() {
     let mut reg = SchemaRegistry::new(RegistryConfig {
@@ -345,9 +345,9 @@ fn test_sibling_threshold_two_detects_pair() {
     assert!(
         matches!(
             nutriscore.inferred_strategy,
-            InferredStrategy::SiblingCollapse(_)
+            InferredStrategy::SiblingMerge(_)
         ),
-        "2 identical siblings with threshold=2 must become SiblingCollapse, got: {:?}",
+        "2 identical siblings with threshold=2 must become SiblingMerge, got: {:?}",
         nutriscore.inferred_strategy
     );
 }
@@ -369,13 +369,13 @@ fn test_sibling_threshold_three_does_not_detect_pair() {
     assert!(
         !matches!(
             nutriscore.inferred_strategy,
-            InferredStrategy::SiblingCollapse(_)
+            InferredStrategy::SiblingMerge(_)
         ),
-        "2 siblings with threshold=3 must NOT become SiblingCollapse"
+        "2 siblings with threshold=3 must NOT become SiblingMerge"
     );
 }
 
-/// Non-mixed group with 2 disjoint sub-schemas → greedy clustering produces `SiblingCollapseMulti`.
+/// Non-mixed group with 2 disjoint sub-schemas → greedy clustering produces `SiblingMergeByShape`.
 /// Without clustering this would fall through (global pairwise Jaccard = 0).
 #[test]
 fn test_schema_clustering_non_mixed_two_groups() {
@@ -397,11 +397,11 @@ fn test_schema_clustering_non_mixed_two_groups() {
     let schemas = reg.finalize();
     let dict = schemas.iter().find(|s| s.name == "root_dict").unwrap();
     assert!(
-        matches!(dict.inferred_strategy, InferredStrategy::SiblingCollapseMulti(_)),
-        "heterogeneous non-numeric group with 2 homogeneous clusters must produce SiblingCollapseMulti, got: {:?}",
+        matches!(dict.inferred_strategy, InferredStrategy::SiblingMergeByShape(_)),
+        "heterogeneous non-numeric group with 2 homogeneous clusters must produce SiblingMergeByShape, got: {:?}",
         dict.inferred_strategy
     );
-    if let InferredStrategy::SiblingCollapseMulti(groups) = &dict.inferred_strategy {
+    if let InferredStrategy::SiblingMergeByShape(groups) = &dict.inferred_strategy {
         assert_eq!(
             groups.len(),
             2,
@@ -431,11 +431,11 @@ fn test_schema_clustering_mixed_numeric_plus_clusters() {
     let schemas = reg.finalize();
     let images = schemas.iter().find(|s| s.name == "root_images").unwrap();
     assert!(
-        matches!(images.inferred_strategy, InferredStrategy::SiblingCollapseMulti(_)),
-        "mixed group with clusterable non-numeric siblings must produce SiblingCollapseMulti, got: {:?}",
+        matches!(images.inferred_strategy, InferredStrategy::SiblingMergeByShape(_)),
+        "mixed group with clusterable non-numeric siblings must produce SiblingMergeByShape, got: {:?}",
         images.inferred_strategy
     );
-    if let InferredStrategy::SiblingCollapseMulti(groups) = &images.inferred_strategy {
+    if let InferredStrategy::SiblingMergeByShape(groups) = &images.inferred_strategy {
         // numeric group + 2 non-numeric clusters = 3 total
         assert_eq!(
             groups.len(),
@@ -446,14 +446,14 @@ fn test_schema_clustering_mixed_numeric_plus_clusters() {
     }
 }
 
-/// Post-pass: after the BFS cascade, Columns children of a `SiblingCollapse` parent that
+/// Post-pass: after the BFS cascade, Columns children of a `SiblingMerge` parent that
 /// are numerous enough and sufficiently similar must be fused into a sub-pivot.
 ///
 /// Structure: `selected.{type}.{lang} = {imgid, rev}`
-/// Wave 0: selected absorbs {front, nutrition} → `SiblingCollapse` (key = image type).
+/// Wave 0: selected absorbs {front, nutrition} → `SiblingMerge` (key = image type).
 /// Cascade wave 1: creates one T table per shared lang code
 ///   (`root_selected_fr`, `root_selected_en`, `root_selected_de`).
-/// Post-pass: those 3 Columns children of the `SiblingCollapse` → merged into `root_selected_key`.
+/// Post-pass: those 3 Columns children of the `SiblingMerge` → merged into `root_selected_key`.
 #[test]
 #[allow(clippy::too_many_lines)] // single test case with verbose setup
 fn test_keyed_pivot_orphan_children_merged_by_post_pass() {
@@ -482,20 +482,20 @@ fn test_keyed_pivot_orphan_children_merged_by_post_pass() {
     assert!(
         matches!(
             selected.inferred_strategy,
-            InferredStrategy::SiblingCollapse(_)
+            InferredStrategy::SiblingMerge(_)
         ),
-        "root_selected must remain SiblingCollapse (type key), got: {:?}",
+        "root_selected must remain SiblingMerge (type key), got: {:?}",
         selected.inferred_strategy
     );
 
-    // Post-pass must create a SiblingCollapse sub-table directly under root_selected.
+    // Post-pass must create a SiblingMerge sub-table directly under root_selected.
     let sub_pivot = schemas.iter().find(|s| {
         s.parent_table.as_deref() == Some("root_selected")
-            && matches!(s.inferred_strategy, InferredStrategy::SiblingCollapse(_))
+            && matches!(s.inferred_strategy, InferredStrategy::SiblingMerge(_))
     });
     assert!(
         sub_pivot.is_some(),
-        "post-pass must create a SiblingCollapse child of root_selected for the 3 lang T tables;\n\
+        "post-pass must create a SiblingMerge child of root_selected for the 3 lang T tables;\n\
          schemas: {:?}",
         schemas
             .iter()
@@ -513,7 +513,7 @@ fn test_keyed_pivot_orphan_children_merged_by_post_pass() {
         .count();
     assert_eq!(
         columns_orphans, 0,
-        "all Columns children of the SiblingCollapse must be absorbed by the sub-pivot"
+        "all Columns children of the SiblingMerge must be absorbed by the sub-pivot"
     );
 }
 
@@ -534,7 +534,7 @@ fn test_keyed_pivot_orphan_children_not_merged_below_threshold() {
 
     let sub_pivot = schemas.iter().find(|s| {
         s.parent_table.as_deref() == Some("root_selected")
-            && matches!(s.inferred_strategy, InferredStrategy::SiblingCollapse(_))
+            && matches!(s.inferred_strategy, InferredStrategy::SiblingMerge(_))
     });
     assert!(
         sub_pivot.is_none(),
@@ -543,7 +543,7 @@ fn test_keyed_pivot_orphan_children_not_merged_below_threshold() {
 }
 
 /// Arrays under dynamic keys are columns of their parent (#84): `nova_groups_markers`
-/// {"2": [...], "3": [...], "4": [...]} is ONE table with three array columns, no key/value `SiblingCollapse`.
+/// {"2": [...], "3": [...], "4": [...]} is ONE table with three array columns, no key/value `SiblingMerge`.
 #[test]
 fn test_scalar_array_siblings_become_columns_of_one_table() {
     let mut reg = SchemaRegistry::new(RegistryConfig {
@@ -601,11 +601,8 @@ fn test_scalar_array_single_child_not_merged() {
         .find(|s| s.name == "product_markers")
         .unwrap();
     assert!(
-        !matches!(
-            markers.inferred_strategy,
-            InferredStrategy::SiblingCollapse(_)
-        ),
-        "a single array key must NOT become SiblingCollapse, got: {:?}",
+        !matches!(markers.inferred_strategy, InferredStrategy::SiblingMerge(_)),
+        "a single array key must NOT become SiblingMerge, got: {:?}",
         markers.inferred_strategy
     );
 }
@@ -633,9 +630,9 @@ fn test_disable_sibling_no_keyed_pivot() {
     assert!(
         matches!(
             langs_normal.inferred_strategy,
-            InferredStrategy::SiblingCollapse(_)
+            InferredStrategy::SiblingMerge(_)
         ),
-        "sibling enabled → SiblingCollapse expected"
+        "sibling enabled → SiblingMerge expected"
     );
 
     let mut reg_disabled = SchemaRegistry::new(RegistryConfig {
@@ -652,9 +649,9 @@ fn test_disable_sibling_no_keyed_pivot() {
     assert!(
         !matches!(
             langs_disabled.inferred_strategy,
-            InferredStrategy::SiblingCollapse(_)
+            InferredStrategy::SiblingMerge(_)
         ),
-        "sibling disabled → no SiblingCollapse"
+        "sibling disabled → no SiblingMerge"
     );
 }
 

@@ -7,7 +7,7 @@
 //! - fn `build_work_items` — construit les items de travail à partir des maps parent/enfants.
 //! - fn `build_sibling_ctx` — construit le contexte de détection pour un parent.
 //! - fn `should_skip_parent` — filtre les parents non éligibles.
-//! - fn `collect_sibling_collapses` — collecte les collapses détectés sur tous les parents éligibles.
+//! - fn `collect_sibling_merges` — collecte les collapses détectés sur tous les parents éligibles.
 //! - fn `detect_collapse` — le collapse d'un parent : clés mêlées, une seule table d'abord, sinon la détection mixte.
 //! - fn `single_collapse_of_alike_siblings` — une seule table pour des clés numériques et texte aux objets semblables
 //!   (#200) ; sinon la détection mixte décide.
@@ -28,7 +28,7 @@
 //! - fn `sibling_keys` — clé JSON (dernier segment de chemin) de chaque table sœur.
 //! - fn `union_of` — union des colonnes des tables sœurs.
 //! - fn `kind_label` — « Object » ou « `ObjectArray` », pour les logs.
-//! - struct `Subgroups` — sous-groupes d'un `SiblingCollapseMulti` en construction (suffixes uniques).
+//! - struct `Subgroups` — sous-groupes d'un `SiblingMergeByShape` en construction (suffixes uniques).
 //! - fn `Subgroups::push` — ajoute un sous-groupe avec un suffixe libre.
 //! - fn `key_examples` — jusqu'à 5 clés entre guillemets, pour le log.
 //! - fn `cluster_suffix` — suffixe voulu d'un cluster (préfixe commun des clés, sinon `cluster_{i}`).
@@ -93,7 +93,7 @@ fn try_unified_fallback(
         parent_idx: ctx.parent_idx,
         array_children: ctx.array_children,
         log_msg: format!(
-            "  Unified-fallback SiblingCollapse {label}: {parent} ({n} tables → 1, Jaccard {unified_jaccard:.2})"
+            "  Unified-fallback SiblingMerge {label}: {parent} ({n} tables → 1, Jaccard {unified_jaccard:.2})"
         ),
         kind: CollapseKind::Single {
             key_col_name: "key".to_string(),
@@ -126,7 +126,7 @@ const fn kind_label(array_children: bool) -> &'static str {
     }
 }
 
-/// Subgroups of a `SiblingCollapseMulti` being built: each one gets a table suffix unique
+/// Subgroups of a `SiblingMergeByShape` being built: each one gets a table suffix unique
 /// among the schemas and the subgroups already added.
 #[derive(Default)]
 struct Subgroups {
@@ -230,7 +230,7 @@ fn try_cluster_fallback(
         parent_idx: ctx.parent_idx,
         array_children: ctx.array_children,
         log_msg: format!(
-            "  Schema-cluster SiblingCollapseMulti: {parent} ({n} tables → {clusters} clusters)"
+            "  Schema-cluster SiblingMergeByShape: {parent} ({n} tables → {clusters} clusters)"
         ),
         kind: CollapseKind::Multi { groups: sub.groups },
         absorbed_indices: sub.all_absorbed,
@@ -303,7 +303,7 @@ fn jaccard_ok(schemas: &[TableSchema], indices: &[usize], ctx: &SiblingDetectCtx
     indices.len() >= ctx.threshold && pairwise_jaccard_min(schemas, indices) >= ctx.min_jaccard
 }
 
-/// Assemble a `SiblingCollapseMulti` collapse from pre-classified numeric/non-numeric groups.
+/// Assemble a `SiblingMergeByShape` collapse from pre-classified numeric/non-numeric groups.
 /// Each group gets a unique suffix via `pick_unique_suffix` to avoid name collisions.
 ///
 /// **Scenario 1 — numeric + two incompatible non-numeric clusters:**
@@ -352,7 +352,7 @@ fn assemble_mixed_collapse(
         parent_idx: ctx.parent_idx,
         array_children: ctx.array_children,
         log_msg: format!(
-            "  SiblingCollapseMulti {label} tables detected: {parent} ({n} tables → {pivots} pivot tables)"
+            "  SiblingMergeByShape {label} tables detected: {parent} ({n} tables → {pivots} pivot tables)"
         ),
         kind: CollapseKind::Multi { groups: sub.groups },
         absorbed_indices: sub.all_absorbed,
@@ -395,7 +395,7 @@ fn effective_jaccard_for_regular(
 /// Child-compatibility gate bypass threshold: skip the gate when Jaccard similarity is very high.
 const HIGH_JACCARD: f64 = 0.9;
 
-/// Build a synthetic `SiblingCollapseMulti` when the parent carries its own data or has
+/// Build a synthetic `SiblingMergeByShape` when the parent carries its own data or has
 /// significant containers — the parent cannot be repurposed as a pivot table itself.
 /// Returns `None` when the parent has data and the keys are non-numeric.
 ///
@@ -471,7 +471,7 @@ fn detect_homogeneous_collapse(
     Some(build_classic_keyed_pivot_collapse(schemas, ctx, regular))
 }
 
-/// Build a classic `SiblingCollapse` collapse: the pure-container parent absorbs all `regular`
+/// Build a classic `SiblingMerge` collapse: the pure-container parent absorbs all `regular`
 /// siblings into a single keyed pivot table.
 fn build_classic_keyed_pivot_collapse(
     schemas: &[TableSchema],
@@ -487,7 +487,7 @@ fn build_classic_keyed_pivot_collapse(
         parent_idx: ctx.parent_idx,
         array_children: ctx.array_children,
         log_msg: format!(
-            "  Sibling {} tables detected: {} ({} tables → 1)\n  Keys: {}\n  Jaccard min: {:.2} → strategy: SiblingCollapse (col: {} {})",
+            "  Sibling {} tables detected: {} ({} tables → 1)\n  Keys: {}\n  Jaccard min: {:.2} → strategy: SiblingMerge (col: {} {})",
             kind_label(ctx.array_children), ctx.parent_name, regular.len(), examples,
             ctx.min_jaccard, key_col_name, key_shape,
         ),
@@ -593,7 +593,7 @@ const fn should_skip_parent(
         )
 }
 
-pub(super) fn collect_sibling_collapses(
+pub(super) fn collect_sibling_merges(
     schemas: &[TableSchema],
     work: &[(String, Vec<usize>, bool)],
     threshold: usize,
@@ -646,7 +646,7 @@ fn detect_collapse(
 
 /// Numeric and text keys whose objects are alike make one table, like keys of one shape: the split is decided by the
 /// objects, not by the shape of their keys (#200). Only for a parent with no data of its own, whose siblings fold into
-/// it (a single `SiblingCollapse` takes any key in Pass 2); otherwise `None`, and the mixed detection decides.
+/// it (a single `SiblingMerge` takes any key in Pass 2); otherwise `None`, and the mixed detection decides.
 fn single_collapse_of_alike_siblings(
     schemas: &[TableSchema],
     ctx: &SiblingDetectCtx,

@@ -10,12 +10,12 @@ use json2sql::schema::table_schema::{InferredStrategy, UserOverride};
 
 pub const fn strategy_label(s: &InferredStrategy) -> &'static str {
     match s {
-        InferredStrategy::Columns => "DEFAULT",
+        InferredStrategy::Columns => "COLUMNS",
         InferredStrategy::Pivot => "PIVOT",
-        InferredStrategy::Jsonb => "JSONB SÉP.",
-        InferredStrategy::SuffixPivot(_) => "STRUCT PIVOT",
-        InferredStrategy::SiblingCollapse(_) => "SIBLING COLLAPSE",
-        InferredStrategy::SiblingCollapseMulti(_) => "SIBLING COLLAPSE MULTI",
+        InferredStrategy::Jsonb => "JSONB",
+        InferredStrategy::SuffixPivot(_) => "SUFFIX PIVOT",
+        InferredStrategy::SiblingMerge(_) => "SIBLING MERGE",
+        InferredStrategy::SiblingMergeByShape(_) => "MERGE BY SHAPE",
         InferredStrategy::AutoSplit { .. } => "AUTO SPLIT",
         InferredStrategy::Ignore => "SKIP",
         InferredStrategy::Flatten { .. } => "FLATTEN",
@@ -25,15 +25,15 @@ pub const fn strategy_label(s: &InferredStrategy) -> &'static str {
 /// Returns (`css_badge_class_suffix`, `short_label`) for the new design-system `.badge` classes.
 pub const fn strategy_badge(s: &InferredStrategy) -> (&'static str, &'static str) {
     match s {
-        InferredStrategy::Columns => ("default", "default"),
+        InferredStrategy::Columns => ("default", "columns"),
         InferredStrategy::Jsonb => ("jsonb", "jsonb"),
         InferredStrategy::Pivot => ("pivot", "pivot"),
         InferredStrategy::Ignore => ("skip", "skip"),
         InferredStrategy::Flatten { .. } => ("flatten", "flatten"),
-        InferredStrategy::SuffixPivot(_) => ("pivot", "struct pivot"),
-        InferredStrategy::SiblingCollapse(_) => ("pivot", "sibling collapse"),
-        InferredStrategy::SiblingCollapseMulti(_) => ("pivot", "sibling collapse multi"),
-        InferredStrategy::AutoSplit { .. } => ("normalize", "auto split"),
+        InferredStrategy::SuffixPivot(_) => ("pivot", "suffix pivot"),
+        InferredStrategy::SiblingMerge(_) => ("merge", "sibling merge"),
+        InferredStrategy::SiblingMergeByShape(_) => ("merge", "merge by shape"),
+        InferredStrategy::AutoSplit { .. } => ("split", "auto split"),
     }
 }
 
@@ -72,8 +72,8 @@ mod tests {
         );
         assert_eq!(lbl_eff, "pivot", "effective badge must be pivot");
         assert_eq!(
-            lbl_inf, "default",
-            "inferred badge must still be default (Columns)"
+            lbl_inf, "columns",
+            "inferred badge must still be columns (Columns)"
         );
         assert_eq!(cls_eff, "pivot");
         assert_eq!(cls_inf, "default");

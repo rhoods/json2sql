@@ -6,7 +6,7 @@
 //! doing nothing: the import goes on without them.
 //!
 //! Fonctions :
-//! - struct `GroupConfig` — définition d'un groupe de fusion (`SiblingCollapse` manuel).
+//! - struct `GroupConfig` — définition d'un groupe de fusion (`SiblingMerge` manuel).
 //! - struct `SchemaConfig` — config TOML complète (groupes de fusion + overrides par table).
 //! - fn `SchemaConfig::from_file` — charge et parse le fichier TOML.
 //! - fn `SchemaConfig::snapshot_path` — le snapshot de la clé `snapshot`, relatif au dossier du TOML (217b).
@@ -33,7 +33,7 @@
 //! - fn `override_column_type` — change le type d'une colonne, ou dit pourquoi c'est impossible.
 //! - fn `apply_group_overrides` — applique les groupes de fusion (`[group.*]`, stratégie `keyed_pivot`).
 //! - fn `build_merged_keyed_pivot_schema` — construit le schéma fusionné (colonnes union + clé `key`, ou `j2s_key`, comme une fusion `sibling`).
-//! - fn `apply_keyed_pivot_merge` — fusionne N tables membres en une seule `SiblingCollapse`, routée depuis leur parent
+//! - fn `apply_keyed_pivot_merge` — fusionne N tables membres en une seule `SiblingMerge`, routée depuis leur parent
 //!   (#171) ; refuse un membre qu'une ligne du groupe ne peut pas garder.
 //! - enum `TomlStrategy` — la valeur `strategy` d'une section, lue une fois (#132).
 //! - fn `TomlStrategy::name` — le nom TOML de la valeur.
@@ -110,7 +110,7 @@ use crate::schema::wide_strategies::{
 ///
 /// Keys are the `PostgreSQL` column names (sanitized). Values are SQL type strings.
 /// Special keys: `strategy`, `suffix_columns`.
-/// Définition d'un groupe de fusion (`SiblingCollapse` manuel).
+/// Définition d'un groupe de fusion (`SiblingMerge` manuel).
 #[derive(Debug, Deserialize)]
 pub struct GroupConfig {
     pub strategy: String,
@@ -331,7 +331,7 @@ impl ConfigWarning {
                 format!("schema-config: strategy '{strategy}' for '{table}' no longer exists, ignored: {hint}")
             }
             Self::UnknownGroupStrategy { group, strategy } =>
-                format!("schema-config: unknown group strategy '{strategy}' for group '{group}', ignored"),
+                format!("schema-config: unknown group strategy '{strategy}' for group '{group}', ignored: the group strategy is sibling_merge"),
             Self::GroupMergeFailed { group, found, expected } =>
                 format!("group '{group}': {found}/{expected} member(s) found, merge ignored"),
             Self::GroupMemberUnsupported { group, member } =>
@@ -876,7 +876,7 @@ fn suffix_columns_already_applied(
 }
 
 /// Same compatibility guard for the `columns` strategy and `suffix_columns`: once a table is
-/// no longer Columns (SiblingCollapse/AutoSplit/Pivot via cascade/wide-table detection), its
+/// no longer Columns (SiblingMerge/AutoSplit/Pivot via cascade/wide-table detection), its
 /// column names are gone and the override can't be applied safely — reject rather than
 /// silently overwrite (#31).
 fn require_columns_strategy(
@@ -996,7 +996,8 @@ pub fn apply_group_overrides(
     let mut warnings = Vec::new();
     for (group_name, group_cfg) in &config.group {
         match group_cfg.strategy.to_lowercase().as_str() {
-            "keyed_pivot" => {
+            // `keyed_pivot` before #267, still read
+            "sibling_merge" | "keyed_pivot" => {
                 if let Some(w) = apply_keyed_pivot_merge(schemas, group_name, &group_cfg.members) {
                     warnings.push(w);
                 }
@@ -1083,7 +1084,7 @@ fn build_merged_keyed_pivot_schema(group_name: &str, cloned: &[TableSchema]) -> 
         numeric_scale: None,
     });
     merged.columns.extend(union_cols);
-    merged.inferred_strategy = InferredStrategy::SiblingCollapse(SiblingSchema {
+    merged.inferred_strategy = InferredStrategy::SiblingMerge(SiblingSchema {
         key_col_name,
         key_shape: KeyShape::Mixed,
         array_children: false,
@@ -1150,7 +1151,7 @@ fn apply_keyed_pivot_merge(
     schemas.insert(insert_pos, merged);
 
     eprintln!(
-        "  Groupe '{}' : {} tables → 1 (SiblingCollapse)",
+        "  Groupe '{}' : {} tables → 1 (SiblingMerge)",
         group_name,
         indices.len()
     );
@@ -2639,12 +2640,13 @@ mod tests {
 
     #[test]
     fn apply_group_overrides_merge_failure_returns_warning() {
+        // `sibling_merge` since #267 (`keyed_pivot`, its old name, is still read: see the other group tests)
         let mut schemas = vec![simple_table("a")];
         let mut group = HashMap::new();
         group.insert(
             "merged".to_string(),
             GroupConfig {
-                strategy: "keyed_pivot".to_string(),
+                strategy: "sibling_merge".to_string(),
                 members: vec!["a".to_string(), "b".to_string()],
             },
         );
@@ -2733,7 +2735,7 @@ mod tests {
             let config: SchemaConfig = toml::from_str(MERGED_AB).unwrap();
             assert_eq!(apply_group_overrides(&mut schemas, &config), []);
             match &schemas[1].inferred_strategy {
-                InferredStrategy::SiblingCollapse(s) => s.key_col_name.clone(),
+                InferredStrategy::SiblingMerge(s) => s.key_col_name.clone(),
                 other => panic!("not a sibling table: {other:?}"),
             }
         };

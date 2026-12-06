@@ -4,7 +4,7 @@
 //! - fn `table_keys` — les clés d'une table telles que le split les lit (ses statistiques, ou celles de ses tables `merged_from` sommées), pour le choix des groupes (#238).
 //! - fn `candidate_keys` — les clés des tables que le split peut couper, par table (seules leurs statistiques sont lues, #217).
 //! - fn `observed_keys_of` — les clés d'une table : à son nom, ou sommées sur ses tables `merged_from` (#137).
-//! - fn `may_split` — vrai pour une table encore `Columns`, ou fusionnée (`SiblingCollapse`) pas encore coupée, sans stratégie du TOML ni de l'IHM, et qui n'est pas la table d'une liste numérotée (#264) : celles que le split peut couper.
+//! - fn `may_split` — vrai pour une table encore `Columns`, ou fusionnée (`SiblingMerge`) pas encore coupée, sans stratégie du TOML ni de l'IHM, et qui n'est pas la table d'une liste numérotée (#264) : celles que le split peut couper.
 //! - fn `frequency_split_only` — vrai pour la racine et une table fusionnée : coupées par fréquence seulement.
 //! - fn `scalar_col_count` — colonnes de données scalaires d'une table, sans ses tableaux PG ni sa clé sœur.
 //! - struct `WideStats` — mesures d'une table wide (lignes, colonnes scalaires, ratio stable).
@@ -174,14 +174,14 @@ pub(super) struct FinalizerConfig {
     log: bool,
 }
 
-/// A table still `Columns`, or a `SiblingCollapse` table not split yet whose statistics are those of its
+/// A table still `Columns`, or a `SiblingMerge` table not split yet whose statistics are those of its
 /// `merged_from` tables (#137): before them, its name held the statistics of the table before the fusion (#45,
 /// finding 6), so a snapshot saved before #137 leaves it whole. Never a table the TOML or the UI gave a strategy,
 /// `columns` included (#200).
 const fn may_split(schema: &TableSchema) -> bool {
     let splittable = match &schema.inferred_strategy {
         InferredStrategy::Columns => true,
-        InferredStrategy::SiblingCollapse(sibling) => {
+        InferredStrategy::SiblingMerge(sibling) => {
             sibling.wide_table_name.is_none() && !schema.merged_from.is_empty()
         }
         _ => false,
@@ -197,10 +197,7 @@ const fn may_split(schema: &TableSchema) -> bool {
 /// is already a pivot of its siblings: only the frequency split applies (#137).
 const fn frequency_split_only(schema: &TableSchema) -> bool {
     schema.parent_table.is_none()
-        || matches!(
-            schema.inferred_strategy,
-            InferredStrategy::SiblingCollapse(_)
-        )
+        || matches!(schema.inferred_strategy, InferredStrategy::SiblingMerge(_))
 }
 
 /// The scalar data columns of `schema`, without its PG arrays and its sibling key `key_col`.
@@ -493,7 +490,7 @@ fn build_wide_pivot_schema(
         .push(ColumnSchema::data("value", value_type, false));
     wide_schema.inferred_strategy = InferredStrategy::Pivot;
     // A merged table keeps its strategy, which writes its rows, and names its companion (#137).
-    if let InferredStrategy::SiblingCollapse(sibling) = &mut schema.inferred_strategy {
+    if let InferredStrategy::SiblingMerge(sibling) = &mut schema.inferred_strategy {
         sibling.wide_table_name = Some(wide_name);
         return wide_schema;
     }
@@ -568,7 +565,7 @@ mod tests {
     //
     // apply_wide_table_strategies boucle sur `tables` — les chemins PRÉ-fusion de la Phase 1.
     // Un chemin pré-fusion peut toujours se résoudre, via NamingRegistry, vers une table que
-    // la Phase 2 a déjà fusionnée (SiblingCollapse) — apply_wide_strategy ne doit alors JAMAIS
+    // la Phase 2 a déjà fusionnée (SiblingMerge) — apply_wide_strategy ne doit alors JAMAIS
     // la retraiter avec ce TableEntry, quel qu'il soit.
     // ---------------------------------------------------------------------------
     #[test]
@@ -585,7 +582,7 @@ mod tests {
             naming.table_name_from_dot_key(path_key);
         }
 
-        // Simule la Phase 2 ayant déjà fusionné "root_foo" en SiblingCollapse — une forme de
+        // Simule la Phase 2 ayant déjà fusionné "root_foo" en SiblingMerge — une forme de
         // colonnes différente de ce que le TableEntry brut (5 colonnes scalaires) produirait.
         let mut fused = TableSchema::new(
             "root_foo".to_string(),
@@ -593,7 +590,7 @@ mod tests {
             1,
         );
         fused.parent_table = Some("root".to_string());
-        fused.inferred_strategy = InferredStrategy::SiblingCollapse(SiblingSchema {
+        fused.inferred_strategy = InferredStrategy::SiblingMerge(SiblingSchema {
             key_col_name: "key".to_string(),
             key_shape: KeyShape::Slug,
             array_children: false,
@@ -629,9 +626,9 @@ mod tests {
         assert!(
             matches!(
                 schemas[0].inferred_strategy,
-                InferredStrategy::SiblingCollapse(_)
+                InferredStrategy::SiblingMerge(_)
             ),
-            "le SiblingCollapse de la Phase 2 doit survivre intact — trouvé : {:?}",
+            "le SiblingMerge de la Phase 2 doit survivre intact — trouvé : {:?}",
             schemas[0].inferred_strategy
         );
         assert_eq!(
@@ -646,7 +643,7 @@ mod tests {
         let mut t = TableSchema::new("p".to_string(), vec!["p".to_string()], 1);
         t.parent_table = Some("root".to_string());
         t.child_kind = Some(ChildKind::Object);
-        t.inferred_strategy = InferredStrategy::SiblingCollapse(SiblingSchema {
+        t.inferred_strategy = InferredStrategy::SiblingMerge(SiblingSchema {
             key_col_name: "key".to_string(),
             key_shape: KeyShape::Slug,
             array_children: false,
@@ -692,7 +689,7 @@ mod tests {
         ];
         apply_wide_table_strategies(&mut schemas, &stats, &make_config());
 
-        let InferredStrategy::SiblingCollapse(sibling) = &schemas[0].inferred_strategy else {
+        let InferredStrategy::SiblingMerge(sibling) = &schemas[0].inferred_strategy else {
             panic!(
                 "the merged table keeps its strategy: {:?}",
                 schemas[0].inferred_strategy
@@ -751,7 +748,7 @@ mod tests {
         assert_eq!(schemas.len(), 1);
         assert!(matches!(
             &schemas[0].inferred_strategy,
-            InferredStrategy::SiblingCollapse(s) if s.wide_table_name.is_none()
+            InferredStrategy::SiblingMerge(s) if s.wide_table_name.is_none()
         ));
     }
 

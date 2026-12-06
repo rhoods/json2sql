@@ -113,11 +113,11 @@ fn apply_pivot_columns(schema: &mut TableSchema) {
 pub fn apply_wide_strategy_columns(schema: &mut TableSchema, strategy: InferredStrategy) {
     match strategy {
         InferredStrategy::Columns
-        | InferredStrategy::SiblingCollapse(_)
+        | InferredStrategy::SiblingMerge(_)
         | InferredStrategy::AutoSplit { .. }
         | InferredStrategy::Ignore
         | InferredStrategy::Flatten { .. } => {
-            // Applied elsewhere: SiblingCollapse via finalize_siblings(), AutoSplit/Ignore inline
+            // Applied elsewhere: SiblingMerge via finalize_siblings(), AutoSplit/Ignore inline
             // in finalize(), Flatten via apply_flatten.
         }
         InferredStrategy::Pivot => {
@@ -139,8 +139,8 @@ pub fn apply_wide_strategy_columns(schema: &mut TableSchema, strategy: InferredS
         InferredStrategy::SuffixPivot(suffix_schema) => {
             apply_suffix_pivot_columns(schema, suffix_schema);
         }
-        InferredStrategy::SiblingCollapseMulti(_) => {
-            // SiblingCollapseMulti: parent keeps only its generated columns (no data columns).
+        InferredStrategy::SiblingMergeByShape(_) => {
+            // SiblingMergeByShape: parent keeps only its generated columns (no data columns).
             // The synthetic child pivot tables are created by finalize_siblings().
             schema.columns.retain(|c| c.is_generated);
         }

@@ -444,7 +444,7 @@ fn key_path(schema: &TableSchema, column: &ColumnSchema) -> Vec<String> {
 
 /// Steps from a root row to the table's objects, when every table on the way is an object child: its JSON key, then,
 /// for a merged table, every sibling object (#238). `None` for a table reached under another key than its last path
-/// segment (a `SiblingCollapseMulti` pivot, a keyed sub-pivot): its rows are under no single key.
+/// segment (a `SiblingMergeByShape` pivot, a keyed sub-pivot): its rows are under no single key.
 fn object_path(schemas: &[TableSchema], table: &TableSchema) -> Option<Vec<Step>> {
     let chain = ancestry(schemas, table)?;
     let mut path = Vec::new();
@@ -459,16 +459,13 @@ fn object_path(schemas: &[TableSchema], table: &TableSchema) -> Option<Vec<Step>
             || rerouted
             || matches!(
                 parent.inferred_strategy,
-                InferredStrategy::SiblingCollapseMulti(_)
+                InferredStrategy::SiblingMergeByShape(_)
             )
         {
             return None;
         }
         path.push(Step::Key(key.clone()));
-        if matches!(
-            child.inferred_strategy,
-            InferredStrategy::SiblingCollapse(_)
-        ) {
+        if matches!(child.inferred_strategy, InferredStrategy::SiblingMerge(_)) {
             path.push(Step::Siblings);
         }
     }
@@ -1019,7 +1016,7 @@ mod tests {
             &["x".to_string()],
             0,
         );
-        merged.inferred_strategy = InferredStrategy::SiblingCollapse(SiblingSchema {
+        merged.inferred_strategy = InferredStrategy::SiblingMerge(SiblingSchema {
             key_col_name: "key".to_string(),
             key_shape: KeyShape::Slug,
             array_children: false,
