@@ -94,7 +94,7 @@ impl RowFlags {
             && matches!(*effective, InferredStrategy::Jsonb)
             && ctx.overflow_names.contains(&table.name);
         let is_routing = !user_overrode
-            && matches!(*effective, InferredStrategy::SiblingCollapseMulti(_))
+            && matches!(*effective, InferredStrategy::SiblingMergeByShape(_))
             && table.columns.iter().all(|c| c.is_generated);
         let mut flags = Self {
             is_routing,
@@ -465,7 +465,7 @@ mod tests {
         use json2sql::schema::table_schema::{ColumnSchema, KeyShape, SiblingGroup, SiblingSchema};
         use json2sql::schema::type_tracker::PgType;
         let mut t = TableSchema::new(name.to_string(), vec![name.to_string()], 0);
-        t.inferred_strategy = InferredStrategy::SiblingCollapseMulti(vec![SiblingGroup {
+        t.inferred_strategy = InferredStrategy::SiblingMergeByShape(vec![SiblingGroup {
             pivot_table: format!("{name}_pivot"),
             key_is_numeric: false,
             sibling_schema: SiblingSchema {

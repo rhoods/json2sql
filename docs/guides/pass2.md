@@ -80,9 +80,9 @@ symbols:
   - TableSchema
   - InferredStrategy
   - PgType
-  - insert_sibling_collapse_object
-  - insert_sibling_collapse_array_of_objects
-  - insert_structured_pivot_object
+  - insert_sibling_merge_object
+  - insert_sibling_merge_array_of_objects
+  - insert_suffix_pivot_object
   - dispatch_child_routes
   - write_keyed_route_row
   - route_independent_child
@@ -130,7 +130,7 @@ run_pipeline (worker, IHM) ─┴─► run_interruptible
       │          └─ recurse_children : pour chaque champ objet / tableau
       │               ├─ route vers la clé d'une ligne (membre d'un groupe TOML) → write_keyed_route_row
       │               ├─ objet  → insert_child_object (répartit selon effective_strategy ; une table
-               │           SiblingCollapse : write_sibling_row, puis write_companion_rows si elle a un
+               │           SiblingMerge : write_sibling_row, puis write_companion_rows si elle a un
                │           compagnon _wide, #137)
       │               └─ tableau → insert_array (un insert_child_object par élément objet, scalaires → anomalie)
       ├─ run_flusher : COPY FROM STDIN par lots, parents avant enfants au drain final
@@ -153,17 +153,17 @@ se partager, et les PK/FK ne sont posées qu'à la fin.
   l'écriture selon `effective_strategy` et transmet `order` (l'index de l'élément, pour `j2s_order`). Un objet seul
   dans une table `ObjectArray` (sa clé vaut ailleurs un tableau d'objets) y est un tableau d'un élément : `order` 0,
   car `j2s_order` est NOT NULL (#169). Un tableau, lui, passe par `insert_array`, depuis `recurse_children`,
-  `dispatch_child_routes` et `route_independent_child` : sous une table de routage `SiblingCollapseMulti`, une clé
+  `dispatch_child_routes` et `route_independent_child` : sous une table de routage `SiblingMergeByShape`, une clé
   qui a sa propre table y va, objet ou tableau ; seules les autres sont réparties entre les groupes (#193). Une table
-  `Pivot` ou `SiblingCollapse` atteinte autrement serait écrite comme une table `Columns` : ses colonnes ne
+  `Pivot` ou `SiblingMerge` atteinte autrement serait écrite comme une table `Columns` : ses colonnes ne
   correspondraient pas à l'objet, et les enfants qu'elle absorbe seraient perdus. La racine n'y passe pas : elle ne
   prend jamais une stratégie qui écrit une ligne par clé (elle n'a pas de ligne parente à laquelle relier ces
   lignes), la Pass 1 et les overrides la refusent.
 - **Une route par clé écrit une seule ligne, sans passer par l'aiguillage** (#173). La post-passe keyed-pivot fait
   pointer plusieurs clés (`fr`, `en`…) vers une même table dont le chemin finit par « key » (`…_selected_key`) : la
   clé routée y est la clé de la ligne, pas le nom JSON de la table. `dispatch_child_routes` le reconnaît au dernier
-  segment du chemin de la cible, différent de la clé, et `write_keyed_route_row` écrit une ligne `SiblingCollapse`
-  avec cette clé. Un groupe TOML `keyed_pivot` (#171) pose le même genre de route sur le parent
+  segment du chemin de la cible, différent de la clé, et `write_keyed_route_row` écrit une ligne `SiblingMerge`
+  avec cette clé. Un groupe TOML `sibling_merge` (`keyed_pivot` avant #267, #171) pose le même genre de route sur le parent
   de ses membres (`home`, `work` → la table du groupe) : `recurse_children` fait donc le même test avant
   l'aiguillage. Passée à `insert_child_object`, la valeur serait lue comme un objet de clés sœurs : colonnes en
   anomalie, sous-clés prises pour des clés de ligne. Une clé de ligne nommée « key » serait prise pour une route
@@ -180,7 +180,7 @@ se partager, et les PK/FK ne sont posées qu'à la fin.
   par un `Skip` (`skipped_children`, rempli par `remove_skipped` pour le Skip de l'IHM et le `skip` du TOML, et gardé dans le
   snapshot ; il y note aussi
   les clés de `child_routes` qui menaient à la table retirée). Même règle pour la table pivot d'un groupe
-  `SiblingCollapseMulti` absente (`route_multi_collapse_children`) et pour une cible de `child_routes` absente
+  `SiblingMergeByShape` absente (`route_multi_collapse_children`) et pour une cible de `child_routes` absente
   (`dispatch_child_routes`, #177). Une nouvelle façon de retirer une table du schéma
   doit donc soit laisser sa trace sur le parent, soit accepter l'anomalie.
 - **Un sink absent est une erreur.** Les sinks et `path_map` viennent de la même liste `schemas` : `write_row` refuse
@@ -192,7 +192,7 @@ se partager, et les PK/FK ne sont posées qu'à la fin.
   `COPY` ; sinon, rien. Les colonnes générées se construisent avec `ColumnSchema::generated` et
   `ColumnSchema::parent_fk`.
 - **Un tableau d'objets n'a pas de colonne pour ses scalaires.** `insert_array` (et
-  `insert_sibling_collapse_array_of_objects`) écrit une ligne par élément objet. Les éléments scalaires donnent **une
+  `insert_sibling_merge_array_of_objects`) écrit une ligne par élément objet. Les éléments scalaires donnent **une
   anomalie par tableau** (#86), avec le premier comme valeur, sauf en stratégie `Jsonb`, où chacun devient un blob.
   Exception : si le parent a une colonne tableau pour ce champ (le champ vaut ailleurs un tableau de scalaires),
   c'est elle qui garde les scalaires, et il n'y a pas d'anomalie. Un tableau de scalaires seul n'y passe pas : c'est
@@ -258,7 +258,7 @@ une valeur par défaut recopiée.
 cargo test --lib pass2
 cargo test --lib --bins
 TEST_DATABASE_URL=postgres://user:pass@localhost/testdb cargo test --test integration_strategies --test integration_anomalies --test integration_limit
-cargo test --features integration-tests --test tc_nested_fk --test tc_sibling_collapse --test tc_wide_table
+cargo test --features integration-tests --test tc_nested_fk --test tc_sibling_merge --test tc_wide_table
 ```
 
 Les tests `tc_*` démarrent un PostgreSQL dans Docker (testcontainers) : il faut Docker, pas `TEST_DATABASE_URL`.
@@ -274,4 +274,4 @@ Vues en écrivant la fiche, pas tranchées.
    séparément. `insert_array`, `insert_jsonb_object`, `dispatch_child_routes` et `route_independent_child` reçoivent
    les deux morceaux et reconstruisent un `InsertCtx` pour appeler `insert_child_object` ou `recurse_children`.
 3. **architecture.md décalé hors Pass 2** : corrigé, la partie `src/schema/` décrit `InferredStrategy` (relu pour
-   #200), et `schema-inference.md` § 7 décrit `SiblingCollapse` (#138).
+   #200), et `schema-inference.md` § 7 décrit `SiblingMerge` (#138).

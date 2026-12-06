@@ -764,7 +764,7 @@ pub fn SetupScreen(mut state: Signal<AppState>) -> Element {
                                                         crate::config::try_save(&state.read().project);
                                                     },
                                                 }
-                                                span { "Sibling collapse " }
+                                                span { "Sibling merge " }
                                                 span { style: "color:var(--fg-3);font-size:var(--fs-xs);", "(sibling)" }
                                             }
                                         }
@@ -791,20 +791,20 @@ pub fn SetupScreen(mut state: Signal<AppState>) -> Element {
                                     }
                                     // Suffix grids confirmed by the sample (#243): on by default
                                     {
-                                        let grids_on = state.read().project.suffix_grids;
+                                        let grids_on = state.read().project.suffix_pivots;
                                         rsx! {
                                             label { style: "display:flex;align-items:center;gap:8px;cursor:pointer;font-size:var(--fs-sm);",
                                                 input {
                                                     r#type: "checkbox",
                                                     checked: grids_on,
                                                     onchange: move |e| {
-                                                        state.write().project.suffix_grids = e.value() == "true";
+                                                        state.write().project.suffix_pivots = e.value() == "true";
                                                         crate::config::try_save(&state.read().project);
                                                         spawn(async move { let _ = crate::screens::rederive(state).await; });
                                                     },
                                                 }
-                                                span { "Suffix grids " }
-                                                span { style: "color:var(--fg-3);font-size:var(--fs-xs);", "(suffix_grids, on by default)" }
+                                                span { "Suffix pivots " }
+                                                span { style: "color:var(--fg-3);font-size:var(--fs-xs);", "(suffix_pivots, on by default)" }
                                             }
                                         }
                                     }

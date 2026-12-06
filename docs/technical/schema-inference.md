@@ -78,7 +78,7 @@ Le nombre converti passe ensuite par les mêmes contrôles qu'un nombre JSON : `
 
 **L'échelle vient de la Pass 1**, qui lit tout le fichier avant la Pass 2 : pour chaque colonne, la plus grande valeur absolue et le plus grand nombre de décimales des **nombres JSON** (`TypeTracker::numeric_scale`, gardée dans `ColumnSchema::numeric_scale`). Les chaînes n'y comptent pas. La place d'une chaîne dans le fichier ne change donc rien : la Pass 2 connaît déjà l'échelle complète. Avec `--limit` sur la Pass 1, l'échelle ne vient que des lignes lues, comme les types.
 
-Les colonnes gardent leur échelle à travers le découpage, les groupes de colonnes et le Flatten (copies de la colonne). Quand des tables sœurs fusionnent (`SiblingCollapse`, pivots de la cascade), chaque colonne prend la plus grande valeur absolue et le plus grand nombre de décimales des tables fusionnées (`NumericScale::union`).
+Les colonnes gardent leur échelle à travers le découpage, les groupes de colonnes et le Flatten (copies de la colonne). Quand des tables sœurs fusionnent (`SiblingMerge`, pivots de la cascade), chaque colonne prend la plus grande valeur absolue et le plus grand nombre de décimales des tables fusionnées (`NumericScale::union`).
 
 **Pas d'échelle, pas de conversion** : la chaîne reste une anomalie `string`, comme avant #211, dans ces cas :
 
@@ -168,7 +168,7 @@ Deux familles aux mêmes rangs partagent une liste quand elles sont remplies ens
 
 Mesuré sur deux jeux réels : TheMealDB (790 recettes, `strIngredient1..20` et `strMeasure1..20`) donne une table de 8 152 lignes, les rangs remplis dans l'ordre pour 778 et 773 lignes sur 778, et les deux familles remplies ensemble à 99,6 % ; Natural Earth (lieux, `POP1950..POP2050`) garde ses colonnes. Le snapshot garde la Pass 1 et son échantillon : la liste est sortie de nouveau à chaque relecture (`--schema-input`), comme les grilles. Limites : une table sans échantillon (moins de 20 colonnes de données, ou sous un tableau d'objets) n'est jamais dépivotée ; une colonne issue d'un `flatten` n'entre dans aucune famille.
 
-## 6. Grille de suffixes (StructuredPivot) : proposée, appliquée seule quand les données la confirment
+## 6. Grille de suffixes (SuffixPivot) : proposée, appliquée seule quand les données la confirment
 
 **Fichier :** `src/schema/suffix_detector.rs`
 
@@ -176,9 +176,9 @@ Les colonnes d'une table large peuvent suivre un pattern `{base}_{suffixe}` (ex.
 
 Une grille à l'envers (`prefix_columns`) n'est jamais appliquée seule, seulement proposée (#250) : sur OFF, le seul cas hors racine, `owner_fields` (`product_name_fr`, `generic_name_nl`… vers des horodatages), est une table dont les clés sont des données, que le pivot range bien.
 
-Depuis #243, les données tranchent : une grille que l'échantillon de la Pass 1 confirme s'applique seule, avant les groupes de colonnes (`grouping::auto::apply_confirmed_grids`, sauf `--no-suffix-grids`). Confirmée veut dire : sans ses suffixes alternatifs (jamais remplis avec le suffixe le plus rempli, `split_alternatives`), au moins deux suffixes, et au moins trois bases qui en portent deux ou plus (`CheckedGrid::confirm_repeated`, `MIN_REPEATED_BASES`), toujours 30 % des clés ; et les colonnes que la grille laisse ne font pas une table large (`rest_fits`, au plus `--wide-column-threshold` : la table d'identité d'une grille n'est plus coupée, #249). La décision est unique pour l'import et `--suggest` (`grouping::auto::grid_decisions`), lue sur `sample_view` : une table que le split pivote (valeurs d'un seul type) reçoit aussi sa grille, cherchée sur ses clés au plancher (`keys_read`, #249). Mesuré sur trois jeux : OFF `nutriments` passe (12 aspects, 2 275 bases : une table `_pivot` au lieu de 30 groupes) ; les `forks_url`, `tags_url` des événements GitHub (un seul suffixe par base) et la grille partielle d'OWID COVID (`_per_million`, `_smoothed_per_million` : deux bases seulement) ne passent pas. Elle passe par `apply_config`, comme le TOML : même refus à la racine (#172), mêmes noms. Une table sans échantillon, ou dont la section du TOML a `suffix_columns`, `prefix_columns`, `strategy` ou ses propres `column_groups`, garde la grille proposée seulement.
+Depuis #243, les données tranchent : une grille que l'échantillon de la Pass 1 confirme s'applique seule, avant les groupes de colonnes (`grouping::auto::apply_confirmed_grids`, sauf `--no-suffix-pivots`). Confirmée veut dire : sans ses suffixes alternatifs (jamais remplis avec le suffixe le plus rempli, `split_alternatives`), au moins deux suffixes, et au moins trois bases qui en portent deux ou plus (`CheckedGrid::confirm_repeated`, `MIN_REPEATED_BASES`), toujours 30 % des clés ; et les colonnes que la grille laisse ne font pas une table large (`rest_fits`, au plus `--wide-column-threshold` : la table d'identité d'une grille n'est plus coupée, #249). La décision est unique pour l'import et `--suggest` (`grouping::auto::grid_decisions`), lue sur `sample_view` : une table que le split pivote (valeurs d'un seul type) reçoit aussi sa grille, cherchée sur ses clés au plancher (`keys_read`, #249). Mesuré sur trois jeux : OFF `nutriments` passe (12 aspects, 2 275 bases : une table `_pivot` au lieu de 30 groupes) ; les `forks_url`, `tags_url` des événements GitHub (un seul suffixe par base) et la grille partielle d'OWID COVID (`_per_million`, `_smoothed_per_million` : deux bases seulement) ne passent pas. Elle passe par `apply_config`, comme le TOML : même refus à la racine (#172), mêmes noms. Une table sans échantillon, ou dont la section du TOML a `suffix_columns`, `prefix_columns`, `strategy` ou ses propres `column_groups`, garde la grille proposée seulement.
 
-Appliquée, la table n'est pas vidée : seules les clés de la grille (clés suffixées et clés nues qui en sont les bases) partent dans un compagnon `{table}_pivot` (`unique_companion_name`), une ligne par base. La table garde son nom, ses scalaires hors grille, ses colonnes PG array et ses vraies tables filles ; elle prend `AutoSplit` avec les clés de la grille en `medium_keys` et le compagnon en `wide_table_name`, comme le split Pivot (§ 8). En Pass 2, `write_autosplit_rows` voit que le compagnon est un `StructuredPivot` et regroupe les clés par base (#163).
+Appliquée, la table n'est pas vidée : seules les clés de la grille (clés suffixées et clés nues qui en sont les bases) partent dans un compagnon `{table}_pivot` (`unique_companion_name`), une ligne par base. La table garde son nom, ses scalaires hors grille, ses colonnes PG array et ses vraies tables filles ; elle prend `AutoSplit` avec les clés de la grille en `medium_keys` et le compagnon en `wide_table_name`, comme le split Pivot (§ 8). En Pass 2, `write_autosplit_rows` voit que le compagnon est un `SuffixPivot` et regroupe les clés par base (#163).
 
 ### Algorithme
 
@@ -190,11 +190,11 @@ Appliquée, la table n'est pas vidée : seules les clés de la grille (clés suf
 
 > **Limite.** L'élargissement se fait colonne par colonne. Une colonne de suffixe très creuse avec une chaîne (par exemple 3 valeurs, dont 1 chaîne : 33 %) reste en `VARCHAR`, et toute la colonne du pivot passe en `TEXT`. Les unions de tables sœurs (`wide_strategies.rs`) suivent la même règle.
 
-Le TOML l'applique avec `suffix_columns = ["_100g", "_unit"]` (la forme `strategy = "structured_pivot"` avec `suffix_columns` est encore lue). L'override passe par `apply_structured_pivot_split`, avant le split : une table large et creuse qui a une grille garde ses colonnes de suffixes ; le rejouer sur un snapshot qui a déjà le compagnon ne change rien. Les colonnes de suffixe sont typées d'après les types déjà résolus des clés : un `VARCHAR(n)` garde sa longueur, avec la marge de 20 % (#117) ; les colonnes tableau PG et `JSONB` restent sur la table d'identité.
+Le TOML l'applique avec `suffix_columns = ["_100g", "_unit"]` (`strategy = "structured_pivot"`, qui ne faisait rien, est ignorée avec un avertissement depuis #267). L'override passe par `apply_suffix_pivot_split`, avant le split : une table large et creuse qui a une grille garde ses colonnes de suffixes ; le rejouer sur un snapshot qui a déjà le compagnon ne change rien. Les colonnes de suffixe sont typées d'après les types déjà résolus des clés : un `VARCHAR(n)` garde sa longueur, avec la marge de 20 % (#117) ; les colonnes tableau PG et `JSONB` restent sur la table d'identité.
 
 ---
 
-## 7. Détection de tables sœurs (SiblingCollapse)
+## 7. Détection de tables sœurs (SiblingMerge)
 
 **Fichier :** `src/schema/cascading/` — `finalize_cascading()` (détection par vagues dans `cascading/detection/`, détails dans [finalisation.md](../guides/finalisation.md))
 **Paramètres CLI :** `--sibling-threshold` (défaut : 2), `--sibling-jaccard` (défaut : 0.8)
@@ -211,7 +211,7 @@ Quand une table parent a ≥ `sibling_threshold` tables enfants directes avec de
 
 ### Résultat
 
-Les tables sœurs sont supprimées. La table parent devient une table **`SiblingCollapse`**, une ligne par sœur, avec :
+Les tables sœurs sont supprimées. La table parent devient une table **`SiblingMerge`**, une ligne par sœur, avec :
 
 - Une colonne clé `key`, quelle que soit la forme des clés (`j2s_key` si un champ des sœurs s'appelle déjà `key`)
 - L'union des colonnes de données des sœurs : un champ absent d'une sœur vaut `NULL` sur sa ligne (l'union peut être vide si les sœurs sont des conteneurs purs)
@@ -219,11 +219,11 @@ Les tables sœurs sont supprimées. La table parent devient une table **`Sibling
 
 Il n'y a pas de colonne JSONB de l'objet brut : les objets imbriqués sous les sœurs passent par les vagues suivantes de la cascade ([finalisation.md](../guides/finalisation.md)).
 
-Quand les clés sont pour partie numériques et pour partie du texte, aux objets différents, le parent devient `SiblingCollapseMulti` : deux tables pivot, une par forme de clé.
+Quand les clés sont pour partie numériques et pour partie du texte, aux objets différents, le parent devient `SiblingMergeByShape` : deux tables pivot, une par forme de clé.
 
 ### Table fusionnée large (#137)
 
-Une table fusionnée peut être large : l'union des colonnes de ses sœurs. Le split des tables larges (§ 3 à 5) la traite comme une autre, sur les statistiques de ses tables d'origine additionnées : la cascade les note dans `merged_from`, et ses lignes sont celles de ces tables (une par sœur). Une table `SiblingCollapse` large et creuse est coupée par fréquence seulement : elle garde sa stratégie, sa colonne clé et ses clés fréquentes ; les autres vont dans `{nom}_wide` (EAV : `key`, `value`), une ligne par clé rare et par ligne fusionnée. Les tables synthétiques que les vagues suivantes créent pour les objets imbriqués sous les sœurs (`Columns`) sont coupées de la même façon. Un snapshot d'avant #137 n'a pas `merged_from` : ses tables fusionnées restent entières.
+Une table fusionnée peut être large : l'union des colonnes de ses sœurs. Le split des tables larges (§ 3 à 5) la traite comme une autre, sur les statistiques de ses tables d'origine additionnées : la cascade les note dans `merged_from`, et ses lignes sont celles de ces tables (une par sœur). Une table `SiblingMerge` large et creuse est coupée par fréquence seulement : elle garde sa stratégie, sa colonne clé et ses clés fréquentes ; les autres vont dans `{nom}_wide` (EAV : `key`, `value`), une ligne par clé rare et par ligne fusionnée. Les tables synthétiques que les vagues suivantes créent pour les objets imbriqués sous les sœurs (`Columns`) sont coupées de la même façon. Un snapshot d'avant #137 n'a pas `merged_from` : ses tables fusionnées restent entières.
 
 ### Conteneurs purs
 
@@ -289,9 +289,9 @@ Après la construction de toutes les `TableSchema`, une déduplication par nom P
 
 **Fichier :** `src/schema/finalizer/guard.rs` — `exclude_absorbed_children()`
 
-Les stratégies **Pivot**, **Jsonb**, **StructuredPivot** et **SiblingCollapse** absorbent leurs tables enfants (les données sont inline). Une table à grille de suffixes n'est pas concernée : elle prend `AutoSplit`, et seul son compagnon `_pivot` est en `StructuredPivot` (#163). La fonction `exclude_absorbed_children` supprime toutes les tables enfants (et leurs descendants) dont le parent a une stratégie absorbante.
+Les stratégies **Pivot**, **Jsonb**, **SuffixPivot** et **SiblingMerge** absorbent leurs tables enfants (les données sont inline). Une table à grille de suffixes n'est pas concernée : elle prend `AutoSplit`, et seul son compagnon `_pivot` est en `SuffixPivot` (#163). La fonction `exclude_absorbed_children` supprime toutes les tables enfants (et leurs descendants) dont le parent a une stratégie absorbante.
 
-`AutoSplit` n'absorbe **pas** ses enfants : les tables enfants (ex. `_nutriments`, `_ingredients`) restent indépendantes. Le compagnon `_wide` d'une table `SiblingCollapse` coupée (§ 7) est gardé avec elle (#137).
+`AutoSplit` n'absorbe **pas** ses enfants : les tables enfants (ex. `_nutriments`, `_ingredients`) restent indépendantes. Le compagnon `_wide` d'une table `SiblingMerge` coupée (§ 7) est gardé avec elle (#137).
 
 Cette passe est exécutée **deux fois** :
 1. Dans `apply_overrides_complete()` (`src/schema/config.rs`) — après les stratégies définies manuellement dans le TOML
@@ -334,7 +334,7 @@ nomme la Pass 1 à relire (relative au dossier du TOML, lecture seule).
 nutrition = ["energie", "graisses", "sucres"]
 ```
 
-Une table à stratégie `Columns`, `AutoSplit` ou `SiblingCollapse` (table fusionnée, une ligne par objet sœur ; sa colonne `key` reste sur la table, #238) range chaque groupe dans une table fille 1:1 `{table}_{groupe}` (53 octets au plus, hash au-delà). Le groupe est appliqué après les types, la stratégie et `flatten`, dans l'ordre alphabétique des noms. La table fille est un enfant `Object` : `j2s_id` (clé primaire), clé étrangère vers le parent, puis les colonnes déplacées dans l'ordre du parent, avec leurs `flatten_sources`. Le parent garde les autres colonnes, ses autres tables enfants et la liste de ses tables de groupe (`TableSchema.column_groups`).
+Une table à stratégie `Columns`, `AutoSplit` ou `SiblingMerge` (table fusionnée, une ligne par objet sœur ; sa colonne `key` reste sur la table, #238) range chaque groupe dans une table fille 1:1 `{table}_{groupe}` (53 octets au plus, hash au-delà). Le groupe est appliqué après les types, la stratégie et `flatten`, dans l'ordre alphabétique des noms. La table fille est un enfant `Object` : `j2s_id` (clé primaire), clé étrangère vers le parent, puis les colonnes déplacées dans l'ordre du parent, avec leurs `flatten_sources`. Le parent garde les autres colonnes, ses autres tables enfants et la liste de ses tables de groupe (`TableSchema.column_groups`).
 
 Un groupe est ignoré avec un avertissement (`ConfigWarning::ColumnGroup*`) pour une colonne inconnue, générée ou déjà dans un autre groupe, un groupe de moins de 3 colonnes, un nom de table déjà pris ou un parent qui n'aurait plus de colonne de données. Réappliquer la même config ne change rien ; une table de groupe existante avec d'autres colonnes est une erreur. Un snapshot qui contient des groupes est écrit en version 3 (`load` accepte 2 et 3).
 

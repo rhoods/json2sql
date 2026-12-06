@@ -15,9 +15,9 @@
 //! | `Columns` | inferred | default | one column per JSON key |
 //! | `Pivot` | inferred / user | homogeneous values, dynamic keys | `(key TEXT, value T)` EAV |
 //! | `Jsonb` | inferred / user | heterogeneous / irregular structure | single `JSONB` column |
-//! | `StructuredPivot` | user (TOML `suffix_columns`) | keys share prefix + typed suffixes | one row per prefix group |
-//! | `SiblingCollapse` | inferred | N sibling tables, same schema | merged table with key column |
-//! | `SiblingCollapseMulti` | inferred | siblings with mixed key shapes | two synthetic pivot tables |
+//! | `SuffixPivot` | inferred (grid confirmed by the sample, #243) / user (TOML `suffix_columns`) | keys share a base + typed suffixes | one row per base (`StructuredPivot` before #267) |
+//! | `SiblingMerge` | inferred / user (TOML `[group.*]`) | N sibling tables, same schema | merged table with key column (`SiblingCollapse` before #267) |
+//! | `SiblingMergeByShape` | inferred | siblings of several shapes (numeric and text keys, or disjoint columns) | one merged table per shape (`SiblingCollapseMulti` before #267) |
 //! | `AutoSplit` | inferred | root table with bi-modal key frequency | main table + `_wide` companion |
 //! | `Ignore` | internal | set from a user `Skip` override | excluded from schema (rare `AutoSplit` keys are dropped by `AutoSplit` itself) |
 //! | `Skip` | user | user wants table removed | table excluded from DDL and Pass 2 |
@@ -26,13 +26,13 @@
 //! See each variant's doc comment for a concrete JSON → SQL example.
 //!
 //! Fonctions :
-//! - struct `SuffixColumn` — une colonne de suffixe dans une table `StructuredPivot`.
+//! - struct `SuffixColumn` — une colonne de suffixe dans une table `SuffixPivot`.
 //! - enum `GridSide` — le bout des clés où sont les parties d'une grille : suffixe ou préfixe (#199).
 //! - fn `GridSide::base_of` — la base d'une clé qui a une partie à ce bout.
-//! - struct `SuffixSchema` — décomposition de suffixes (ou de préfixes) pour une table `StructuredPivot`.
+//! - struct `SuffixSchema` — décomposition de suffixes (ou de préfixes) pour une table `SuffixPivot`.
 //! - enum `KeyShape` — forme des clés sibling (Numeric/`IsoLang`/Slug/Mixed), nomme la colonne clé.
-//! - struct `SiblingSchema` — métadonnées d'une table `SiblingCollapse`.
-//! - struct `SiblingGroup` — un sous-groupe de forme de clé au sein d'un parent `SiblingCollapseMulti`.
+//! - struct `SiblingSchema` — métadonnées d'une table `SiblingMerge`.
+//! - struct `SiblingGroup` — un sous-groupe de forme de clé au sein d'un parent `SiblingMergeByShape`.
 //! - enum `InferredStrategy` — stratégie système de matérialisation d'une table wide.
 //! - enum `UserOverride` — override utilisateur (IHM/TOML) d'une `InferredStrategy`.
 //! - fn `InferredStrategy::from` — implémente `From<&UserOverride>`, projette un override utilisateur
@@ -56,14 +56,14 @@
 //! - fn `TableSchema::set_ui_override` — mutateur de l'override IHM.
 //! - fn `TableSchema::set_toml_override` — mutateur de l'override TOML.
 //! - fn `TableSchema::absorbs_children` — délègue à `effective_strategy().absorbs_children()`.
-//! - fn `TableSchema::takes_column_groups` — vrai si la stratégie effective (`Columns`, `AutoSplit` ou `SiblingCollapse`, #238) permet de découper la table en groupes.
-//! - fn `TableSchema::sibling_key_column` — la colonne de la clé sœur d'une table `SiblingCollapse` (ni clé des lignes, ni colonne de groupe).
+//! - fn `TableSchema::takes_column_groups` — vrai si la stratégie effective (`Columns`, `AutoSplit` ou `SiblingMerge`, #238) permet de découper la table en groupes.
+//! - fn `TableSchema::sibling_key_column` — la colonne de la clé sœur d'une table `SiblingMerge` (ni clé des lignes, ni colonne de groupe).
 //! - fn `TableSchema::has_order_column` — vrai si Pass 2 doit émettre une colonne `j2s_order`.
 //! - fn `TableSchema::data_columns` — itère les colonnes hors `j2s_*` générées.
 //! - fn `TableSchema::column_names` — tous les noms de colonnes (en-tête COPY).
 //! - fn `TableSchema::find_by_original` — cherche une colonne par nom JSON original.
 //! - fn `InferredStrategy::is_wide` — vrai si différent de `Columns`.
-//! - fn `InferredStrategy::absorbed_names` — noms absorbés (seul `SiblingCollapseMulti` en a).
+//! - fn `InferredStrategy::absorbed_names` — noms absorbés (seul `SiblingMergeByShape` en a).
 //! - fn `InferredStrategy::absorbs_children` — vrai si les enfants doivent être exclus du schéma.
 //! - fn `KeyShape::fmt` — implémente `std::fmt::Display`, libellé majuscule (`NUMERIC`, `SLUG`...).
 
@@ -73,7 +73,7 @@ use std::sync::Arc;
 use super::naming::PG_TABLE_MAX_IDENT;
 use super::type_tracker::PgType;
 
-/// One suffix column in a `StructuredPivot` table.
+/// One suffix column in a `SuffixPivot` table.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SuffixColumn {
     /// The raw suffix string as it appears in JSON keys, e.g. "_100g"
@@ -109,7 +109,7 @@ impl GridSide {
     }
 }
 
-/// Describes the suffix decomposition detected for a `StructuredPivot` table.
+/// Describes the suffix decomposition detected for a `SuffixPivot` table.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SuffixSchema {
     /// Detected suffix columns, sorted by suffix string; prefixes when `side` is `Prefix`
@@ -134,7 +134,7 @@ pub enum KeyShape {
     Mixed,
 }
 
-/// Metadata for a `SiblingCollapse` table (sibling tables collapsed into one).
+/// Metadata for a `SiblingMerge` table (sibling tables collapsed into one).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SiblingSchema {
     /// Name of the column that holds the original sibling key: `key`, or `j2s_key` when a sibling already has a `key`
@@ -152,7 +152,7 @@ pub struct SiblingSchema {
     pub wide_table_name: Option<String>,
 }
 
-/// One key-shape subgroup within a `SiblingCollapseMulti` parent.
+/// One key-shape subgroup within a `SiblingMergeByShape` parent.
 /// Each group produces its own synthetic pivot table in the schema.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SiblingGroup {
@@ -266,16 +266,19 @@ pub enum InferredStrategy {
     /// ```text
     /// CREATE TABLE products_nutrients (
     ///     j2s_parent_id  BIGINT,
-    ///     j2s_key        TEXT NOT NULL,    -- the base name ("energy", "fat")
+    ///     name           TEXT NOT NULL,    -- the base name ("energy", "fat")
     ///     value          INTEGER,          -- bare key value
     ///     per_100g       DOUBLE PRECISION, -- "_100g" suffix
     ///     unit           TEXT              -- "_unit" suffix
     /// );
     /// -- 2 rows: ("energy",250,1046,"kcal"), ("fat",12,50,"g")
     /// ```
-    StructuredPivot(SuffixSchema),
+    ///
+    /// Named `StructuredPivot` before #267: the alias reads the snapshots saved then.
+    #[serde(alias = "StructuredPivot")]
+    SuffixPivot(SuffixSchema),
 
-    /// Sibling collapse: N child tables with the same schema merged into one, with a key column
+    /// Sibling merge: N child tables with the same schema merged into one, with a key column
     /// identifying the origin. The original data columns are **preserved** (not rotated into EAV).
     ///
     /// Trigger: ≥ `sibling_threshold` child tables under the same parent whose column sets have
@@ -290,7 +293,7 @@ pub enum InferredStrategy {
     /// } }
     /// ```
     /// Pass 1 creates 3 sibling tables: `images_front`, `images_back`, `images_top`.
-    /// `SiblingCollapse` merges them — columns are the **union** of all siblings, missing fields → NULL:
+    /// `SiblingMerge` merges them — columns are the **union** of all siblings, missing fields → NULL:
     ///
     /// ```text
     /// CREATE TABLE images (
@@ -302,14 +305,18 @@ pub enum InferredStrategy {
     /// );
     /// -- 3 rows: ("front","a.jpg",100,50), ("back","b.jpg",80,40), ("top","c.jpg",90,NULL)
     /// ```
-    SiblingCollapse(SiblingSchema),
-
-    /// Multi-group sibling collapse: like `SiblingCollapse` but the sibling keys mix integers and slugs,
-    /// so two synthetic tables are produced — one per key shape. The parent becomes a routing table
-    /// (no rows, only `j2s_id`).
     ///
-    /// Trigger: same Jaccard conditions as `SiblingCollapse`, but `classify_key_shape` detects both
-    /// numeric keys ("1","2") and slug keys ("front","back") in the same sibling group.
+    /// Named `SiblingCollapse` before #267: the alias reads the snapshots saved then.
+    #[serde(alias = "SiblingCollapse")]
+    SiblingMerge(SiblingSchema),
+
+    /// Sibling merge by shape: like `SiblingMerge`, but the sibling objects do not all have the same shape, so they
+    /// are merged into one table per shape. The parent becomes a routing table (no rows, only `j2s_id`).
+    ///
+    /// Trigger: the siblings of one parent mix numeric keys ("1", "2") and text keys ("front", "back"), or their text
+    /// keys form groups of disjoint column sets (Jaccard). Numeric keys go to `{parent}_num` (`key INTEGER`), text
+    /// keys to `{parent}_key`, or to `{parent}_cluster_0`, `{parent}_cluster_1`… when they form several groups
+    /// (`key TEXT`).
     ///
     /// JSON input — same parent key, mixed numeric + text child keys:
     /// ```text
@@ -319,14 +326,14 @@ pub enum InferredStrategy {
     ///     "front": {"url":"c.jpg","size":950 }
     /// } }
     /// ```
-    /// Pass 1 creates 3 siblings. `SiblingCollapseMulti` splits them into 2 synthetic tables:
+    /// Pass 1 creates 3 siblings. `SiblingMergeByShape` splits them into 2 synthetic tables:
     ///
     /// ```text
     /// -- Parent: routing only, no data rows
     /// CREATE TABLE media (j2s_id BIGINT PRIMARY KEY);
     ///
     /// -- Numeric group
-    /// CREATE TABLE media_key_num (
+    /// CREATE TABLE media_num (
     ///     j2s_parent_id  BIGINT,
     ///     key            INTEGER NOT NULL, -- 1, 2
     ///     url            TEXT,
@@ -335,7 +342,7 @@ pub enum InferredStrategy {
     /// -- 2 rows: (1,"a.jpg",1200), (2,"b.jpg",800)
     ///
     /// -- Text group
-    /// CREATE TABLE media_key_txt (
+    /// CREATE TABLE media_key (
     ///     j2s_parent_id  BIGINT,
     ///     key            TEXT NOT NULL,   -- "front"
     ///     url            TEXT,
@@ -343,7 +350,10 @@ pub enum InferredStrategy {
     /// );
     /// -- 1 row: ("front","c.jpg",950)
     /// ```
-    SiblingCollapseMulti(Vec<SiblingGroup>),
+    ///
+    /// Named `SiblingCollapseMulti` before #267: the alias reads the snapshots saved then.
+    #[serde(alias = "SiblingCollapseMulti")]
+    SiblingMergeByShape(Vec<SiblingGroup>),
 
     /// Root table split: bi-modal key frequency → main table (stable columns) + `{name}_wide`
     /// EAV companion (every other scalar key, however rare: none is dropped, #200).
@@ -386,7 +396,7 @@ pub enum InferredStrategy {
         wide_table_name: String,
     },
 
-    /// A table left out of the import: a sibling table absorbed by `SiblingCollapse`/`SiblingCollapseMulti`,
+    /// A table left out of the import: a sibling table absorbed by `SiblingMerge`/`SiblingMergeByShape`,
     /// or a table the user Skip-ped.
     ///
     /// No DDL produced — the table or key is silently omitted from the schema.
@@ -593,7 +603,7 @@ pub struct TableSchema {
     /// Depth in the hierarchy (root = 0)
     pub depth: usize,
     /// How wide-table keys are materialized — set by `finalize()`, then by the split
-    /// and the 1600-column guard (`apply_wide_strategy_columns` writes `Pivot`, `Jsonb` and `StructuredPivot`); the
+    /// and the 1600-column guard (`apply_wide_strategy_columns` writes `Pivot`, `Jsonb` and `SuffixPivot`); the
     /// overrides that call it put the previous value back.
     #[serde(alias = "wide_strategy", default)]
     pub inferred_strategy: InferredStrategy,
@@ -741,7 +751,7 @@ impl TableSchema {
     }
 
     /// True when the effective strategy lets the table be split into column groups: `Columns`, `AutoSplit`, or
-    /// `SiblingCollapse`, whose rows are written one per sibling object (#238). Any other strategy rebuilds the columns
+    /// `SiblingMerge`, whose rows are written one per sibling object (#238). Any other strategy rebuilds the columns
     /// or does not write the table row by row from its object.
     #[must_use]
     pub fn takes_column_groups(&self) -> bool {
@@ -749,16 +759,16 @@ impl TableSchema {
             &*self.effective_strategy(),
             InferredStrategy::Columns
                 | InferredStrategy::AutoSplit { .. }
-                | InferredStrategy::SiblingCollapse(_)
+                | InferredStrategy::SiblingMerge(_)
         )
     }
 
-    /// The column of a `SiblingCollapse` table that holds the sibling key: json2sql writes it from the JSON key, so
+    /// The column of a `SiblingMerge` table that holds the sibling key: json2sql writes it from the JSON key, so
     /// it is neither a key of the rows (#137) nor a column a group can take (#238).
     #[must_use]
     pub const fn sibling_key_column(&self) -> Option<&str> {
         match &self.inferred_strategy {
-            InferredStrategy::SiblingCollapse(sibling) => Some(sibling.key_col_name.as_str()),
+            InferredStrategy::SiblingMerge(sibling) => Some(sibling.key_col_name.as_str()),
             _ => None,
         }
     }
@@ -803,13 +813,13 @@ impl InferredStrategy {
 
     /// Returns the names of child tables explicitly absorbed by this strategy.
     ///
-    /// Only `SiblingCollapseMulti` carries an explicit absorbed-names list (one per `SiblingGroup`).
-    /// For `SiblingCollapse`, absorbed siblings are removed from schemas via `exclude_absorbed_children`
+    /// Only `SiblingMergeByShape` carries an explicit absorbed-names list (one per `SiblingGroup`).
+    /// For `SiblingMerge`, absorbed siblings are removed from schemas via `exclude_absorbed_children`
     /// — returns empty here.
     #[must_use]
     pub fn absorbed_names(&self) -> Vec<&str> {
         match self {
-            Self::SiblingCollapseMulti(groups) => groups
+            Self::SiblingMergeByShape(groups) => groups
                 .iter()
                 .flat_map(|g| g.absorbed_names.iter().map(std::string::String::as_str))
                 .collect(),
@@ -827,11 +837,11 @@ impl InferredStrategy {
             self,
             Self::Pivot
                 | Self::Jsonb
-                | Self::StructuredPivot(_)
-                | Self::SiblingCollapse(_)
+                | Self::SuffixPivot(_)
+                | Self::SiblingMerge(_)
                 | Self::Flatten { .. }
         )
-        // SiblingCollapseMulti: absorption handled via SiblingGroup.absorbed_names,
+        // SiblingMergeByShape: absorption handled via SiblingGroup.absorbed_names,
         // not through this flag — the parent itself absorbs nothing directly.
     }
 }
@@ -915,6 +925,35 @@ mod tests {
         let json = r#"{"name":"root","path":["root"],"columns":[],"depth":0,"wide_strategy":"Columns","flatten_sources":{}}"#;
         let s: TableSchema = serde_json::from_str(json).unwrap();
         assert!(s.child_routes.is_empty());
+    }
+
+    #[test]
+    fn strategies_renamed_by_267_read_back_from_their_old_names() {
+        // Snapshots saved before #267 name the suffix pivot `StructuredPivot`...
+        let suffix = InferredStrategy::SuffixPivot(SuffixSchema {
+            suffix_cols: Vec::new(),
+            value_type: PgType::Text,
+            side: GridSide::Suffix,
+        });
+        let old =
+            serde_json::to_string(&suffix)
+                .unwrap()
+                .replacen("SuffixPivot", "StructuredPivot", 1);
+        assert!(old.contains("StructuredPivot"), "test setup: {old}");
+        assert_eq!(
+            serde_json::from_str::<InferredStrategy>(&old).unwrap(),
+            suffix
+        );
+        // ... and the sibling merges `SiblingCollapse` and `SiblingCollapseMulti`.
+        let merged = r#"{"key_col_name":"key","key_shape":"Slug"}"#;
+        for (old, json, new) in [
+            ("SiblingCollapse", merged, "SiblingMerge"),
+            ("SiblingCollapseMulti", "[]", "SiblingMergeByShape"),
+        ] {
+            let back: InferredStrategy = serde_json::from_str(&format!(r#"{{"{old}":{json}}}"#))
+                .unwrap_or_else(|e| panic!("{old}: {e}"));
+            assert!(format!("{back:?}").starts_with(new), "{old} → {back:?}");
+        }
     }
 
     #[test]

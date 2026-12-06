@@ -15,7 +15,7 @@
 //! - fn `write_root_jsonb` — cas spécial racine en stratégie Jsonb : écrit le blob JSON puis recurse ; octet nul →
 //!   `NULL` + anomalie, comme `push_jsonb_col` (#192).
 //! - fn `insert_child_object` — dispatch un objet vers la fonction d'insertion selon son `InferredStrategy`
-//!   (Pivot, Jsonb, `StructuredPivot`, `SiblingCollapse`, ou insertion standard récursive) ;
+//!   (Pivot, Jsonb, `SuffixPivot`, `SiblingMerge`, ou insertion standard récursive) ;
 //!   seul aiguillage pour un objet enfant, un élément de tableau et une cible de routage (#172) ; un objet seul dans
 //!   une table `ObjectArray` y est un tableau d'un élément, `j2s_order` 0 (#169).
 //! - fn `recurse_children` — parcourt les champs de l'objet, route chaque enfant (objet/array) vers
@@ -32,7 +32,7 @@
 //! - fn `written_as_column` — vrai pour une clé écrite en colonne de la table, d'un de ses groupes ou d'une de ses listes numérotées (#264).
 //! - fn `write_autosplit_rows` — écrit les paires clé/valeur de fréquence moyenne en lignes EAV
 //!   dans la table wide compagnon (stratégie `AutoSplit`), ou la grille de suffixes en lignes par
-//!   base quand le compagnon est un `StructuredPivot` (#163).
+//!   base quand le compagnon est un `SuffixPivot` (#163).
 //! - fn `rare_keys` — les clés rares d'une table de groupe coupée par fréquence, et son compagnon `_wide` (#238).
 //! - fn `write_companion_rows` — les scalaires d'un objet qui ne sont pas des colonnes, en lignes EAV du compagnon `_wide`
 //!   (table `AutoSplit`, ou table fusionnée coupée, #137).
@@ -59,8 +59,8 @@ use crate::schema::table_schema::{InferredStrategy, TableSchema};
 use crate::schema::PATH_SEP;
 
 use super::traversal::{
-    insert_array, insert_jsonb_object, insert_pivot_object, insert_sibling_collapse_object,
-    insert_structured_pivot_object, keeps_scalars_in_array_column, push_coerced, push_coerced_as,
+    insert_array, insert_jsonb_object, insert_pivot_object, insert_sibling_merge_object,
+    insert_suffix_pivot_object, keeps_scalars_in_array_column, push_coerced, push_coerced_as,
     push_text, record_missing_table, route_multi_collapse_children, write_keyed_route_row,
     write_row,
 };
@@ -159,9 +159,9 @@ pub fn insert_object<S: RowSink, A: AnomalyCollect>(
 
     write_row_of(ctx, schema, obj, row_id, parent_id, order)?;
 
-    // For SiblingCollapseMulti, the row above IS the routing row.
+    // For SiblingMergeByShape, the row above IS the routing row.
     // Delegate child routing using row_id as routing_id (no second emit_routing_row).
-    if let InferredStrategy::SiblingCollapseMulti(groups) = &*schema.effective_strategy() {
+    if let InferredStrategy::SiblingMergeByShape(groups) = &*schema.effective_strategy() {
         let groups = groups.clone();
         return route_multi_collapse_children(
             path_map,
@@ -429,7 +429,7 @@ pub(super) fn insert_child_object<S: RowSink, A: AnomalyCollect>(
             parent_id,
             order,
         ),
-        InferredStrategy::StructuredPivot(suffix_schema) => insert_structured_pivot_object(
+        InferredStrategy::SuffixPivot(suffix_schema) => insert_suffix_pivot_object(
             sinks,
             anomalies,
             child_schema,
@@ -438,7 +438,7 @@ pub(super) fn insert_child_object<S: RowSink, A: AnomalyCollect>(
             order,
             suffix_schema,
         ),
-        InferredStrategy::SiblingCollapse(sibling_schema) => insert_sibling_collapse_object(
+        InferredStrategy::SiblingMerge(sibling_schema) => insert_sibling_merge_object(
             path_map,
             sinks,
             anomalies,
@@ -448,8 +448,8 @@ pub(super) fn insert_child_object<S: RowSink, A: AnomalyCollect>(
             order,
             sibling_schema,
         ),
-        // insert_object writes the routing row of a SiblingCollapseMulti table, with its order, then routes its keys.
-        InferredStrategy::SiblingCollapseMulti(_)
+        // insert_object writes the routing row of a SiblingMergeByShape table, with its order, then routes its keys.
+        InferredStrategy::SiblingMergeByShape(_)
         | InferredStrategy::Columns
         | InferredStrategy::AutoSplit { .. }
         | InferredStrategy::Ignore
@@ -500,7 +500,7 @@ fn write_wide_row<S: RowSink, A: AnomalyCollect>(
 }
 
 /// Write the keys of an `AutoSplit` table that are not columns as EAV rows in its companion wide table,
-/// or the keys of the grid as one row per base when the companion is a `StructuredPivot` (#163). Stable keys were
+/// or the keys of the grid as one row per base when the companion is a `SuffixPivot` (#163). Stable keys were
 /// already written as schema columns; objects and arrays are not companion values (#69). An EAV companion takes
 /// every other scalar, even one Pass 1 never saw (an older snapshot, a newer file): nothing is lost (#200).
 fn write_autosplit_rows<S: RowSink, A: AnomalyCollect>(
@@ -523,11 +523,11 @@ fn write_autosplit_rows<S: RowSink, A: AnomalyCollect>(
     let Some(companion) = path_map.get(wide_table_name.as_str()) else {
         return Ok(());
     };
-    if let InferredStrategy::StructuredPivot(ss) = &*companion.effective_strategy() {
+    if let InferredStrategy::SuffixPivot(ss) = &*companion.effective_strategy() {
         let grid = obj
             .iter()
             .filter(|(k, v)| medium_keys.contains(k.as_str()) && is_scalar(v));
-        return insert_structured_pivot_object(
+        return insert_suffix_pivot_object(
             ctx.sinks,
             ctx.anomalies,
             companion,
@@ -845,7 +845,7 @@ mod tests {
             value_type: PgType::Integer,
             side: crate::schema::table_schema::GridSide::Suffix,
         };
-        let companion = crate::schema::wide_strategies::structured_pivot_companion(
+        let companion = crate::schema::wide_strategies::suffix_pivot_companion(
             &parent,
             "t_pivot".to_string(),
             suffix_schema,
@@ -1376,7 +1376,7 @@ mod tests {
         let selected = by_name("p_images_selected");
         let key_table = by_name("p_images_selected_key");
         assert!(
-            matches!(&*key_table.effective_strategy(), InferredStrategy::SiblingCollapse(s) if s.key_col_name == "key"),
+            matches!(&*key_table.effective_strategy(), InferredStrategy::SiblingMerge(s) if s.key_col_name == "key"),
             "the fixture must reach the keyed post-pass: {:?}",
             key_table.inferred_strategy
         );
@@ -1481,7 +1481,7 @@ mod tests {
     }
 
     /// Every table of `keyed_route_selected_images` receives rows (#182): the cascade no longer
-    /// merges the `SiblingCollapseMulti` pivots of `sizes` into tables no JSON key reaches.
+    /// merges the `SiblingMergeByShape` pivots of `sizes` into tables no JSON key reaches.
     #[test]
     fn every_table_of_the_selected_images_fixture_receives_rows() {
         let path_map = pass1_path_map("keyed_route_selected_images.jsonl");
@@ -1513,7 +1513,7 @@ mod tests {
         assert!(empty.is_empty(), "tables without rows: {empty:?}");
     }
 
-    /// Under a `SiblingCollapseMulti` routing table (#193), a key with its own `ObjectArray` table, always an array of
+    /// Under a `SiblingMergeByShape` routing table (#193), a key with its own `ObjectArray` table, always an array of
     /// objects (`tags`) or an object in one row and an array in the other (`links`, #169), gets one row per element; so
     /// does an array under a sibling key, which `dispatch_child_routes` routes (`sizes`). The scalars of `labels` are
     /// kept by its array column on the routing table, a `TEXT[]` that also keeps its object element as JSON text (#87):
@@ -1526,7 +1526,7 @@ mod tests {
         assert!(
             matches!(
                 &*by_name("p_images").effective_strategy(),
-                InferredStrategy::SiblingCollapseMulti(_)
+                InferredStrategy::SiblingMergeByShape(_)
             ),
             "the fixture must reach a routing table"
         );

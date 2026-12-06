@@ -36,7 +36,6 @@ symbols:
   - SiblingSchema
   - UserOverride
   - StrategyName
-  - StrategyError
   - TableSchema
   - TableSchema::effective_strategy
   - TableSchema::takes_column_groups
@@ -82,6 +81,7 @@ symbols:
   - StrategyName::as_str
   - StrategyName::try_from
   - StrategyName::OPTIONAL
+  - StrategyName::switch
   - strategy_label
   - strategy_badge
   - user_override_badge
@@ -89,7 +89,7 @@ symbols:
   - StrategyScreen
   - SetupScreen
   - apply_pivot_split
-  - apply_structured_pivot_split
+  - apply_suffix_pivot_split
   - is_pg_array
 ---
 
@@ -113,15 +113,15 @@ s'exprime qu'à deux endroits :
 
 Les stratégies existantes, par origine :
 
-| `InferredStrategy` | Détectée automatiquement | Réglable par l'utilisateur | Désactivable (`--disable-strategy`) |
+| `InferredStrategy` | Détectée automatiquement | Réglable par l'utilisateur | Désactivable (option `--no-…`) |
 |---|---|---|---|
 | `Columns` | par défaut | TOML `columns` | — |
 | `Pivot` | phase 3 (`suggest_wide_strategy`, valeurs d'un seul type) | TOML `pivot`, IHM | non (partie du split, #200) |
 | `Jsonb` | phase 4 seulement (plus de 1 600 colonnes) | TOML `jsonb`, IHM | — |
-| `StructuredPivot` | avant les groupes, quand l'échantillon confirme la grille et qu'elle ne laisse pas une table large (`grouping::auto::grid_decisions`, #243, #249), tables que le split pivoterait comprises ; sinon proposée par `--suggest` (#200) | TOML `suffix_columns`, ou `prefix_columns` pour des parties en début de clé (`SuffixSchema.side`, #199) | non : son réglage est `--no-suffix-grids` (#243) |
-| `SiblingCollapse` | phase 2 (`finalize_cascading`) | TOML `[group.*]` | `sibling` |
-| `SiblingCollapseMulti` | phase 2 | — | `sibling` |
-| `AutoSplit` | phase 3 (racine large ; enfant large aux types mélangés ; une table `SiblingCollapse` large garde sa stratégie et reçoit le compagnon `_wide` dans `SiblingSchema`, #137) | — | non (le split est obligatoire) |
+| `SuffixPivot` | avant les groupes, quand l'échantillon confirme la grille et qu'elle ne laisse pas une table large (`grouping::auto::grid_decisions`, #243, #249), tables que le split pivoterait comprises ; sinon proposée par `--suggest` (#200) | TOML `suffix_columns`, ou `prefix_columns` pour des parties en début de clé (`SuffixSchema.side`, #199) | non : son réglage est `--no-suffix-pivots` (#243) |
+| `SiblingMerge` | phase 2 (`finalize_cascading`) | TOML `[group.*]` (`strategy = "sibling_merge"`) | `--no-sibling-merge` |
+| `SiblingMergeByShape` | phase 2 | — | `--no-sibling-merge` |
+| `AutoSplit` | phase 3 (racine large ; enfant large aux types mélangés ; une table `SiblingMerge` large garde sa stratégie et reçoit le compagnon `_wide` dans `SiblingSchema`, #137) | — | non (le split est obligatoire) |
 | `Ignore` | jamais : projection de `UserOverride::Skip` | IHM (`Skip`), TOML `skip` (217b) | — |
 | `Flatten` | jamais | TOML `flatten` | — |
 
@@ -129,14 +129,14 @@ Toute nouvelle stratégie passe par le **socle** (§ 4). Selon ses lignes dans c
 
 - **A** si elle est détectée automatiquement ;
 - **B** si l'utilisateur peut la demander (TOML, IHM) ;
-- **C** si `--disable-strategy` peut la couper.
+- **C** si une option `--no-…` peut la couper.
 
 **La grille automatique** (#243) passe par le même chemin que le TOML : `apply_confirmed_grids` construit une
 `SchemaConfig` de `suffix_columns` et l'applique avec `apply_config`, juste avant les groupes.
 
 **Hors du tableau : les groupes de colonnes** (actifs par défaut depuis #238, `--no-group-columns` ou la case « Column
 groups » de l'IHM pour les couper, #91). Ce n'est pas une variante d'`InferredStrategy` : c'est une couche posée avant
-le split, qui découpe une table `Columns`, `AutoSplit` ou `SiblingCollapse` en tables 1:1, une par famille de colonnes. La table garde sa stratégie. Une nouvelle stratégie n'a qu'une
+le split, qui découpe une table `Columns`, `AutoSplit` ou `SiblingMerge` en tables 1:1, une par famille de colonnes. La table garde sa stratégie. Une nouvelle stratégie n'a qu'une
 décision à prendre de ce côté : `TableSchema::takes_column_groups` (§ 4). Le reste relève de la carte des groupes de
 colonnes (#107).
 
@@ -146,7 +146,7 @@ colonnes (#107).
 Pass 1 (observation)
 └─ SchemaFinalizer::run
    ├─ phase 1  schémas de base, table par table
-   ├─ phase 2  finalize_cascading           → SiblingCollapse(Multi)               [sibling]
+   ├─ phase 2  finalize_cascading           → SiblingMerge(Multi)               [sibling]
    ├─ phase 3  apply_wide_table_strategies  → Pivot, AutoSplit (après le TOML, #200), _wide d'une table fusionnée (#137)
    └─ phase 4  apply_column_limit_guard (→ Jsonb), puis exclude_absorbed_children
 Overrides : TOML (apply_overrides_complete), IHM (apply_user_overrides)
@@ -175,8 +175,8 @@ Pass 2 : insert_object → recurse_children → insert_child_object
   snapshot illisible par un binaire plus ancien. Un renommage casse les anciens snapshots, sauf avec
   `#[serde(alias = …)]` (précédent : `Skip`, alias `Ignore`). Précédent de versionnement : `format_version` n'écrit
   `COLUMN_GROUPS_FORMAT_VERSION` que si la fonctionnalité sert.
-- **Les noms de stratégie en chaîne ne sont pas vérifiés par le compilateur** : valeurs TOML, `--disable-strategy`,
-  messages d'erreur, docs. Ils sont listés au § 4.
+- **Les noms de stratégie en chaîne ne sont pas vérifiés par le compilateur** : valeurs TOML, noms enregistrés par
+  l'IHM (`disabled_strategies`), messages d'erreur, docs. Ils sont listés au § 4.
 - **Les tests PostgreSQL sont ignorés sans `TEST_DATABASE_URL`** : ils affichent `[SKIP]` et passent au vert. Un run
   vert sans la variable n'a pas testé la Pass 2.
 
@@ -202,19 +202,19 @@ Le compilateur ne voit pas le reste :
 - [ ] `TableSchema::takes_column_groups` : la table peut-elle être découpée en groupes de colonnes ? (aujourd'hui
   `Columns` et `AutoSplit`). `--group-columns`, la case de l'IHM et `--suggest` passent tous par ce test :
   une stratégie oubliée ici n'est jamais découpée, sans avertissement.
-- [ ] Pass 2, table racine : `insert_object` traite à part `Jsonb` (`write_root_jsonb`), `SiblingCollapseMulti` et
+- [ ] Pass 2, table racine : `insert_object` traite à part `Jsonb` (`write_root_jsonb`), `SiblingMergeByShape` et
   `AutoSplit` (`write_autosplit_rows`).
 - [ ] Pass 2, tableau d'objets : la fonction d'écriture reçoit `order`, l'index de l'élément, à écrire dans
   `j2s_order` (`push_generated_col_insert`). Seul un élément scalaire en `Jsonb` est traité à part par `insert_array`.
 - [ ] Pass 2, cible d'une route par clé (#173, et membre d'un groupe TOML, #171) : `write_keyed_route_row`, appelée
   par `dispatch_child_routes` et `recurse_children`, écrit la ligne d'une clé routée (`fr` → `…_selected_key`,
-  `home` → la table du groupe) si la cible est `SiblingCollapse`, avec un cas par défaut
+  `home` → la table du groupe) si la cible est `SiblingMerge`, avec un cas par défaut
   pour le reste.
   Une stratégie qui écrit une ligne par clé y a sa place ; sinon, sur une telle cible (après un override), la valeur
   passe par `insert_child_object`, qui la lit comme un objet de clés sœurs : colonnes en anomalie, sous-clés prises
   pour des clés de ligne.
 - [ ] Racine : une stratégie qui écrit une ligne par clé n'a pas de ligne parente à laquelle relier ces lignes. La
-  détection (`should_skip_parent` pour `SiblingCollapse`), l'override de l'IHM (`apply_user_overrides`) et le TOML
+  détection (`should_skip_parent` pour `SiblingMerge`), l'override de l'IHM (`apply_user_overrides`) et le TOML
   (`refused_at_root`) la refusent sur la racine : à étendre à la nouvelle stratégie si elle en fait autant.
 
 ### A. Détection automatique
@@ -225,7 +225,7 @@ Le compilateur ne voit pas le reste :
   `wide_strategies.rs`.
 - [ ] Si la stratégie remplace les colonnes de données : garder les colonnes PG array et les vraies tables filles sur
   une table d'identité, en ne déplaçant que les colonnes concernées dans un compagnon (comme `apply_pivot_split` et
-  `apply_structured_pivot_split`). Sinon les tableaux et les tables filles disparaissent sans message (#48, #85, #163).
+  `apply_suffix_pivot_split`). Sinon les tableaux et les tables filles disparaissent sans message (#48, #85, #163).
 - [ ] Décrire l'heuristique dans `schema-inference.md`.
 
 ### B. Choix de l'utilisateur
@@ -245,11 +245,13 @@ Le compilateur ne voit pas le reste :
   la liste `matches!` de la mention « Auto-detected strategy — configurable via CLI only ».
 - [ ] Documenter la valeur TOML dans `usage.md` et `strategies.md`.
 
-### C. Désactivable (`--disable-strategy`)
+### C. Désactivable (option `--no-…`)
 
-- [ ] Ajouter la variante à `StrategyName`. Le compilateur signale `StrategyName::as_str`.
-- [ ] À la main : `StrategyName::OPTIONAL`, `StrategyName::try_from`, les deux messages de `StrategyError`, la doc du
-  champ `disable_strategy` dans `src/cli.rs`, la ligne `--disable-strategy` de `usage.md`.
+- [ ] Ajouter la variante à `StrategyName`. Le compilateur signale `StrategyName::as_str` et `StrategyName::switch`
+  (le nom de l'option, comme `no-sibling-merge`).
+- [ ] À la main : `StrategyName::OPTIONAL`, `StrategyName::try_from`, l'option booléenne dans `src/cli.rs`, branchée
+  dans `main.rs` sur `disabled_strategies`, et sa ligne dans `usage.md` (`tests/guides_consistency.rs` vérifie
+  l'option, sa ligne et la colonne « Désactivable » ci-dessus). Une option par stratégie, depuis #267.
 - [ ] Brancher la coupure : un champ de `FinalizerConfig` rempli par `build_finalizer_config` (phase 3), ou un test
   dans `SchemaFinalizer::run` (phase 2, comme `sibling`).
 - [ ] IHM : un interrupteur par stratégie, écrit à la main dans `SetupScreen`. La config projet de l'IHM passe déjà par
@@ -312,6 +314,6 @@ Vues en écrivant la fiche, pas tranchées. Chacune peut devenir une issue de re
 6. **`JsonbFlatten` semblait inatteignable.** (Supprimé : aucun appelant hors des tests, #200.)
 7. **Docs existantes déjà décalées.** (Corrigé : `architecture.md` décrit `InferredStrategy`, et `strategy = "ignore"`,
    que le TOML rejette, a quitté usage.md et `schema-inference.md` § 12, #200 ; `schema-inference.md` § 7 décrit
-   `SiblingCollapse`, #138.)
+   `SiblingMerge`, #138.)
 8. **Un effet de bord à compenser.** `apply_wide_strategy_columns` écrit `inferred_strategy` en plus des colonnes ;
    chaque override qui l'appelle doit sauvegarder puis restaurer la valeur à la main.

@@ -236,7 +236,7 @@ positions trop grandes). Toute nouvelle liste affichée doit dire quelle liste e
   la table choisie et une fois pour la sélection multiple. Un nouveau `UserOverride` n'y apparaît pas.
 - Les décisions en `matches!` valent « faux » pour une variante inconnue : `RowFlags::compute` (badges « ROUTE »
   et « JSONB ⚠ »), la notice « Auto-detected strategy — configurable via CLI only » de `StrategyScreen` (qui ne
-  cite pas `SiblingCollapseMulti`).
+  cite pas `SiblingMergeByShape`).
 
 **Classes CSS.** Une classe est une chaîne dans le code : rien ne vérifie qu'elle existe dans
 `assets/styles.css`. Une classe absente donne un élément sans style, sans erreur. Aujourd'hui,

@@ -69,10 +69,10 @@ pub struct ProjectConfig {
     /// before (no key) gets them too.
     #[serde(default = "groups_by_default")]
     pub group_columns: bool,
-    /// Suffix grids the Pass 1 sample confirms, applied before the groups (#243), on by default as in the CLI; a file
-    /// saved before (no key) gets them too.
-    #[serde(default = "groups_by_default")]
-    pub suffix_grids: bool,
+    /// Suffix grids the Pass 1 sample confirms, pivoted before the groups (#243), on by default as in the CLI; a file
+    /// saved before (no key) gets them too. Saved as `suffix_grids` before #267.
+    #[serde(default = "groups_by_default", alias = "suffix_grids")]
+    pub suffix_pivots: bool,
     /// Numbered lists the Pass 1 sample confirms, taken out into tables of rows before the grids (#264), on by default
     /// as in the CLI; a file saved before (no key) gets them too.
     #[serde(default = "groups_by_default")]
@@ -113,7 +113,7 @@ impl ProjectConfig {
             skip_constraints: p.skip_constraints,
             tune_wal: p.tune_wal,
             group_columns: p.group_columns,
-            suffix_grids: p.suffix_grids,
+            suffix_pivots: p.suffix_pivots,
             numbered_pivots: p.numbered_pivots,
             verbose_logs: p.verbose_logs,
         }
@@ -142,7 +142,7 @@ impl ProjectConfig {
             skip_constraints,
             tune_wal,
             group_columns,
-            suffix_grids,
+            suffix_pivots,
             numbered_pivots,
             verbose_logs,
         } = self;
@@ -175,7 +175,7 @@ impl ProjectConfig {
         p.skip_constraints = *skip_constraints;
         p.tune_wal = *tune_wal;
         p.group_columns = *group_columns;
-        p.suffix_grids = *suffix_grids;
+        p.suffix_pivots = *suffix_pivots;
         p.numbered_pivots = *numbered_pivots;
         p.verbose_logs = *verbose_logs;
     }
@@ -557,6 +557,21 @@ mod tests {
         let mut p2 = ProjectState::default();
         cfg.apply_to(&mut p2);
         assert!(p2.disabled_strategies.contains(&StrategyName::Sibling));
+    }
+
+    #[test]
+    fn a_project_saved_before_267_keeps_its_suffix_switch() {
+        // #267: `suffix_grids` became `suffix_pivots`; the default (on) would hide a lost value, so the test saves off.
+        let cfg = ProjectConfig {
+            suffix_pivots: false,
+            ..ProjectConfig::default()
+        };
+        let old = toml::to_string(&cfg)
+            .expect("serialize")
+            .replace("suffix_pivots =", "suffix_grids =");
+        assert!(old.contains("suffix_grids = false"), "test setup: {old}");
+        let parsed: ProjectConfig = toml::from_str(&old).expect("deserialize");
+        assert!(!parsed.suffix_pivots);
     }
 
     #[test]

@@ -29,7 +29,7 @@ mod schema;
 use clap::Parser;
 use cli::{Cli, Commands};
 use error::Result;
-use schema::strategies::parse_disabled_strategies;
+use schema::strategies::StrategyName;
 
 #[tokio::main]
 #[allow(clippy::too_many_lines)] // CLI dispatch: each branch handles a distinct subcommand
@@ -62,9 +62,17 @@ async fn main() -> anyhow::Result<()> {
             .map_err(|e| anyhow::anyhow!("{e}"))
         }
         None => {
-            // Validate --disable-strategy flags before any file I/O.
-            let disabled_strategies = parse_disabled_strategies(&cli.disable_strategy)
-                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            // Before any file I/O: a script that still passes the option removed by #267 learns its new name.
+            if !cli.disable_strategy.is_empty() {
+                anyhow::bail!(
+                    "--disable-strategy no longer exists (#267): --no-sibling-merge turns the sibling merge off"
+                );
+            }
+            let disabled_strategies: std::collections::HashSet<_> = if cli.no_sibling_merge {
+                [StrategyName::Sibling].into()
+            } else {
+                std::collections::HashSet::new()
+            };
             // A floor above the stable threshold would group fewer keys than the split keeps (#238).
             if !(cli.group_floor > 0.0 && cli.group_floor <= cli.stable_threshold) {
                 anyhow::bail!(
@@ -105,7 +113,7 @@ async fn main() -> anyhow::Result<()> {
                 skip_constraints: cli.no_constraints,
                 tune_wal: cli.tune_wal,
                 group_columns: !cli.no_group_columns,
-                suffix_grids: !cli.no_suffix_grids,
+                suffix_pivots: !cli.no_suffix_pivots,
                 numbered_pivots: !cli.no_numbered_pivots,
             };
             let result = match suggest_groups {

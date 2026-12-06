@@ -4,7 +4,7 @@
 //!
 //! Fonctions :
 //! - fn `collect_children_by_key` — regroupe les enfants par clé JSON partagée.
-//! - fn `is_multi_pivot` — repère un pivot `SiblingCollapseMulti`, qui n'est pas une clé JSON.
+//! - fn `is_multi_pivot` — repère un pivot `SiblingMergeByShape`, qui n'est pas une clé JSON.
 //! - fn `process_co_sibling_group` — dispatch fusion ou reparentage seul.
 //! - fn `handle_single_co_sibling` — reparente un co-sibling isolé.
 //! - fn `reparent` — change le parent d'une table et renomme sa colonne FK en conséquence.
@@ -74,11 +74,11 @@ pub(super) fn collect_children_by_key(
     out
 }
 
-/// True when `child` is a pivot of `parent`'s `SiblingCollapseMulti` groups: its path segment
+/// True when `child` is a pivot of `parent`'s `SiblingMergeByShape` groups: its path segment
 /// (`key`, `num`…) is no JSON key, so a merged table under it would never be filled (#182).
 fn is_multi_pivot(parent: &TableSchema, child: &str) -> bool {
     matches!(&parent.inferred_strategy,
-        InferredStrategy::SiblingCollapseMulti(groups) if groups.iter().any(|g| g.pivot_table == child))
+        InferredStrategy::SiblingMergeByShape(groups) if groups.iter().any(|g| g.pivot_table == child))
 }
 
 /// Process one `CoSiblingGroup` from a cascade wave.
@@ -379,7 +379,7 @@ mod tests {
         use crate::schema::table_schema::{KeyShape, SiblingSchema};
         let synthetic = {
             let mut t = make_parent("pivot");
-            t.inferred_strategy = InferredStrategy::SiblingCollapse(SiblingSchema {
+            t.inferred_strategy = InferredStrategy::SiblingMerge(SiblingSchema {
                 key_col_name: "key".to_string(),
                 key_shape: KeyShape::Slug,
                 array_children: false,
@@ -432,7 +432,7 @@ mod tests {
         use crate::schema::table_schema::{KeyShape, SiblingSchema};
         let make_pivot = |name: &str| {
             let mut t = make_parent(name);
-            t.inferred_strategy = InferredStrategy::SiblingCollapse(SiblingSchema {
+            t.inferred_strategy = InferredStrategy::SiblingMerge(SiblingSchema {
                 key_col_name: "key".to_string(),
                 key_shape: KeyShape::Slug,
                 array_children: false,

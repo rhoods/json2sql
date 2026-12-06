@@ -61,7 +61,7 @@ impl SchemaFinalizer {
     /// Returns `(schemas, column_collisions)`.
     ///
     /// Phase 1 builds the base schema of each table, in parallel. Phase 2 runs sibling detection and cascade
-    /// fusion (`SiblingCollapse`, `SiblingCollapseMulti`) across tables. The wide-table strategies (phase 3) run
+    /// fusion (`SiblingMerge`, `SiblingMergeByShape`) across tables. The wide-table strategies (phase 3) run
     /// later, in `split`: fusible tables must be merged into their final form first, otherwise the strategy
     /// targets a pre-fusion table that no longer exists, producing either a missing table or a double-split.
     pub(crate) fn run(
@@ -79,7 +79,7 @@ impl SchemaFinalizer {
         // application until after cross-table fusion detection.
         let (mut schemas, all_collisions) = build_base_schemas(tables, naming);
 
-        // Phase 2 — cross-table: sibling detection and fusion strategies (SiblingCollapse, SiblingCollapseMulti).
+        // Phase 2 — cross-table: sibling detection and fusion strategies (SiblingMerge, SiblingMergeByShape).
         // Must run before per-table wide strategies so that fusible tables are merged
         // before being split/pivoted individually.
         if !self.disabled_strategies.contains(&StrategyName::Sibling) {

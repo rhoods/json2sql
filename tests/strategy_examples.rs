@@ -464,7 +464,7 @@ fn nutrient_scores() -> Vec<Value> {
 // F. Grille nom × suffixe dans une table dense : `name, bare_value, points, value` : `value` vient de `sugars_value`,
 // `bare_value` de `sugars` (#199, #93 ; avant, `value` et `norm_value`, que l'on confondait).
 // #243 : l'échantillon confirme la grille (les suffixes sont remplis ensemble, 7 bases les portent) : elle s'applique
-// seule, comme si le TOML la demandait ; `--no-suffix-grids` la laisse proposée, et la table garde ses 21 colonnes.
+// seule, comme si le TOML la demandait ; `--no-suffix-pivots` la laisse proposée, et la table garde ses 21 colonnes.
 // ---------------------------------------------------------------------------
 #[test]
 fn f_dense_name_suffix_grid_is_applied_when_the_sample_confirms_it() {
@@ -478,11 +478,11 @@ fn f_dense_name_suffix_grid_is_applied_when_the_sample_confirms_it() {
         ),
     ]);
     assert_eq!(dry_run("nutri", &rows, &[], None).shape(), grid);
-    let off = dry_run("nutri", &rows, &["--no-suffix-grids"], None);
+    let off = dry_run("nutri", &rows, &["--no-suffix-pivots"], None);
     assert_eq!(off.shape()["nutri_score"].len(), 21);
 
-    let toml = "[nutri_score]\nstrategy = \"structured_pivot\"\nsuffix_columns = [\"_points\", \"_value\"]\n";
-    let forced = dry_run("nutri", &rows, &["--no-suffix-grids"], Some(toml));
+    let toml = "[nutri_score]\nsuffix_columns = [\"_points\", \"_value\"]\n";
+    let forced = dry_run("nutri", &rows, &["--no-suffix-pivots"], Some(toml));
     assert_eq!(forced.shape(), grid);
 
     // #199 : `suffix_columns = []` garde la table en colonnes, même avec la grille confirmée (le « Keep as columns » de l'IHM)
@@ -574,7 +574,7 @@ const METEO: [&str; 12] = [
 ];
 
 // Suffixes « aspects » remplis ensemble : la grille est bonne. Les valeurs sont d'un seul type, le split pivoterait
-// la table ; l'échantillon de la Pass 1 la confirme : elle s'applique seule (#249). `--no-suffix-grids` la laisse
+// la table ; l'échantillon de la Pass 1 la confirme : elle s'applique seule (#249). `--no-suffix-pivots` la laisse
 // proposée, commentée, dans le fichier de `--suggest`, et la table en clé/valeur.
 #[test]
 fn suffix_grid_of_statistics() {
@@ -593,7 +593,7 @@ fn suffix_grid_of_statistics() {
         ])
     );
     assert_split(
-        &dry_run("t", &rows, &["--no-suffix-grids"], None),
+        &dry_run("t", &rows, &["--no-suffix-pivots"], None),
         "t_obj_pivot",
     );
     let proposed = suggest_toml("t", &rows);
@@ -823,12 +823,12 @@ fn meteo_stats() -> Vec<Value> {
 }
 
 // Point réservé 1 : `suffix_columns` s'applique à une table large et creuse, que le split aurait coupée. Sans grille
-// (`--no-suffix-grids`, sinon l'échantillon la confirme et l'applique seul, #249), la table passe en clé/valeur ; avec
+// (`--no-suffix-pivots`, sinon l'échantillon la confirme et l'applique seul, #249), la table passe en clé/valeur ; avec
 // la grille du TOML, elle a ses colonnes de suffixes.
 #[test]
 fn t9_suffix_columns_apply_to_a_wide_sparse_table() {
     let rows = meteo_stats();
-    let args = ["--no-suffix-grids"];
+    let args = ["--no-suffix-pivots"];
     let split = dry_run("t", &rows, &args, None);
     assert_eq!(
         split.shape(),

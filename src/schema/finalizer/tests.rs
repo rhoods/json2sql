@@ -362,8 +362,8 @@ fn a_suffix_grid_is_never_applied_automatically() {
     assert!(
         !schemas
             .iter()
-            .any(|s| matches!(s.inferred_strategy, InferredStrategy::StructuredPivot(_))),
-        "no StructuredPivot table without the TOML"
+            .any(|s| matches!(s.inferred_strategy, InferredStrategy::SuffixPivot(_))),
+        "no SuffixPivot table without the TOML"
     );
     assert!(schemas
         .iter()
@@ -502,7 +502,7 @@ fn data_col_names(schema: &crate::schema::table_schema::TableSchema) -> Vec<&str
 }
 
 #[test]
-fn structured_pivot_moves_only_the_grid_to_a_companion() {
+fn suffix_pivot_moves_only_the_grid_to_a_companion() {
     // issue #163 — the grid goes to `root_nut_pivot`; the object child `comp`, the array
     // `tags` and the scalar `brand` stay with `root_nut`, which keeps its name.
     let mut reg = pg_array_reg(3);
@@ -557,14 +557,14 @@ fn structured_pivot_moves_only_the_grid_to_a_companion() {
     let pivot = find("root_nut_pivot").expect("companion");
     assert!(matches!(
         pivot.inferred_strategy,
-        InferredStrategy::StructuredPivot(_)
+        InferredStrategy::SuffixPivot(_)
     ));
     assert_eq!(pivot.parent_table.as_deref(), Some("root_nut"));
     assert_eq!(data_col_names(pivot), ["name", "value", "_100g", "serving"]);
 }
 
 #[test]
-fn structured_pivot_companion_has_no_value_column_without_bare_keys() {
+fn suffix_pivot_companion_has_no_value_column_without_bare_keys() {
     // issue #85 — the array stays on the identity table; no bare `a`/`b`/`c` key → no `value`.
     let mut reg = pg_array_reg(3);
     for v in [
@@ -584,7 +584,7 @@ fn structured_pivot_companion_has_no_value_column_without_bare_keys() {
 }
 
 #[test]
-fn skipping_a_structured_pivot_identity_removes_its_companion_and_children() {
+fn skipping_a_suffix_pivot_identity_removes_its_companion_and_children() {
     let mut reg = pg_array_reg(3);
     let v = json!({"nut": {"a_100g": 1, "a_unit": "g", "b_100g": 2, "b_unit": "g",
                            "c_100g": 3, "c_unit": "g", "comp": {"k": 1}}});

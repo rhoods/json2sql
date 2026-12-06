@@ -210,14 +210,14 @@ pub struct Derived {
 #[must_use]
 pub const fn auto_steps(project: &ProjectState) -> json2sql::schema::grouping::auto::AutoSteps {
     json2sql::schema::grouping::auto::AutoSteps {
-        suffix_grids: project.suffix_grids,
+        suffix_pivots: project.suffix_pivots,
         numbered_pivots: project.numbered_pivots,
     }
 }
 
 /// The Pass 1 schema (before the TOML and the split), then the TOML of the project, then the automatic column groups
 /// (`all_groups`: the Setup switch, like `--group-columns`; before them the suffix grids the sample confirms, when
-/// `steps.suffix_grids`, like `--no-suffix-grids` off, #243, and before those the numbered lists, when
+/// `steps.suffix_pivots`, like `--no-suffix-pivots` off, #243, and before those the numbered lists, when
 /// `steps.numbered_pivots`, #264), then the split: the order of the CLI (#200, #217, #238). Works on
 /// clones, so that the Pass 1 stays as it is and deriving again gives the same result. The
 /// split runs even when the TOML does not apply, so that the Pass 1 is never lost.
@@ -421,8 +421,8 @@ pub struct ProjectState {
     pub tune_wal: bool,
     /// Tick every table the column names can split, after Pass 1 or a snapshot load (#91, like `--group-columns`).
     pub group_columns: bool,
-    /// Apply the suffix grids the Pass 1 sample confirms before the groups (#243, CLI `--no-suffix-grids` off).
-    pub suffix_grids: bool,
+    /// Apply the suffix grids the Pass 1 sample confirms before the groups (#243, CLI `--no-suffix-pivots` off).
+    pub suffix_pivots: bool,
     /// Take the numbered lists the Pass 1 sample confirms out into tables of rows (#264, CLI `--no-numbered-pivots` off).
     pub numbered_pivots: bool,
 }
@@ -451,7 +451,7 @@ impl Default for ProjectState {
             skip_constraints: false,
             tune_wal: false,
             group_columns: true,
-            suffix_grids: true,
+            suffix_pivots: true,
             numbered_pivots: true,
         }
     }
@@ -1082,7 +1082,7 @@ mod tests {
             &pass1_registry_config(HashSet::new()),
             false,
             json2sql::schema::grouping::auto::AutoSteps {
-                suffix_grids: false,
+                suffix_pivots: false,
                 numbered_pivots: false,
             },
         )
@@ -1241,7 +1241,7 @@ mod tests {
             &pass1_registry_config(HashSet::new()),
             false,
             json2sql::schema::grouping::auto::AutoSteps {
-                suffix_grids: false,
+                suffix_pivots: false,
                 numbered_pivots: false,
             },
         );

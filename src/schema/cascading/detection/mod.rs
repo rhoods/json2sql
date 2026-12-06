@@ -106,12 +106,12 @@ pub fn finalize_cascading(schemas: &mut Vec<TableSchema>, threshold: usize, min_
     // ── Wave 0 bis: sibling detection on T tables created by the BFS cascade ──
     // Tables produced by process_co_sibling_group (e.g. cluster_0_sizes_100/200/400/full)
     // share a Columns parent but did not exist during wave 0. This pass fuses them.
-    // Parents already converted to SiblingCollapse/SiblingCollapseMulti are skipped automatically.
+    // Parents already converted to SiblingMerge/SiblingMergeByShape are skipped automatically.
     let co_siblings_bis = run_sibling_wave(schemas, threshold, min_jaccard);
     drain_cascade_waves(schemas, co_siblings_bis);
 
-    // ── Post-pass: merge Columns orphans under SiblingCollapse parents ───────────
-    // After the BFS cascade, some Columns tables survive as children of a SiblingCollapse
+    // ── Post-pass: merge Columns orphans under SiblingMerge parents ───────────
+    // After the BFS cascade, some Columns tables survive as children of a SiblingMerge
     // parent (e.g. lang-code T tables produced by cascade wave 1 that themselves
     // are numerous and similar).  A second sibling-detection pass fuses them into
     // a synthetic sub-pivot and cascades their own children.
@@ -204,7 +204,7 @@ fn run_sibling_wave(
         &parent_to_object_children,
         &parent_to_array_children,
     );
-    let collapses = wave0::collect_sibling_collapses(
+    let collapses = wave0::collect_sibling_merges(
         schemas,
         &work,
         threshold,

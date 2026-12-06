@@ -148,7 +148,7 @@ pub struct Cli {
     #[arg(long, default_value_t = RegistryConfig::DEFAULT_WIDE_COLUMN_THRESHOLD, value_name = "N")]
     pub wide_column_threshold: usize,
 
-    /// Minimum number of sibling child tables required to trigger automatic `SiblingCollapse` merging.
+    /// Minimum number of sibling child tables required to trigger automatic `SiblingMerge` merging.
     /// Sibling tables share the same parent and have similar column schemas (see --sibling-jaccard).
     /// Set to 0 to disable automatic sibling detection.
     #[arg(long, default_value_t = RegistryConfig::DEFAULT_SIBLING_THRESHOLD, value_name = "N")]
@@ -176,11 +176,14 @@ pub struct Cli {
     #[arg(long, default_value_t = 1, value_name = "N")]
     pub workers: usize,
 
-    /// Disable an optional inference strategy. Repeatable.
-    /// Valid values: sibling.
-    /// Mandatory strategies (split, pivot) cannot be disabled, and `structured_pivot` is only proposed (#200):
-    /// exits non-zero with explicit error.
-    #[arg(long = "disable-strategy", value_name = "STRATEGY")]
+    /// Do not merge sibling objects (#267, was `--disable-strategy sibling`): the objects under the keys of one
+    /// parent (`images.front`, `images.back`…) keep one table each instead of one table with a `key` column, or one
+    /// table per shape when they do not all have the same columns. See --sibling-threshold and --sibling-jaccard.
+    #[arg(long, default_value_t = false)]
+    pub no_sibling_merge: bool,
+
+    /// Removed (#267), replaced by --no-sibling-merge: kept hidden to say so, instead of an unknown option.
+    #[arg(long = "disable-strategy", value_name = "STRATEGY", hide = true)]
     pub disable_strategy: Vec<String>,
 
     /// Stop pass 2 after inserting N root objects. Pass 1 always runs on the full file.
@@ -225,7 +228,7 @@ pub struct Cli {
     /// columns). A table the split would pivot (values of one type) gets its grid too (#249). A `suffix_columns`,
     /// `prefix_columns`, `strategy` or `column_groups` key in the --schema-config section of a table wins.
     #[arg(long, default_value_t = false)]
-    pub no_suffix_grids: bool,
+    pub no_suffix_pivots: bool,
 
     /// Do not turn the numbered lists into tables of rows (#264). By default, a family of at least 8 columns whose
     /// names differ only by a rank following on from 0 or 1 (`strIngredient1..20`) leaves its table for a table of
@@ -308,7 +311,18 @@ mod tests {
     }
 
     #[test]
-    fn test_disable_strategy_single_parses() {
+    fn test_no_sibling_merge_parses_and_is_off_by_default() {
+        let cli =
+            Cli::try_parse_from(["json2sql", "--input", "x.json", "--no-sibling-merge"]).unwrap();
+        assert!(cli.no_sibling_merge);
+        let cli = Cli::try_parse_from(["json2sql", "--input", "x.json"]).unwrap();
+        assert!(!cli.no_sibling_merge);
+        assert_eq!(cli.disable_strategy, Vec::<String>::new());
+    }
+
+    #[test]
+    fn test_disable_strategy_is_still_read_to_point_to_no_sibling_merge() {
+        // #267: `main` refuses it with a message naming --no-sibling-merge; clap alone would only say it is unknown.
         let cli = Cli::try_parse_from([
             "json2sql",
             "--input",
@@ -318,28 +332,6 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(cli.disable_strategy, vec!["sibling"]);
-    }
-
-    #[test]
-    fn test_disable_strategy_repeatable() {
-        let cli = Cli::try_parse_from([
-            "json2sql",
-            "--input",
-            "x.json",
-            "--disable-strategy",
-            "sibling",
-            "--disable-strategy",
-            "pivot",
-        ])
-        .unwrap();
-        // clap keeps every value; their check comes later (`parse_disabled_strategies`).
-        assert_eq!(cli.disable_strategy, vec!["sibling", "pivot"]);
-    }
-
-    #[test]
-    fn test_disable_strategy_default_empty() {
-        let cli = Cli::try_parse_from(["json2sql", "--input", "data.json"]).unwrap();
-        assert_eq!(cli.disable_strategy, Vec::<String>::new());
     }
 
     #[test]
@@ -355,6 +347,15 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(err.contains("'--suggest'"), "{err}");
+    }
+
+    #[test]
+    fn test_no_suffix_grids_is_renamed_no_suffix_pivots() {
+        // #267: the suffix grid is a pivot like the numbered list; the old name fails and clap points to the new one.
+        let err = Cli::try_parse_from(["json2sql", "--input", "data.json", "--no-suffix-grids"])
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("'--no-suffix-pivots'"), "{err}");
     }
 
     #[test]
@@ -424,9 +425,9 @@ mod tests {
         assert!(cli(&["--group-columns"]).is_ok());
         assert!(cli(&["--no-group-columns"]).unwrap().no_group_columns);
         assert!(cli(&["--group-columns", "--no-group-columns"]).is_err());
-        // #243: the suffix grids too, unless --no-suffix-grids
-        assert!(!cli(&[]).unwrap().no_suffix_grids);
-        assert!(cli(&["--no-suffix-grids"]).unwrap().no_suffix_grids);
+        // #243: the suffix pivots too, unless --no-suffix-pivots
+        assert!(!cli(&[]).unwrap().no_suffix_pivots);
+        assert!(cli(&["--no-suffix-pivots"]).unwrap().no_suffix_pivots);
         // #264: the numbered lists too, unless --no-numbered-pivots
         assert!(!cli(&[]).unwrap().no_numbered_pivots);
         assert!(cli(&["--no-numbered-pivots"]).unwrap().no_numbered_pivots);
@@ -467,18 +468,17 @@ mod tests {
     }
 
     #[test]
-    fn test_limit_composable_with_disable_strategy() {
+    fn test_limit_composable_with_no_sibling_merge() {
         let cli = Cli::try_parse_from([
             "json2sql",
             "--input",
             "data.json",
-            "--disable-strategy",
-            "sibling",
+            "--no-sibling-merge",
             "--limit",
             "100",
         ])
         .unwrap();
-        assert_eq!(cli.disable_strategy, vec!["sibling"]);
+        assert!(cli.no_sibling_merge);
         assert_eq!(cli.limit, Some(100));
     }
 

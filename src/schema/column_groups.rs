@@ -491,7 +491,7 @@ fn split_off(schemas: &mut Vec<TableSchema>, parent_at: usize, name: String, col
     schemas.insert(at, group);
 }
 
-/// The name of the strategy of a table without its details: `Pivot`, `SiblingCollapse`...
+/// The name of the strategy of a table without its details: `Pivot`, `SiblingMerge`...
 pub(super) fn strategy_name(table: &TableSchema) -> String {
     let debug = format!("{:?}", *table.effective_strategy());
     debug
@@ -1022,7 +1022,7 @@ mod tests {
     fn the_sibling_key_of_a_merged_table_cannot_be_moved() {
         use crate::schema::table_schema::{KeyShape, SiblingSchema};
         let mut merged = items();
-        merged.inferred_strategy = InferredStrategy::SiblingCollapse(SiblingSchema {
+        merged.inferred_strategy = InferredStrategy::SiblingMerge(SiblingSchema {
             key_col_name: "key".to_string(),
             key_shape: KeyShape::Slug,
             array_children: false,

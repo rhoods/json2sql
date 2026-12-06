@@ -77,7 +77,7 @@ pub struct Suggestion {
 
 /// A proposal for every eligible table of the finalized `schemas`, by the rule of the automatic groups (#152): the
 /// numbered lists the sample confirms taken out first when `steps.numbered_pivots` (#264), then the suffix grids it
-/// confirms applied when `steps.suffix_grids` (as the import does, #243), then the groups of
+/// confirms applied when `steps.suffix_pivots` (as the import does, #243), then the groups of
 /// [`group_proposals`] on [`group_view`], with the Pass 1 `samples` (none: the names alone, with the reason). The
 /// TOML is not changed: every table is proposed, except those it already split. `config` tells which tables decide
 /// their own grid. With an `embedder`, the columns left in a table also get the two groups nearest to their name.
@@ -95,7 +95,7 @@ pub fn suggest(
     embedder: Option<&StaticEmbedder>,
 ) -> Result<Suggestion> {
     let (listed, listed_stats, lists) = take_out_lists(schemas, stats, samples, config, steps);
-    let (schemas, stats, grids) = (&listed[..], &listed_stats[..], steps.suffix_grids);
+    let (schemas, stats, grids) = (&listed[..], &listed_stats[..], steps.suffix_pivots);
     let view = group_view(schemas, stats, registry);
     // the numbered lists alone are worth a report: taking them out can leave a table too narrow to split (#264)
     if lists.is_empty() && !schemas.iter().chain(&view).any(eligible) {
@@ -444,7 +444,7 @@ fn key_path(schema: &TableSchema, column: &ColumnSchema) -> Vec<String> {
 
 /// Steps from a root row to the table's objects, when every table on the way is an object child: its JSON key, then,
 /// for a merged table, every sibling object (#238). `None` for a table reached under another key than its last path
-/// segment (a `SiblingCollapseMulti` pivot, a keyed sub-pivot): its rows are under no single key.
+/// segment (a `SiblingMergeByShape` pivot, a keyed sub-pivot): its rows are under no single key.
 fn object_path(schemas: &[TableSchema], table: &TableSchema) -> Option<Vec<Step>> {
     let chain = ancestry(schemas, table)?;
     let mut path = Vec::new();
@@ -459,16 +459,13 @@ fn object_path(schemas: &[TableSchema], table: &TableSchema) -> Option<Vec<Step>
             || rerouted
             || matches!(
                 parent.inferred_strategy,
-                InferredStrategy::SiblingCollapseMulti(_)
+                InferredStrategy::SiblingMergeByShape(_)
             )
         {
             return None;
         }
         path.push(Step::Key(key.clone()));
-        if matches!(
-            child.inferred_strategy,
-            InferredStrategy::SiblingCollapse(_)
-        ) {
+        if matches!(child.inferred_strategy, InferredStrategy::SiblingMerge(_)) {
             path.push(Step::Siblings);
         }
     }
@@ -1019,7 +1016,7 @@ mod tests {
             &["x".to_string()],
             0,
         );
-        merged.inferred_strategy = InferredStrategy::SiblingCollapse(SiblingSchema {
+        merged.inferred_strategy = InferredStrategy::SiblingMerge(SiblingSchema {
             key_col_name: "key".to_string(),
             key_shape: KeyShape::Slug,
             array_children: false,

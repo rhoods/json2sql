@@ -14,13 +14,13 @@
 //! - fn `suggest_wide_strategy` — Pivot si les valeurs sont homogènes en type, sinon Jsonb, que le split traduit
 //!   en `AutoSplit` (#200).
 //! - fn `apply_wide_strategy_columns` — dispatch principal : reconstruit les colonnes selon la
-//!   stratégie (Pivot/Jsonb/`StructuredPivot` appliqués ici ; les autres le sont ailleurs).
+//!   stratégie (Pivot/Jsonb/`SuffixPivot` appliqués ici ; les autres le sont ailleurs).
 //! - fn `apply_pivot_columns` — colonnes `(key, value)` avec type élargi.
-//! - fn `apply_structured_pivot_columns` — colonnes `(name, value, <suffixes>)`.
-//! - fn `structured_pivot_companion` — compagnon `_pivot` structuré d'une table d'identité (#163).
-//! - fn `push_structured_pivot_columns` — colonnes `name`, `value` (si demandée) et une par suffixe.
+//! - fn `apply_suffix_pivot_columns` — colonnes `(name, value, <suffixes>)`.
+//! - fn `suffix_pivot_companion` — compagnon `_pivot` structuré d'une table d'identité (#163).
+//! - fn `push_suffix_pivot_columns` — colonnes `name`, `value` (si demandée) et une par suffixe.
 //! - fn `array_column_names` — noms des colonnes PG array d'une table, séparés par des virgules.
-//! - fn `warn_dropped_arrays` — avertit des colonnes PG array qu'écarte `StructuredPivot` (#85).
+//! - fn `warn_dropped_arrays` — avertit des colonnes PG array qu'écarte `SuffixPivot` (#85).
 //! - fn `widen_union_type` — `widen_pg_types` où un côté pg-array l'emporte (`Array(widen(elem, scalaire))`, #61).
 //! - fn `build_union_columns` — union des colonnes de données de plusieurs tables enfants (types et échelles élargis, #211).
 //! - fn `classify_key_shape` — classe un ensemble de clés (Numeric/`IsoLang`/Mixed/Slug).
@@ -113,11 +113,11 @@ fn apply_pivot_columns(schema: &mut TableSchema) {
 pub fn apply_wide_strategy_columns(schema: &mut TableSchema, strategy: InferredStrategy) {
     match strategy {
         InferredStrategy::Columns
-        | InferredStrategy::SiblingCollapse(_)
+        | InferredStrategy::SiblingMerge(_)
         | InferredStrategy::AutoSplit { .. }
         | InferredStrategy::Ignore
         | InferredStrategy::Flatten { .. } => {
-            // Applied elsewhere: SiblingCollapse via finalize_siblings(), AutoSplit/Ignore inline
+            // Applied elsewhere: SiblingMerge via finalize_siblings(), AutoSplit/Ignore inline
             // in finalize(), Flatten via apply_flatten.
         }
         InferredStrategy::Pivot => {
@@ -136,31 +136,31 @@ pub fn apply_wide_strategy_columns(schema: &mut TableSchema, strategy: InferredS
             });
             schema.inferred_strategy = InferredStrategy::Jsonb;
         }
-        InferredStrategy::StructuredPivot(suffix_schema) => {
-            apply_structured_pivot_columns(schema, suffix_schema);
+        InferredStrategy::SuffixPivot(suffix_schema) => {
+            apply_suffix_pivot_columns(schema, suffix_schema);
         }
-        InferredStrategy::SiblingCollapseMulti(_) => {
-            // SiblingCollapseMulti: parent keeps only its generated columns (no data columns).
+        InferredStrategy::SiblingMergeByShape(_) => {
+            // SiblingMergeByShape: parent keeps only its generated columns (no data columns).
             // The synthetic child pivot tables are created by finalize_siblings().
             schema.columns.retain(|c| c.is_generated);
         }
     }
 }
 
-/// Restructure a wide table's columns for `StructuredPivot`:
+/// Restructure a wide table's columns for `SuffixPivot`:
 /// (`j2s_id`, `j2s_parent_id`, name TEXT, value <type>, <`suffix_col`>...)
-pub fn apply_structured_pivot_columns(schema: &mut TableSchema, suffix_schema: SuffixSchema) {
+pub fn apply_suffix_pivot_columns(schema: &mut TableSchema, suffix_schema: SuffixSchema) {
     warn_dropped_arrays(schema);
     schema.columns.retain(|c| c.is_generated);
-    push_structured_pivot_columns(&mut schema.columns, &suffix_schema, true);
-    schema.inferred_strategy = InferredStrategy::StructuredPivot(suffix_schema);
+    push_suffix_pivot_columns(&mut schema.columns, &suffix_schema, true);
+    schema.inferred_strategy = InferredStrategy::SuffixPivot(suffix_schema);
 }
 
 /// Companion `name` of the identity table `parent`: an object child holding one row per base
 /// of the suffix grid — (`j2s_id`, FK to `parent`, name, [value], <`suffix_col`>...). `value`
 /// only exists when the grid has bare keys (#93).
 #[must_use]
-pub fn structured_pivot_companion(
+pub fn suffix_pivot_companion(
     parent: &TableSchema,
     name: String,
     suffix_schema: SuffixSchema,
@@ -175,15 +175,15 @@ pub fn structured_pivot_companion(
     companion
         .columns
         .push(ColumnSchema::parent_fk(&parent.name));
-    push_structured_pivot_columns(&mut companion.columns, &suffix_schema, with_value);
-    companion.inferred_strategy = InferredStrategy::StructuredPivot(suffix_schema);
+    push_suffix_pivot_columns(&mut companion.columns, &suffix_schema, with_value);
+    companion.inferred_strategy = InferredStrategy::SuffixPivot(suffix_schema);
     companion
 }
 
 /// `name TEXT NOT NULL`, then `value` when `with_value`, then one column per suffix whose
 /// `original_name` is the suffix itself, so Pass 2 can look it up. A `_value` suffix keeps `value`, and the bare keys
 /// take `bare_value` (#199, #93): Pass 2 finds them by their original name, `value`.
-fn push_structured_pivot_columns(
+fn push_suffix_pivot_columns(
     columns: &mut Vec<ColumnSchema>,
     suffix_schema: &SuffixSchema,
     with_value: bool,
@@ -224,13 +224,13 @@ pub fn array_column_names(schema: &TableSchema) -> String {
     names.join(", ")
 }
 
-/// `StructuredPivot` rows have no place for array columns: name them on stderr so the drop is
+/// `SuffixPivot` rows have no place for array columns: name them on stderr so the drop is
 /// never silent. Only a forced `suffix_columns` override gets here with arrays (#85).
 fn warn_dropped_arrays(schema: &TableSchema) {
     let arrays = array_column_names(schema);
     if !arrays.is_empty() {
         eprintln!(
-            "  WARNING: StructuredPivot on '{}' drops its array column(s) {arrays}: they are NOT imported",
+            "  WARNING: SuffixPivot on '{}' drops its array column(s) {arrays}: they are NOT imported",
             schema.name
         );
     }
@@ -423,7 +423,7 @@ mod tests {
     }
 
     #[test]
-    fn apply_structured_pivot_columns_updates_effective_strategy() {
+    fn apply_suffix_pivot_columns_updates_effective_strategy() {
         use crate::schema::table_schema::SuffixColumn;
         let mut schema = TableSchema::new("t".to_string(), vec!["t".to_string()], 1);
 
@@ -436,11 +436,11 @@ mod tests {
             value_type: PgType::Integer,
             side: crate::schema::table_schema::GridSide::Suffix,
         };
-        apply_structured_pivot_columns(&mut schema, suffix_schema.clone());
+        apply_suffix_pivot_columns(&mut schema, suffix_schema.clone());
 
         assert_eq!(
             *schema.effective_strategy(),
-            InferredStrategy::StructuredPivot(suffix_schema)
+            InferredStrategy::SuffixPivot(suffix_schema)
         );
     }
 
@@ -460,7 +460,7 @@ mod tests {
             side: GridSide::Suffix,
         };
         let mut columns = Vec::new();
-        push_structured_pivot_columns(&mut columns, &ss, true);
+        push_suffix_pivot_columns(&mut columns, &ss, true);
         columns
             .into_iter()
             .map(|c| (c.name, c.original_name))

@@ -22,7 +22,7 @@ pub use orchestrator::SchemaFinalizer;
 mod base;
 
 mod wide_strategy;
-pub use wide_strategy::{apply_structured_pivot_split, table_keys};
+pub use wide_strategy::{apply_suffix_pivot_split, table_keys};
 
 mod guard;
 pub use guard::apply_column_limit_guard;

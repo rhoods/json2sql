@@ -6,7 +6,7 @@
 //! doing nothing: the import goes on without them.
 //!
 //! Fonctions :
-//! - struct `GroupConfig` — définition d'un groupe de fusion (`SiblingCollapse` manuel).
+//! - struct `GroupConfig` — définition d'un groupe de fusion (`SiblingMerge` manuel).
 //! - struct `SchemaConfig` — config TOML complète (groupes de fusion + overrides par table).
 //! - fn `SchemaConfig::from_file` — charge et parse le fichier TOML.
 //! - fn `SchemaConfig::snapshot_path` — le snapshot de la clé `snapshot`, relatif au dossier du TOML (217b).
@@ -21,8 +21,9 @@
 //! - fn `has_nonempty_suffix_columns` — vrai si `suffix_columns` ou `prefix_columns` est un array TOML non vide.
 //! - fn `conflicting_strategy_override` — détecte un conflit `strategy` vs `suffix_columns`
 //!   (#31, `suffix_columns` gagne toujours).
-//! - fn `apply_strategy_override` — applique la clé `strategy` (`pivot`/`jsonb`/`columns`/`structured_pivot`/
-//!   `flatten`/`skip`, ces deux derniers reportés après la boucle).
+//! - fn `apply_strategy_override` — applique la clé `strategy` (`pivot`/`jsonb`/`columns`/`flatten`/`skip`, ces deux
+//!   derniers reportés après la boucle) ; une valeur retirée (`normalize_dynamic_keys`, #200 ; `structured_pivot`,
+//!   #267) donne son avertissement.
 //! - fn `refused_at_root` — vrai si la stratégie demande à la racine une ligne par clé (#172).
 //! - fn `suffix_list_of` — les `suffix_columns` (ou `prefix_columns`, #199) d'une table dans la config, avec leur côté.
 //! - fn `apply_suffix_columns_override` — applique `suffix_columns` : la grille part dans un compagnon `_pivot` (#163).
@@ -31,9 +32,10 @@
 //! - fn `type_map_of` — observations factices tirées des types des colonnes d'un schéma figé (sans tableaux PG ni JSONB).
 //! - fn `apply_column_type_overrides` — applique les overrides de type par colonne.
 //! - fn `override_column_type` — change le type d'une colonne, ou dit pourquoi c'est impossible.
-//! - fn `apply_group_overrides` — applique les groupes de fusion (`[group.*]`, stratégie `keyed_pivot`).
+//! - fn `apply_group_overrides` — applique les groupes de fusion (`[group.*]`, stratégie `sibling_merge`, ou
+//!   `keyed_pivot`, son nom avant #267).
 //! - fn `build_merged_keyed_pivot_schema` — construit le schéma fusionné (colonnes union + clé `key`, ou `j2s_key`, comme une fusion `sibling`).
-//! - fn `apply_keyed_pivot_merge` — fusionne N tables membres en une seule `SiblingCollapse`, routée depuis leur parent
+//! - fn `apply_keyed_pivot_merge` — fusionne N tables membres en une seule `SiblingMerge`, routée depuis leur parent
 //!   (#171) ; refuse un membre qu'une ligne du groupe ne peut pas garder.
 //! - enum `TomlStrategy` — la valeur `strategy` d'une section, lue une fois (#132).
 //! - fn `TomlStrategy::name` — le nom TOML de la valeur.
@@ -83,7 +85,7 @@ use crate::error::{J2sError, Result};
 use crate::schema::column_groups::{
     apply_column_groups, dissolve_column_groups, prune_missing_groups, strategy_name,
 };
-use crate::schema::finalizer::apply_structured_pivot_split;
+use crate::schema::finalizer::apply_suffix_pivot_split;
 use crate::schema::suffix_detector::{build_suffix_schema_from_list, declared_suffixes};
 use crate::schema::table_schema::{
     ChildKind, ColumnSchema, GridSide, InferredStrategy, KeyShape, SiblingSchema, TableSchema,
@@ -102,7 +104,6 @@ use crate::schema::wide_strategies::{
 /// created_at = "TIMESTAMP"
 ///
 /// [nutrients]
-/// strategy = "structured_pivot"
 /// suffix_columns = ["_100g", "_unit", "_label"]
 ///
 /// [users_orders]
@@ -111,7 +112,7 @@ use crate::schema::wide_strategies::{
 ///
 /// Keys are the `PostgreSQL` column names (sanitized). Values are SQL type strings.
 /// Special keys: `strategy`, `suffix_columns`.
-/// Définition d'un groupe de fusion (`SiblingCollapse` manuel).
+/// Définition d'un groupe de fusion (`SiblingMerge` manuel).
 #[derive(Debug, Deserialize)]
 pub struct GroupConfig {
     pub strategy: String,
@@ -174,7 +175,7 @@ pub enum ConfigWarning {
         table: String,
         strategy: String,
     },
-    /// A `strategy` value that no longer exists (#200): the table keeps the schema the detection gave it.
+    /// A `strategy` value that no longer exists (#200, #267): the table keeps the schema the detection gave it.
     RemovedStrategy {
         table: String,
         strategy: String,
@@ -188,7 +189,7 @@ pub enum ConfigWarning {
         found: usize,
         expected: usize,
     },
-    /// A `keyed_pivot` member that one row of the group can not hold (#171): not an object of the same parent as the
+    /// A `sibling_merge` group member that one row of the group can not hold (#171): not an object of the same parent as the
     /// other members, columns rebuilt by a strategy, or child tables of its own. The merge is ignored.
     GroupMemberUnsupported {
         group: String,
@@ -322,12 +323,17 @@ impl ConfigWarning {
                 format!("schema-config: unknown type '{type_str}' for '{table}.{column}', ignored"),
             Self::UnknownStrategy { table, strategy } =>
                 format!("schema-config: unknown strategy '{strategy}' for '{table}', ignored"),
-            Self::RemovedStrategy { table, strategy } => format!(
-                "schema-config: strategy '{strategy}' for '{table}' no longer exists, ignored: objects under dynamic \
-                 keys are fused automatically (sibling); tune it with --sibling-threshold / --sibling-jaccard"
-            ),
+            Self::RemovedStrategy { table, strategy } => {
+                let hint = if strategy == "structured_pivot" {
+                    "suffix_columns alone applies the suffix grid, remove the strategy line"
+                } else {
+                    "objects under dynamic keys are fused automatically (sibling); tune it with --sibling-threshold / \
+                     --sibling-jaccard"
+                };
+                format!("schema-config: strategy '{strategy}' for '{table}' no longer exists, ignored: {hint}")
+            }
             Self::UnknownGroupStrategy { group, strategy } =>
-                format!("schema-config: unknown group strategy '{strategy}' for group '{group}', ignored"),
+                format!("schema-config: unknown group strategy '{strategy}' for group '{group}', ignored: the group strategy is sibling_merge"),
             Self::GroupMergeFailed { group, found, expected } =>
                 format!("group '{group}': {found}/{expected} member(s) found, merge ignored"),
             Self::GroupMemberUnsupported { group, member } =>
@@ -428,8 +434,8 @@ pub fn apply_overrides(
                 // it's the more specific override and already does the real column work
                 // (apply_suffix_columns_override below). A genuinely invalid/misspelled
                 // strategy value still runs through apply_strategy_override so its own
-                // UnknownStrategy warning fires — only a *recognized* strategy other than
-                // "structured_pivot" counts as a real conflict here.
+                // UnknownStrategy warning fires, as a removed one its RemovedStrategy warning —
+                // only a strategy that still exists counts as a real conflict here.
                 match conflicting_strategy_override(col_overrides) {
                     Some(ignored_strategy) => warnings.push(ConfigWarning::ConflictingOverride {
                         table: table_name.clone(),
@@ -538,6 +544,7 @@ enum TomlStrategy {
     Pivot,
     Jsonb,
     Columns,
+    /// Removed (#267): it did nothing, `suffix_columns` alone applies the grid; kept to give its own warning.
     StructuredPivot,
     Flatten,
     /// The table and its children are not imported, as the IHM Skip (217b).
@@ -692,12 +699,11 @@ fn has_nonempty_suffix_columns(col_overrides: &HashMap<String, toml::Value>) -> 
     suffix_list_of(col_overrides).is_some()
 }
 
-/// Returns the `strategy` value to ignore if this table's config combines a recognized,
-/// non-`structured_pivot` `strategy` with a non-empty `suffix_columns` — a real conflict
-/// per #31 (`suffix_columns` always wins). Returns `None` for: no `strategy` key, a
-/// non-string value, `"structured_pivot"` (the documented normal combo), an unrecognized
-/// value (left to `apply_strategy_override`'s own `UnknownStrategy` warning), or no
-/// `suffix_columns`.
+/// Returns the `strategy` value to ignore if this table's config combines a recognized
+/// `strategy` with a non-empty `suffix_columns` — a real conflict per #31 (`suffix_columns`
+/// always wins). Returns `None` for: no `strategy` key, a non-string value, a removed value
+/// such as `"structured_pivot"` or an unrecognized one (left to `apply_strategy_override`'s
+/// own `RemovedStrategy` / `UnknownStrategy` warning), or no `suffix_columns`.
 fn conflicting_strategy_override(col_overrides: &HashMap<String, toml::Value>) -> Option<String> {
     if !has_nonempty_suffix_columns(col_overrides) {
         return None;
@@ -758,14 +764,9 @@ fn apply_strategy_override(
             eprintln!("  Override strategy: {table_name} → Columns (no-op, already inferred)");
             schema.set_toml_override(Some(UserOverride::Columns));
         }
-        // Intentional no-op, not a stub to fill in: the actual column/strategy work happens
-        // in apply_suffix_columns_override (below, driven by the `suffix_columns` key), which
-        // sets schema.inferred_strategy = StructuredPivot(..) directly. `toml_override` is not
-        // set here because `UserOverride` has no `StructuredPivot` variant — effective_strategy()
-        // still resolves correctly by falling through to inferred_strategy. Verified in #28.
-        TomlStrategy::StructuredPivot => {}
-        // Removed (#200): the sibling fusion does the same, sub-objects and the table's own fields included.
-        TomlStrategy::NormalizeDynamicKeys => {
+        // Removed: the sibling fusion does the same, sub-objects and the table's own fields included (#200);
+        // `suffix_columns` alone applies a grid, this value did nothing (#267).
+        TomlStrategy::StructuredPivot | TomlStrategy::NormalizeDynamicKeys => {
             return vec![ConfigWarning::RemovedStrategy {
                 table: table_name.to_string(),
                 strategy: strategy.name().to_string(),
@@ -833,23 +834,20 @@ fn apply_suffix_columns_override(
                 table: table_name.to_string(),
             }
         });
-    if let Some(warning) =
-        require_columns_strategy(schema, table_name, TomlStrategy::StructuredPivot.name())
-    {
+    if let Some(warning) = require_columns_strategy(schema, table_name, "suffix_pivot") {
         return (vec![warning], None);
     }
     let (suffix_schema, grid) =
         build_suffix_schema_from_list(&suffix_list, side, &type_map_of(schema));
-    eprintln!("  Override strategy: {table_name} → StructuredPivot ({side:?}: {suffix_list:?})");
+    eprintln!("  Override strategy: {table_name} → SuffixPivot ({side:?}: {suffix_list:?})");
     let stable = crate::schema::registry::RegistryConfig::default().stable_threshold;
-    let companion =
-        apply_structured_pivot_split(schema, suffix_schema, grid, stable, existing_names);
+    let companion = apply_suffix_pivot_split(schema, suffix_schema, grid, stable, existing_names);
     (both.into_iter().collect(), Some(companion))
 }
 
 /// #129: `table_name` is already the identity table of these `suffix_columns` (a snapshot saved
 /// after the override, loaded with the same TOML): its `AutoSplit` companion is a
-/// `StructuredPivot` with the same suffixes.
+/// `SuffixPivot` with the same suffixes.
 fn suffix_columns_already_applied(
     schemas: &[TableSchema],
     table_name: &str,
@@ -874,13 +872,13 @@ fn suffix_columns_already_applied(
         .iter()
         .find(|s| &s.name == wide_table_name)
         .is_some_and(|c| {
-            matches!(&c.inferred_strategy, InferredStrategy::StructuredPivot(ss)
+            matches!(&c.inferred_strategy, InferredStrategy::SuffixPivot(ss)
             if ss.side == side && ss.suffix_cols.iter().map(|sc| &sc.suffix).eq(wanted.iter()))
         })
 }
 
 /// Same compatibility guard for the `columns` strategy and `suffix_columns`: once a table is
-/// no longer Columns (SiblingCollapse/AutoSplit/Pivot via cascade/wide-table detection), its
+/// no longer Columns (SiblingMerge/AutoSplit/Pivot via cascade/wide-table detection), its
 /// column names are gone and the override can't be applied safely — reject rather than
 /// silently overwrite (#31).
 fn require_columns_strategy(
@@ -1000,7 +998,8 @@ pub fn apply_group_overrides(
     let mut warnings = Vec::new();
     for (group_name, group_cfg) in &config.group {
         match group_cfg.strategy.to_lowercase().as_str() {
-            "keyed_pivot" => {
+            // `keyed_pivot` before #267, still read
+            "sibling_merge" | "keyed_pivot" => {
                 if let Some(w) = apply_keyed_pivot_merge(schemas, group_name, &group_cfg.members) {
                     warnings.push(w);
                 }
@@ -1087,7 +1086,7 @@ fn build_merged_keyed_pivot_schema(group_name: &str, cloned: &[TableSchema]) -> 
         numeric_scale: None,
     });
     merged.columns.extend(union_cols);
-    merged.inferred_strategy = InferredStrategy::SiblingCollapse(SiblingSchema {
+    merged.inferred_strategy = InferredStrategy::SiblingMerge(SiblingSchema {
         key_col_name,
         key_shape: KeyShape::Mixed,
         array_children: false,
@@ -1154,7 +1153,7 @@ fn apply_keyed_pivot_merge(
     schemas.insert(insert_pos, merged);
 
     eprintln!(
-        "  Groupe '{}' : {} tables → 1 (SiblingCollapse)",
+        "  Groupe '{}' : {} tables → 1 (SiblingMerge)",
         group_name,
         indices.len()
     );
@@ -2044,7 +2043,7 @@ mod tests {
     }
 
     #[test]
-    fn toml_structured_pivot_strategy_with_suffix_columns_is_not_a_conflict() {
+    fn toml_suffix_pivot_strategy_is_removed_and_the_grid_still_applies() {
         let mut schemas = vec![simple_table("nutrients")];
         let mut tables = HashMap::new();
         // Mixed case must match the .to_lowercase() comparison used by apply_strategy_override.
@@ -2060,10 +2059,15 @@ mod tests {
 
         let warnings = apply_overrides(&mut schemas, &config).unwrap();
 
-        assert!(
-            warnings.is_empty(),
-            "structured_pivot + suffix_columns is the documented normal combo"
+        // #267: the value did nothing, `suffix_columns` does the work; a removed value, not a conflict
+        assert_eq!(
+            warnings,
+            [ConfigWarning::RemovedStrategy {
+                table: "nutrients".to_string(),
+                strategy: "structured_pivot".to_string(),
+            }]
         );
+        assert!(warnings[0].to_message().contains("suffix_columns alone"));
         assert!(has_structured_companion(&schemas, &schemas[0].name));
     }
 
@@ -2327,7 +2331,7 @@ mod tests {
         assert_eq!(data_names(pivot), ["name", "min", "max"]);
         assert!(matches!(
             &pivot.inferred_strategy,
-            InferredStrategy::StructuredPivot(ss) if ss.side == GridSide::Prefix
+            InferredStrategy::SuffixPivot(ss) if ss.side == GridSide::Prefix
         ));
         // Applied again on its own result (a snapshot reloaded with the same TOML, #129): nothing moves.
         let again = apply_overrides(&mut schemas, &config).unwrap();
@@ -2384,7 +2388,7 @@ mod tests {
             .expect("companion");
         assert!(matches!(
             pivot.inferred_strategy,
-            InferredStrategy::StructuredPivot(_)
+            InferredStrategy::SuffixPivot(_)
         ));
         assert_eq!(pivot.parent_table.as_deref(), Some("nutrients"));
         assert_eq!(data_names(pivot), ["name", "value", "_100g", "unit"]);
@@ -2483,8 +2487,7 @@ mod tests {
     fn has_structured_companion(schemas: &[TableSchema], table: &str) -> bool {
         let companion = format!("{table}_pivot");
         schemas.iter().any(|s| {
-            s.name == companion
-                && matches!(s.inferred_strategy, InferredStrategy::StructuredPivot(_))
+            s.name == companion && matches!(s.inferred_strategy, InferredStrategy::SuffixPivot(_))
         })
     }
 
@@ -2518,7 +2521,7 @@ mod tests {
         assert_eq!(warnings.len(), 1);
         assert!(matches!(&warnings[0],
             ConfigWarning::InvalidOverride { table, from_strategy, to_strategy }
-            if table == "metrics" && from_strategy == "Pivot" && to_strategy == "structured_pivot"
+            if table == "metrics" && from_strategy == "Pivot" && to_strategy == "suffix_pivot"
         ));
         assert_eq!(
             schemas[0].inferred_strategy,
@@ -2587,7 +2590,7 @@ mod tests {
                 ConfigWarning::InvalidOverride {
                     table: "metrics".to_string(),
                     from_strategy: "Pivot".to_string(),
-                    to_strategy: "structured_pivot".to_string(),
+                    to_strategy: "suffix_pivot".to_string(),
                 },
             ]
         );
@@ -2639,12 +2642,13 @@ mod tests {
 
     #[test]
     fn apply_group_overrides_merge_failure_returns_warning() {
+        // `sibling_merge` since #267 (`keyed_pivot`, its old name, is still read: see the other group tests)
         let mut schemas = vec![simple_table("a")];
         let mut group = HashMap::new();
         group.insert(
             "merged".to_string(),
             GroupConfig {
-                strategy: "keyed_pivot".to_string(),
+                strategy: "sibling_merge".to_string(),
                 members: vec!["a".to_string(), "b".to_string()],
             },
         );
@@ -2690,7 +2694,7 @@ mod tests {
         );
     }
 
-    /// The object `root.<key>` (table `root_<key>`): a member a `keyed_pivot` group takes (#171).
+    /// The object `root.<key>` (table `root_<key>`): a member a `sibling_merge` group takes (#171).
     fn object_child(key: &str) -> TableSchema {
         let mut t = TableSchema::new(
             format!("root_{key}"),
@@ -2733,7 +2737,7 @@ mod tests {
             let config: SchemaConfig = toml::from_str(MERGED_AB).unwrap();
             assert_eq!(apply_group_overrides(&mut schemas, &config), []);
             match &schemas[1].inferred_strategy {
-                InferredStrategy::SiblingCollapse(s) => s.key_col_name.clone(),
+                InferredStrategy::SiblingMerge(s) => s.key_col_name.clone(),
                 other => panic!("not a sibling table: {other:?}"),
             }
         };

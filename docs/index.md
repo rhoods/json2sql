@@ -20,7 +20,7 @@ Point d'entrée unique. Chaque entrée indique **quand consulter** le document.
 |---|---|
 | [technical/architecture.md](technical/architecture.md) | Vue d'ensemble du pipeline Pass1/Pass2, rôle détaillé de chaque module et fichier `src/`, protocole d'événements IHM, persistance du schéma, tests |
 | [technical/modules.md](technical/modules.md) | Référence rapide : rôle d'un fichier ou dossier spécifique dans `src/` |
-| [technical/schema-inference.md](technical/schema-inference.md) | Heuristiques d'inférence dans l'ordre d'exécution : types, tables larges, AutoSplit (y compris des tables fusionnées), listes numérotées en table de lignes (#264), StructuredPivot (appliquée seule quand les données la confirment, #243), KeyedPivot, sanitisation, surcharges TOML |
+| [technical/schema-inference.md](technical/schema-inference.md) | Heuristiques d'inférence dans l'ordre d'exécution : types, tables larges, AutoSplit (y compris des tables fusionnées), listes numérotées en table de lignes (#264), SuffixPivot (appliquée seule quand les données la confirment, #243), KeyedPivot, sanitisation, surcharges TOML |
 
 ---
 

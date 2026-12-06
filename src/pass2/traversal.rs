@@ -21,10 +21,10 @@
 //! Jsonb :
 //! - fn `insert_jsonb_object` — une ligne JSONB puis récursion enfants.
 //!
-//! `StructuredPivot` :
+//! `SuffixPivot` :
 //! - fn `group_keys_by_base` — regroupe les clés par préfixe/suffixe.
-//! - fn `write_structured_pivot_row` — écrit une ligne fusionnée.
-//! - fn `insert_structured_pivot_object` — orchestre les deux.
+//! - fn `write_suffix_pivot_row` — écrit une ligne fusionnée.
+//! - fn `insert_suffix_pivot_object` — orchestre les deux.
 //!
 //! Routing générique :
 //! - fn `dispatch_child_routes` — route les sous-objets/arrays de `schema.child_routes`
@@ -32,13 +32,13 @@
 //! - fn `write_keyed_route_row` — route réécrite par la post-passe keyed-pivot (#173), ou route d'un membre de
 //!   groupe TOML vers la table du groupe (#171) : la clé routée est la clé de la ligne cible.
 //!
-//! `SiblingCollapse` (simple + multi) :
-//! - struct `SiblingCollapseRowInput` — paramètres empaquetés d'une ligne keyed-pivot à écrire.
+//! `SiblingMerge` (simple + multi) :
+//! - struct `SiblingMergeRowInput` — paramètres empaquetés d'une ligne keyed-pivot à écrire.
 //! - fn `write_keyed_pivot_columns` — écrit les colonnes communes d'une ligne keyed-pivot.
 //! - fn `write_side_rows` — les lignes écrites à côté d'une ligne fusionnée : ses groupes de colonnes (#238), puis son compagnon `_wide` (#137).
 //! - fn `write_sibling_row` — écrit une ligne keyed-pivot, ses clés rares dans le compagnon `_wide` si la table a été coupée (#137), puis route ses sous-objets.
-//! - fn `insert_sibling_collapse_object` — une ligne par clé sibling.
-//! - fn `insert_sibling_collapse_array_of_objects` — variante tableau d'objets (avec `j2s_order`) ;
+//! - fn `insert_sibling_merge_object` — une ligne par clé sibling.
+//! - fn `insert_sibling_merge_array_of_objects` — variante tableau d'objets (avec `j2s_order`) ;
 //!   scalaires → anomalie.
 //! - fn `route_independent_child` — route une clé vers un enfant indépendant si présent : un objet, ou un tableau
 //!   comme `recurse_children` (#193).
@@ -269,7 +269,7 @@ fn group_keys_by_base<'a>(
     groups
 }
 
-fn write_structured_pivot_row<S: RowSink>(
+fn write_suffix_pivot_row<S: RowSink>(
     sinks: &mut HashMap<String, S>,
     anomalies: &mut impl AnomalyCollect,
     schema: &TableSchema,
@@ -306,7 +306,7 @@ fn write_structured_pivot_row<S: RowSink>(
 /// For each JSON key, we check whether it ends with a known suffix.
 /// Keys that match no suffix are treated as bare base keys (→ `value` column).
 /// All keys sharing the same base are collapsed into a single row.
-pub(super) fn insert_structured_pivot_object<'a, S: RowSink>(
+pub(super) fn insert_suffix_pivot_object<'a, S: RowSink>(
     sinks: &mut HashMap<String, S>,
     anomalies: &mut impl AnomalyCollect,
     schema: &TableSchema,
@@ -317,7 +317,7 @@ pub(super) fn insert_structured_pivot_object<'a, S: RowSink>(
 ) -> Result<()> {
     let groups = group_keys_by_base(entries, suffix_schema);
     for (base, suffix_vals) in groups {
-        write_structured_pivot_row(
+        write_suffix_pivot_row(
             sinks,
             anomalies,
             schema,
@@ -396,7 +396,7 @@ pub(super) fn write_keyed_route_row<S: RowSink>(
         return Ok(false);
     }
     let strategy = target.effective_strategy();
-    let InferredStrategy::SiblingCollapse(sibling) = &*strategy else {
+    let InferredStrategy::SiblingMerge(sibling) = &*strategy else {
         return Ok(false);
     };
     if sibling.array_children {
@@ -409,7 +409,7 @@ pub(super) fn write_keyed_route_row<S: RowSink>(
         }
         return Ok(true);
     };
-    let row = SiblingCollapseRowInput {
+    let row = SiblingMergeRowInput {
         key: sub_key,
         child_obj,
         parent_id,
@@ -421,8 +421,8 @@ pub(super) fn write_keyed_route_row<S: RowSink>(
     Ok(true)
 }
 
-/// One keyed-pivot row to write: a `SiblingCollapse` key.
-struct SiblingCollapseRowInput<'a> {
+/// One keyed-pivot row to write: a `SiblingMerge` key.
+struct SiblingMergeRowInput<'a> {
     key: &'a str,
     child_obj: &'a serde_json::Map<String, Value>,
     parent_id: Uuid,
@@ -438,7 +438,7 @@ fn write_keyed_pivot_columns<A: AnomalyCollect>(
     builder: &mut RowBuilder,
     anomalies: &mut A,
     schema: &TableSchema,
-    ctx: &SiblingCollapseRowInput<'_>,
+    ctx: &SiblingMergeRowInput<'_>,
 ) -> Result<()> {
     for col in &schema.columns {
         if col.is_generated {
@@ -471,7 +471,7 @@ fn write_side_rows<S: RowSink>(
     sinks: &mut HashMap<String, S>,
     anomalies: &mut impl AnomalyCollect,
     schema: &TableSchema,
-    row: &SiblingCollapseRowInput<'_>,
+    row: &SiblingMergeRowInput<'_>,
 ) -> Result<()> {
     write_group_rows(
         path_map,
@@ -481,9 +481,9 @@ fn write_side_rows<S: RowSink>(
         row.row_id,
     )?;
     // The split moved the rare keys of a wide merged table to its companion (#137). The strategy is read on the
-    // table: the copy a `SiblingCollapseMulti` parent keeps of it has no companion. A companion the user Skip-ed
+    // table: the copy a `SiblingMergeByShape` parent keeps of it has no companion. A companion the user Skip-ed
     // alone drops its keys on purpose (#167).
-    if let InferredStrategy::SiblingCollapse(SiblingSchema {
+    if let InferredStrategy::SiblingMerge(SiblingSchema {
         wide_table_name: Some(wide),
         ..
     }) = &*schema.effective_strategy()
@@ -509,7 +509,7 @@ fn write_sibling_row<S: RowSink>(
     sinks: &mut HashMap<String, S>,
     anomalies: &mut impl AnomalyCollect,
     schema: &TableSchema,
-    row: &SiblingCollapseRowInput<'_>,
+    row: &SiblingMergeRowInput<'_>,
 ) -> Result<()> {
     let mut builder = RowBuilder::new();
     write_keyed_pivot_columns(&mut builder, anomalies, schema, row)?;
@@ -525,13 +525,13 @@ fn write_sibling_row<S: RowSink>(
     )
 }
 
-/// Insert one row per sibling key for a `SiblingCollapse` table.
+/// Insert one row per sibling key for a `SiblingMerge` table.
 /// Columns: `j2s_id`, `j2s_parent_id`, key TEXT, <union data cols...>
 ///
 /// When `sibling_schema.array_children` is true, each key maps to an array of objects
 /// instead of a single object. One row is emitted per array element, with `j2s_order` set.
 #[allow(clippy::too_many_arguments)] // order joined the six inputs every keyed-pivot writer takes (#172)
-pub(super) fn insert_sibling_collapse_object<S: RowSink>(
+pub(super) fn insert_sibling_merge_object<S: RowSink>(
     path_map: &HashMap<String, TableSchema>,
     sinks: &mut HashMap<String, S>,
     anomalies: &mut impl AnomalyCollect,
@@ -542,7 +542,7 @@ pub(super) fn insert_sibling_collapse_object<S: RowSink>(
     sibling_schema: &SiblingSchema,
 ) -> Result<()> {
     if sibling_schema.array_children {
-        return insert_sibling_collapse_array_of_objects(
+        return insert_sibling_merge_array_of_objects(
             path_map,
             sinks,
             anomalies,
@@ -559,7 +559,7 @@ pub(super) fn insert_sibling_collapse_object<S: RowSink>(
             }
             continue;
         };
-        let row = SiblingCollapseRowInput {
+        let row = SiblingMergeRowInput {
             key,
             child_obj,
             parent_id,
@@ -572,10 +572,10 @@ pub(super) fn insert_sibling_collapse_object<S: RowSink>(
     Ok(())
 }
 
-/// Insert one row per array element per sibling key for an `ObjectArray` `SiblingCollapse` table.
+/// Insert one row per array element per sibling key for an `ObjectArray` `SiblingMerge` table.
 /// Columns: `j2s_id`, `j2s_parent_id`, `j2s_order` BIGINT, key TEXT, <union data cols...>
 #[allow(clippy::cast_possible_wrap)] // array index never reaches i64::MAX
-pub(super) fn insert_sibling_collapse_array_of_objects<S: RowSink>(
+pub(super) fn insert_sibling_merge_array_of_objects<S: RowSink>(
     path_map: &HashMap<String, TableSchema>,
     sinks: &mut HashMap<String, S>,
     anomalies: &mut impl AnomalyCollect,
@@ -593,7 +593,7 @@ pub(super) fn insert_sibling_collapse_array_of_objects<S: RowSink>(
             let Value::Object(item_obj) = item else {
                 continue;
             };
-            let row = SiblingCollapseRowInput {
+            let row = SiblingMergeRowInput {
                 key,
                 child_obj: item_obj,
                 parent_id,
@@ -682,16 +682,16 @@ fn group_path_segment(group: &SiblingGroup) -> &str {
     }
 }
 
-/// Dispatch each key in a `SiblingCollapseMulti` object to the matching synthetic pivot table.
+/// Dispatch each key in a `SiblingMergeByShape` object to the matching synthetic pivot table.
 ///
-/// The routing table (`schema`) is a `SiblingCollapseMulti` parent with only generated columns.
+/// The routing table (`schema`) is a `SiblingMergeByShape` parent with only generated columns.
 /// One routing row is emitted per call; children FK to it by `routing_id`.
 /// Keys that are all-digits go to the `_num` group; all others are routed by
 /// `absorbed_path_segments` lookup (exact match against keys seen in Pass 1), falling
 /// back to the `key_is_numeric` heuristic for backward compat with old snapshots.
 /// Route each key in `obj` to its matching pivot group using `routing_id` as the parent FK.
 /// Does NOT emit a routing row — the caller is responsible for having emitted it already.
-/// Called by `insert_object`, which writes the routing row of every `SiblingCollapseMulti` table.
+/// Called by `insert_object`, which writes the routing row of every `SiblingMergeByShape` table.
 pub(super) fn route_multi_collapse_children<S: RowSink>(
     path_map: &HashMap<String, TableSchema>,
     sinks: &mut HashMap<String, S>,
@@ -710,7 +710,7 @@ pub(super) fn route_multi_collapse_children<S: RowSink>(
         }
         let pivot_path_key = format!("{routing_path}{PATH_SEP}{}", group_path_segment(group));
         if let Some(pivot_schema) = path_map.get(&pivot_path_key) {
-            insert_sibling_collapse_object(
+            insert_sibling_merge_object(
                 path_map,
                 sinks,
                 anomalies,
@@ -756,7 +756,7 @@ pub(super) fn keeps_scalars_in_array_column(parent: &TableSchema, field: &str) -
 }
 
 /// One anomaly for a non-object value where an object is expected: the scalars of an
-/// `ObjectArray` (first one as the value, #86), a scalar under a `SiblingCollapse` /
+/// `ObjectArray` (first one as the value, #86), a scalar under a `SiblingMerge` /
 /// routed key (#162), or an array under an `Object` table (#169). These tables
 /// only have columns for object fields.
 fn record_dropped_scalar(
@@ -1340,12 +1340,12 @@ mod tests {
     }
 
     // ---------------------------------------------------------------------------
-    // insert_structured_pivot_object tests
+    // insert_suffix_pivot_object tests
     // ---------------------------------------------------------------------------
 
     use crate::schema::table_schema::{GridSide, SuffixColumn, SuffixSchema};
 
-    fn make_structured_pivot_schema(
+    fn make_suffix_pivot_schema(
         name: &str,
         parent: &str,
         suffix_schema: &SuffixSchema,
@@ -1356,7 +1356,7 @@ mod tests {
             vec![name.to_string()],
             1,
         );
-        s.inferred_strategy = InferredStrategy::StructuredPivot(suffix_schema.clone());
+        s.inferred_strategy = InferredStrategy::SuffixPivot(suffix_schema.clone());
         let mut cols = vec![
             generated_id(),
             parent_fk(parent),
@@ -1366,7 +1366,7 @@ mod tests {
         for sc in &suffix_schema.suffix_cols {
             cols.push(ColumnSchema {
                 name: sc.col_name.clone(),
-                original_name: sc.suffix.clone(), // suffix string is the lookup key in write_structured_pivot_row
+                original_name: sc.suffix.clone(), // suffix string is the lookup key in write_suffix_pivot_row
                 pg_type: sc.pg_type.clone(),
                 not_null: false,
                 is_generated: false,
@@ -1394,7 +1394,7 @@ mod tests {
     }
 
     #[test]
-    fn structured_pivot_key_goes_to_its_longest_suffix() {
+    fn suffix_pivot_key_goes_to_its_longest_suffix() {
         // `_100g` sorts before `_prepared_100g`: the first match would make `fat_prepared` a base.
         let ss = make_suffix_schema(&["_100g", "_prepared_100g"]);
         let obj: serde_json::Map<String, serde_json::Value> =
@@ -1432,15 +1432,15 @@ mod tests {
     }
 
     #[test]
-    fn structured_pivot_two_keys_same_base_emit_one_row() {
+    fn suffix_pivot_two_keys_same_base_emit_one_row() {
         let ss = make_suffix_schema(&["_eur", "_usd"]);
-        let schema = make_structured_pivot_schema("prices", "root", &ss);
+        let schema = make_suffix_pivot_schema("prices", "root", &ss);
         let mut sinks = make_sinks(&["prices"]);
         let mut anomalies = CountingAnomaly::default();
         let obj: serde_json::Map<String, serde_json::Value> =
             serde_json::from_str(r#"{"price_eur": "1.5", "price_usd": "2.0"}"#).unwrap();
 
-        super::insert_structured_pivot_object(
+        super::insert_suffix_pivot_object(
             &mut sinks,
             &mut anomalies,
             &schema,
@@ -1460,15 +1460,15 @@ mod tests {
     }
 
     #[test]
-    fn structured_pivot_key_without_suffix_goes_to_value_column() {
+    fn suffix_pivot_key_without_suffix_goes_to_value_column() {
         let ss = make_suffix_schema(&["_eur"]);
-        let schema = make_structured_pivot_schema("prices", "root", &ss);
+        let schema = make_suffix_pivot_schema("prices", "root", &ss);
         let mut sinks = make_sinks(&["prices"]);
         let mut anomalies = CountingAnomaly::default();
         let obj: serde_json::Map<String, serde_json::Value> =
             serde_json::from_str(r#"{"standalone": "val"}"#).unwrap();
 
-        super::insert_structured_pivot_object(
+        super::insert_suffix_pivot_object(
             &mut sinks,
             &mut anomalies,
             &schema,
@@ -1494,15 +1494,15 @@ mod tests {
     }
 
     #[test]
-    fn structured_pivot_multiple_bases_emit_multiple_rows() {
+    fn suffix_pivot_multiple_bases_emit_multiple_rows() {
         let ss = make_suffix_schema(&["_eur"]);
-        let schema = make_structured_pivot_schema("prices", "root", &ss);
+        let schema = make_suffix_pivot_schema("prices", "root", &ss);
         let mut sinks = make_sinks(&["prices"]);
         let mut anomalies = CountingAnomaly::default();
         let obj: serde_json::Map<String, serde_json::Value> =
             serde_json::from_str(r#"{"cost_eur": "1", "price_eur": "2"}"#).unwrap();
 
-        super::insert_structured_pivot_object(
+        super::insert_suffix_pivot_object(
             &mut sinks,
             &mut anomalies,
             &schema,
@@ -1517,12 +1517,12 @@ mod tests {
     }
 
     // ---------------------------------------------------------------------------
-    // insert_sibling_collapse_object tests
+    // insert_sibling_merge_object tests
     // ---------------------------------------------------------------------------
 
     use crate::schema::table_schema::{KeyShape, SiblingSchema};
 
-    fn make_sibling_collapse_schema(
+    fn make_sibling_merge_schema(
         name: &str,
         parent: &str,
         key_col: &str,
@@ -1540,7 +1540,7 @@ mod tests {
             vec![name.to_string()],
             1,
         );
-        s.inferred_strategy = InferredStrategy::SiblingCollapse(ss.clone());
+        s.inferred_strategy = InferredStrategy::SiblingMerge(ss.clone());
         let mut cols = vec![
             generated_id(),
             parent_fk(parent),
@@ -1554,15 +1554,15 @@ mod tests {
     }
 
     #[test]
-    fn sibling_collapse_scalar_value_records_anomaly() {
-        let (schema, ss) = make_sibling_collapse_schema("items", "root", "key", &["a"]);
+    fn sibling_merge_scalar_value_records_anomaly() {
+        let (schema, ss) = make_sibling_merge_schema("items", "root", "key", &["a"]);
         let mut sinks = make_sinks(&["items"]);
         let mut anomalies = CountingAnomaly::default();
         let path_map = HashMap::new();
         let obj: serde_json::Map<String, serde_json::Value> =
             serde_json::from_str(r#"{"fr": {"a": "1"}, "de": "inconnu", "it": null}"#).unwrap();
 
-        super::insert_sibling_collapse_object(
+        super::insert_sibling_merge_object(
             &path_map,
             &mut sinks,
             &mut anomalies,
@@ -1583,15 +1583,15 @@ mod tests {
     }
 
     #[test]
-    fn sibling_collapse_nominal_one_object_emits_one_row() {
-        let (schema, ss) = make_sibling_collapse_schema("items", "root", "key", &["a", "b"]);
+    fn sibling_merge_nominal_one_object_emits_one_row() {
+        let (schema, ss) = make_sibling_merge_schema("items", "root", "key", &["a", "b"]);
         let mut sinks = make_sinks(&["items"]);
         let mut anomalies = CountingAnomaly::default();
         let path_map = HashMap::new();
         let obj: serde_json::Map<String, serde_json::Value> =
             serde_json::from_str(r#"{"mykey": {"a": "v1", "b": "v2"}}"#).unwrap();
 
-        super::insert_sibling_collapse_object(
+        super::insert_sibling_merge_object(
             &path_map,
             &mut sinks,
             &mut anomalies,
@@ -1614,15 +1614,15 @@ mod tests {
     }
 
     #[test]
-    fn sibling_collapse_multiple_keys_emit_multiple_rows() {
-        let (schema, ss) = make_sibling_collapse_schema("items", "root", "key", &["val"]);
+    fn sibling_merge_multiple_keys_emit_multiple_rows() {
+        let (schema, ss) = make_sibling_merge_schema("items", "root", "key", &["val"]);
         let mut sinks = make_sinks(&["items"]);
         let mut anomalies = CountingAnomaly::default();
         let path_map = HashMap::new();
         let obj: serde_json::Map<String, serde_json::Value> =
             serde_json::from_str(r#"{"k1": {"val": "a"}, "k2": {"val": "b"}}"#).unwrap();
 
-        super::insert_sibling_collapse_object(
+        super::insert_sibling_merge_object(
             &path_map,
             &mut sinks,
             &mut anomalies,
@@ -1638,7 +1638,7 @@ mod tests {
     }
 
     // ---------------------------------------------------------------------------
-    // insert_sibling_collapse_multi tests
+    // insert_sibling_merge_multi tests
     // ---------------------------------------------------------------------------
 
     use crate::schema::table_schema::SiblingGroup;
@@ -1681,7 +1681,7 @@ mod tests {
         }
     }
 
-    /// A `SiblingCollapseMulti` object child under `dummy_parent_id()`, written as `insert_child_object` writes it.
+    /// A `SiblingMergeByShape` object child under `dummy_parent_id()`, written as `insert_child_object` writes it.
     fn insert_multi(
         path_map: &HashMap<String, TableSchema>,
         sinks: &mut HashMap<String, CaptureSink>,
@@ -1691,7 +1691,7 @@ mod tests {
         groups: &[SiblingGroup],
     ) -> Result<()> {
         let mut schema = schema.clone();
-        schema.inferred_strategy = InferredStrategy::SiblingCollapseMulti(groups.to_vec());
+        schema.inferred_strategy = InferredStrategy::SiblingMergeByShape(groups.to_vec());
         let ctx = &mut super::InsertCtx { sinks, anomalies };
         let value = serde_json::Value::Object(obj.clone());
         super::insert_child_object(path_map, ctx, &schema, obj, &value, dummy_parent_id(), None)
@@ -1724,9 +1724,9 @@ mod tests {
         ];
 
         let (pivot_key_schema, pivot_key_ss) =
-            make_sibling_collapse_schema("pivot_key", "multi", "k", &["val"]);
+            make_sibling_merge_schema("pivot_key", "multi", "k", &["val"]);
         let (pivot_num_schema, pivot_num_ss) =
-            make_sibling_collapse_schema("pivot_num", "multi", "k", &["val"]);
+            make_sibling_merge_schema("pivot_num", "multi", "k", &["val"]);
         // Override sibling_schema from groups (not used directly — pivot schemas get their own)
         let _ = (pivot_key_ss, pivot_num_ss);
 
@@ -1772,9 +1772,9 @@ mod tests {
         ];
 
         let (pivot_grp0_schema, _) =
-            make_sibling_collapse_schema("pivot_grp0", "multi", "k", &["val"]);
+            make_sibling_merge_schema("pivot_grp0", "multi", "k", &["val"]);
         let (pivot_grp1_schema, _) =
-            make_sibling_collapse_schema("pivot_grp1", "multi", "k", &["val"]);
+            make_sibling_merge_schema("pivot_grp1", "multi", "k", &["val"]);
 
         let mut path_map = HashMap::new();
         path_map.insert("multi\x00grp0".to_string(), pivot_grp0_schema);
@@ -1898,9 +1898,9 @@ mod tests {
         ];
 
         let (pivot_a_schema, _) =
-            make_sibling_collapse_schema("pivot_a_key", "root", "key", &["color"]);
+            make_sibling_merge_schema("pivot_a_key", "root", "key", &["color"]);
         let (pivot_b_schema, _) =
-            make_sibling_collapse_schema("pivot_b_key", "root", "key", &["size"]);
+            make_sibling_merge_schema("pivot_b_key", "root", "key", &["size"]);
 
         let sep = crate::schema::PATH_SEP.to_string();
         let mut path_map = HashMap::new();
@@ -1940,7 +1940,7 @@ mod tests {
             make_group("b_key", false, &["b1"], "key"),
         ];
         let (pivot_a_schema, _) =
-            make_sibling_collapse_schema("pivot_a_key", "root", "key", &["color"]);
+            make_sibling_merge_schema("pivot_a_key", "root", "key", &["color"]);
         let sep = crate::schema::PATH_SEP.to_string();
         let path_map = HashMap::from([(format!("root{sep}a_key"), pivot_a_schema)]);
         let obj: serde_json::Map<String, serde_json::Value> =
@@ -2287,15 +2287,15 @@ mod tests {
     }
 
     #[test]
-    fn sibling_collapse_array_mixed_scalars_record_one_anomaly() {
-        let (schema, mut ss) = make_sibling_collapse_schema("items", "root", "key", &["a"]);
+    fn sibling_merge_array_mixed_scalars_record_one_anomaly() {
+        let (schema, mut ss) = make_sibling_merge_schema("items", "root", "key", &["a"]);
         ss.array_children = true;
         let mut sinks = make_sinks(&["items"]);
         let mut anomalies = CountingAnomaly::default();
         let obj: serde_json::Map<String, serde_json::Value> =
             serde_json::from_str(r#"{"fr": [{"a": "x"}, "y", 3], "en": [{"a": "z"}]}"#).unwrap();
 
-        super::insert_sibling_collapse_object(
+        super::insert_sibling_merge_object(
             &HashMap::new(),
             &mut sinks,
             &mut anomalies,
@@ -2319,8 +2319,8 @@ mod tests {
     // ---------------------------------------------------------------------------
 
     #[test]
-    fn an_array_element_in_sibling_collapse_gets_one_row_per_key() {
-        let (mut schema, _) = make_sibling_collapse_schema("items", "root", "key", &["a"]);
+    fn an_array_element_in_sibling_merge_gets_one_row_per_key() {
+        let (mut schema, _) = make_sibling_merge_schema("items", "root", "key", &["a"]);
         schema.child_kind = Some(ChildKind::ObjectArray);
         schema.columns.insert(2, generated_order());
         let mut sinks = make_sinks(&["items"]);
@@ -2380,7 +2380,7 @@ mod tests {
     /// scalar under it is reported, not lost.
     #[test]
     fn a_keyed_route_writes_one_row_keyed_by_the_routed_key() {
-        let (mut target, _) = make_sibling_collapse_schema("images", "root", "code", &["a"]);
+        let (mut target, _) = make_sibling_merge_schema("images", "root", "code", &["a"]);
         target.path = vec!["root".to_string(), "key".to_string()];
         let mut parent = TableSchema::new("root".to_string(), vec!["root".to_string()], 0);
         for key in ["x", "y", "z"] {

@@ -1,4 +1,4 @@
-//! Post-pass keyed-pivot — fusion des orphelins `Columns` sous un parent `SiblingCollapse`.
+//! Post-pass keyed-pivot — fusion des orphelins `Columns` sous un parent `SiblingMerge`.
 //!
 //! Extrait de `detection.rs` (voir `super` pour l'orchestration et les types partagés).
 //!
@@ -20,10 +20,10 @@ use super::super::super::wide_strategies::{build_union_columns, classify_key_sha
 use super::super::scoring::{pairwise_jaccard_min, unique_cluster_suffix};
 use super::{cascade, CoSiblingGroup};
 
-/// Post-pass: merge `Columns` children of `SiblingCollapse` parents into a synthetic sub-pivot.
+/// Post-pass: merge `Columns` children of `SiblingMerge` parents into a synthetic sub-pivot.
 ///
 /// After the main BFS cascade, some `Columns` tables survive as direct children of a
-/// `SiblingCollapse` parent — for example, the lang-code T tables produced by cascade wave 1
+/// `SiblingMerge` parent — for example, the lang-code T tables produced by cascade wave 1
 /// (one per shared language across image types).  These tables are similar to each other
 /// (same schema) but the main `run_sibling_wave` skips them because their parent is no
 /// longer `InferredStrategy::Columns`.
@@ -71,7 +71,7 @@ fn build_sub_pivot_schema(
     schema.parent_table = Some(parent_name);
     schema.columns = cols;
     schema.child_kind = Some(ChildKind::Object);
-    schema.inferred_strategy = InferredStrategy::SiblingCollapse(sibling_schema);
+    schema.inferred_strategy = InferredStrategy::SiblingMerge(sibling_schema);
     schema.row_count = source_row_count;
     schema
 }
@@ -98,7 +98,7 @@ fn process_keyed_pivot_work_item(
     let source_row_count: u64 = child_indices.iter().map(|&i| schemas[i].row_count).sum();
     let n = child_indices.len();
     eprintln!(
-        "  SiblingCollapse post-pass: {parent_name} ({n} orphan tables → sub-pivot {pivot_name})"
+        "  SiblingMerge post-pass: {parent_name} ({n} orphan tables → sub-pivot {pivot_name})"
     );
     let mut schema = build_sub_pivot_schema(
         pivot_name,
@@ -169,7 +169,7 @@ fn collect_pivot_co_siblings(
     result
 }
 
-/// Collect (`parent_idx`, `sorted_child_indices`) for `SiblingCollapse` parents with enough Columns children.
+/// Collect (`parent_idx`, `sorted_child_indices`) for `SiblingMerge` parents with enough Columns children.
 ///
 /// Only children registered in `child_routes` are considered — this excludes original absorbed
 /// siblings (still in `schemas` at this point) from diluting the Jaccard score.
@@ -182,7 +182,7 @@ fn collect_keyed_pivot_work_items(
         .iter()
         .enumerate()
         .filter_map(|(parent_idx, s)| {
-            if !matches!(s.inferred_strategy, InferredStrategy::SiblingCollapse(_)) {
+            if !matches!(s.inferred_strategy, InferredStrategy::SiblingMerge(_)) {
                 return None;
             }
             let routed: std::collections::HashSet<&str> = s
@@ -207,7 +207,7 @@ fn collect_keyed_pivot_work_items(
         .collect()
 }
 
-/// Build the column list for a sub-pivot `SiblingCollapse` table.
+/// Build the column list for a sub-pivot `SiblingMerge` table.
 fn build_sub_pivot_columns(
     fk_col: &str,
     key_col_name: &str,
@@ -287,7 +287,7 @@ mod tests {
         assert_eq!(schema.depth, 2);
         assert!(matches!(
             schema.inferred_strategy,
-            InferredStrategy::SiblingCollapse(_)
+            InferredStrategy::SiblingMerge(_)
         ));
     }
 

@@ -9,7 +9,7 @@ use json2sql::pipeline::{run_pipeline, PipelineConfig};
 
 fn base_config(url: String, schema: String) -> PipelineConfig {
     PipelineConfig {
-        input: Some(integration::fixture("tc_sibling_collapse.jsonl")),
+        input: Some(integration::fixture("tc_sibling_merge.jsonl")),
         root_table: "books".to_string(),
         db_url: Some(url),
         pg_schema: schema,
@@ -38,21 +38,18 @@ fn base_config(url: String, schema: String) -> PipelineConfig {
         skip_constraints: false,
         tune_wal: false,
         group_columns: false,
-        suffix_grids: false,
+        suffix_pivots: false,
         numbered_pivots: false,
     }
 }
 
-/// SiblingCollapse — 4 sibling translation objects collapsed into one table.
+/// SiblingMerge — 4 sibling translation objects collapsed into one table.
 /// 3 books × 4 translations = 12 rows in books_translations, not 4 separate tables.
 #[tokio::test]
-async fn test_sibling_collapse_e2e() {
+async fn test_sibling_merge_e2e() {
     integration::with_pg_container(|client, schema, url| async move {
         let result = run_pipeline(base_config(url, schema.clone())).await;
-        assert!(
-            result.is_ok(),
-            "sibling_collapse pipeline failed: {result:?}"
-        );
+        assert!(result.is_ok(), "sibling_merge pipeline failed: {result:?}");
 
         let books = integration::row_count(&client, &schema, "books").await;
         assert_eq!(books, 3, "expected 3 books");

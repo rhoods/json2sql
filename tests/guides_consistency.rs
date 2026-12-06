@@ -378,17 +378,15 @@ fn cli_options_documented() {
         "extraction des options cassée : {checked} options"
     );
 
-    // L'aide de `--disable-strategy` recopie les valeurs de `StrategyName::OPTIONAL` (odeur 4 de #96).
-    let help = cli
-        .get_arguments()
-        .find(|a| a.get_long() == Some("disable-strategy"))
-        .and_then(|a| a.get_help())
-        .map(ToString::to_string)
-        .unwrap_or_default();
+    // Chaque valeur de `StrategyName::OPTIONAL` a son option `--no-…` (#267 ; odeur 4 de #96).
     for s in StrategyName::OPTIONAL {
-        if !help.contains(s.as_str()) {
+        if !cli
+            .get_arguments()
+            .any(|a| a.get_long() == Some(s.switch()))
+        {
             errors.push(format!(
-                "  src/cli.rs : `{}` absent de l'aide de `--disable-strategy`",
+                "  src/cli.rs : pas d'option `--{}` pour la stratégie `{}`",
+                s.switch(),
                 s.as_str()
             ));
         }
@@ -478,8 +476,8 @@ fn config_guide_lists_every_warning_and_override() {
     }
 }
 
-/// Niveau 2 : chaque stratégie désactivable figure dans la colonne « Désactivable » du tableau
-/// de la fiche et sur la ligne `--disable-strategy` d'`usage.md`.
+/// Niveau 2 : l'option qui coupe chaque stratégie désactivable figure dans la colonne « Désactivable » du tableau
+/// de la fiche et a sa ligne dans `usage.md` (#267).
 #[test]
 fn optional_strategies_documented() {
     let root = workspace_root();
@@ -491,23 +489,17 @@ fn optional_strategies_documented() {
         .filter_map(|l| l.split('|').nth(4))
         .collect();
     let usage = fs::read_to_string(root.join("docs/functional/usage.md")).unwrap();
-    let usage_line = usage
-        .lines()
-        .find(|l| l.starts_with("| `--disable-strategy`"))
-        .expect("ligne `--disable-strategy` introuvable dans usage.md");
 
     let mut errors = Vec::new();
     for s in StrategyName::OPTIONAL {
-        let name = format!("`{}`", s.as_str());
-        if !disable_column.contains(&name) {
+        let switch = format!("`--{}`", s.switch());
+        if !disable_column.contains(&switch) {
             errors.push(format!(
-                "  {STRATEGY_GUIDE} : {name} absent de la colonne « Désactivable »"
+                "  {STRATEGY_GUIDE} : {switch} absent de la colonne « Désactivable »"
             ));
         }
-        if !usage_line.contains(&name) {
-            errors.push(format!(
-                "  usage.md : {name} absent de la ligne `--disable-strategy`"
-            ));
+        if !usage.lines().any(|l| l.starts_with(&format!("| {switch}"))) {
+            errors.push(format!("  usage.md : pas de ligne {switch}"));
         }
     }
     assert!(

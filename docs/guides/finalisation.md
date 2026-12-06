@@ -13,7 +13,7 @@ files:
   - src/schema/config.rs
   - docs/technical/schema-inference.md
   - tests/integration_strategies.rs
-  - tests/tc_sibling_collapse.rs
+  - tests/tc_sibling_merge.rs
   - tests/tc_wide_table.rs
 symbols:
   - split_points
@@ -57,6 +57,7 @@ symbols:
   - PG_MAX_COLUMNS
   - StrategyName
   - StrategyName::OPTIONAL
+  - StrategyName::switch
   - FinalizerConfig
   - build_finalizer_config
   - build_base_schemas
@@ -99,7 +100,7 @@ symbols:
   - exclude_absorbed_children
   - collect_surviving_route_targets
   - apply_overrides_complete
-  - build_sibling_collapse_from_siblings
+  - build_sibling_merge_from_siblings
   - InferredStrategy::absorbs_children
   - TableSchema::takes_column_groups
   - TableSchema::has_order_column
@@ -140,11 +141,11 @@ dans `table_schema.rs`, est le modèle que lisent ensuite les overrides, le DDL,
 | Garde des 1 600 colonnes | `apply_column_limit_guard` (`PG_MAX_COLUMNS`) | non |
 | Quelles tables enfants disparaissent | `exclude_absorbed_children`, `InferredStrategy::absorbs_children` | non |
 | Nouveau champ de `TableSchema` | `TableSchema`, `TableSchema::new` (§ 4) | oui pour `TableSchema::new`, non pour les snapshots |
-| Fusion manuelle depuis l'IHM | `build_sibling_collapse_from_siblings` (`cascading/merge.rs`) | non |
+| Fusion manuelle depuis l'IHM | `build_sibling_merge_from_siblings` (`cascading/merge.rs`) | non |
 
 La colonne clé d'une table fusionnée s'appelle toujours `"key"`, ou `"j2s_key"` quand un champ des objets fusionnés
 s'appelle déjà `"key"` (`key_column_name`, #200). Les formes de clé des tables sœurs ne servent plus qu'aux journaux et
-à la coupure numérique / texte (`SiblingCollapseMulti`) :
+à la coupure numérique / texte (`SiblingMergeByShape`) :
 
 | `KeyShape` | Clés |
 |---|---|
@@ -168,7 +169,7 @@ SchemaRegistry::finalize_before_split (voir pass1.md)
    ├─ pré-enregistre le nom de chaque chemin (NamingRegistry::table_name_from_dot_key)
    ├─ phase 1  build_base_schemas (parallèle) : une TableSchema par TableEntry
    │           colonnes générées, puis colonnes de données (ColumnNameRegistry) ; doublons retirés, tri
-   ├─ phase 2  finalize_cascading (sauf --disable-strategy sibling)
+   ├─ phase 2  finalize_cascading (sauf --no-sibling-merge)
    │           run_sibling_wave (vague 0) → drain_cascade_waves (vagues 1+) → vague 0 bis
    │           → run_keyed_pivot_children_wave ; crée des tables synthétiques et des child_routes
    └─ doublons de nom retirés, tri par profondeur puis chemin JSON
@@ -178,7 +179,7 @@ SchemaRegistry::finalize_before_split (voir pass1.md)
 
 split_wide_tables(schemas, stats: ColumnStats de la Pass 1, RegistryConfig)
 └─ SchemaFinalizer::split
-   ├─ phase 3  apply_wide_table_strategies : par table encore Columns, ou fusionnée (SiblingCollapse) pas
+   ├─ phase 3  apply_wide_table_strategies : par table encore Columns, ou fusionnée (SiblingMerge) pas
    │           encore coupée, sans stratégie du TOML ni de l'IHM, et qui a des statistiques (à son nom, ou
    │           à ceux de ses tables merged_from, additionnées)
    │           apply_wide_strategy → AutoSplit (racine, table fusionnée, table de groupe ou reste d'une
@@ -207,7 +208,7 @@ Les overrides TOML, appliqués entre les deux temps, passent aussi par `exclude_
   tables du Pass 1 dont elle reprend les lignes (`TableSchema::stat_sources`, `merged_sources`), et la phase 3 additionne
   leurs comptes clé par clé (`ColumnStats::add`). Les lignes de ces tables sont distinctes : la somme est exactement ce
   qu'aurait compté une observation de la table fusionnée. Son `row_count` est aussi la somme des leurs (sauf pour la
-  racine, dont les lignes restent les enregistrements du fichier). Une table `SiblingCollapse` large n'est coupée que
+  racine, dont les lignes restent les enregistrements du fichier). Une table `SiblingMerge` large n'est coupée que
   par fréquence (c'est déjà un pivot de ses sœurs) : elle garde sa stratégie et sa colonne clé, ses clés rares partent
   dans un compagnon `_wide` noté dans `SiblingSchema::wide_table_name`, que la Pass 2 remplit. Une table synthétique
   `Columns` de la cascade (`build_co_sibling_schema`) est coupée comme une autre. La phase 3 saute toute table à qui
@@ -252,7 +253,7 @@ Les overrides TOML, appliqués entre les deux temps, passent aussi par `exclude_
   n'existe pas (sur OFF, `nutriscore_2023_data_components` avant #183). `test_every_table_name_fits_postgresql`
   vérifie ce nom sur toutes les fixtures. Seul `reparent_and_update_routes` écrit encore `parent_table` à la main :
   ses tables sont absorbées, puis retirées.
-- **Un pivot `SiblingCollapseMulti` n'est pas une clé JSON** (#182). Pour fusionner les enfants de tables sœurs,
+- **Un pivot `SiblingMergeByShape` n'est pas une clé JSON** (#182). Pour fusionner les enfants de tables sœurs,
   `collect_children_by_key` les regroupe par le dernier segment de leur chemin. Le segment d'un pivot de groupe
   (`"key"`, `"num"`, `"num_2"`, `"cluster_N"`) n'est pas une clé du JSON : fusionné, il donnait une table routée
   sous une clé que la Pass 2 ne rencontre jamais, donc toujours vide (sur OFF, `…selected_key_sizes_key`, `_num` et
@@ -267,7 +268,7 @@ Les overrides TOML, appliqués entre les deux temps, passent aussi par `exclude_
   `KeyShape` avec un cas par défaut `_ => "key"`, recopié trois fois (deux dans `wave0.rs`, un dans
   `keyed_pivot.rs`).
 - **`inferred_strategy` est écrit après la finalisation.** `apply_wide_strategy_columns` l'écrit pour `Pivot`, `Jsonb`
-  et `StructuredPivot`, et le split comme la garde l'appellent (la doc du champ le dit depuis #138).
+  et `SuffixPivot`, et le split comme la garde l'appellent (la doc du champ le dit depuis #138).
   Les overrides qui l'appellent sauvegardent puis restaurent la valeur (voir la fiche des stratégies).
 - **La garde retire les tables enfants.** `apply_column_limit_guard` passe la table en `Jsonb`, qui absorbe ses
   enfants, et `exclude_absorbed_children` les retire juste après (sa doc le dit depuis #138). Un test de `registry.rs`
@@ -283,7 +284,7 @@ Les overrides TOML, appliqués entre les deux temps, passent aussi par `exclude_
   le split, était retiré ici alors que ses colonnes avaient déjà quitté la table.
 - **Une cible de `child_routes` survit, et ses propres cibles aussi** (#177). `collect_surviving_route_targets`
   protège les cibles des tables qui survivent, puis recommence avec les cibles protégées jusqu'à ce que rien ne
-  change. `…_selected_key` est sous une table `SiblingCollapse` : sans ce point fixe, sa route `sizes` passait pour
+  change. `…_selected_key` est sous une table `SiblingMerge` : sans ce point fixe, sa route `sizes` passait pour
   périmée, et `…_selected_key_sizes` était retirée alors que la Pass 2 y écrit.
 - **Un chemin non pré-enregistré n'est vu qu'en debug.** `NamingRegistry::table_name_lookup_from_dot_key` a un
   `debug_assert` ; en release, il recalcule un nom qui peut différer de celui du registre (sans troncature à 53, sans
@@ -319,7 +320,8 @@ le reste :
   qu'elles doivent porter ;
 - [ ] ce que deviennent les tables fusionnées : le champ d'une table absorbée est perdu.
 
-Couper une étape par `--disable-strategy` (`StrategyName::OPTIONAL`) relève de la fiche des stratégies (§ 4 C).
+Couper une étape par une option `--no-…` (`StrategyName::OPTIONAL`, `StrategyName::switch`) relève de la fiche des
+stratégies (§ 4 C).
 
 ## 5. Vérifier
 
@@ -333,7 +335,7 @@ cargo test --lib schema::suffix_detector
 cargo test --test guides_consistency
 cargo test --lib --bins
 TEST_DATABASE_URL=postgres://user:pass@localhost/testdb cargo test --test integration_strategies
-cargo test --features integration-tests --test tc_sibling_collapse --test tc_wide_table
+cargo test --features integration-tests --test tc_sibling_merge --test tc_wide_table
 ```
 
 La plupart des tests de la finalisation sont dans `registry.rs` (#113), pas à côté du code : `schema::finalizer`
@@ -354,7 +356,7 @@ de la fiche des stratégies).
    `make_pivot_preamble` et d'autres constructeurs de la cascade l'écrivent en littéral, sans l'assertion de
    `ColumnSchema::parent_fk`. Sans effet aujourd'hui : un parent fait 53 octets au plus, donc `j2s_…_id` au plus 60.
 3. ~~**La phase 3 lit des statistiques pré-fusion**~~ Réglé par #137 : une table fusionnée porte ses tables d'origine
-   (`merged_from`), dont la phase 3 additionne les statistiques ; une table `SiblingCollapse` large reçoit un compagnon
+   (`merged_from`), dont la phase 3 additionne les statistiques ; une table `SiblingMerge` large reçoit un compagnon
    `_wide`. Le paramètre inutilisé de `build_base_schemas` est retiré. Reste : les tables absorbées sont encore
    coupées en phase 3 (lignes `Wide table detected` à leur nom) avant que la phase 4 les retire, avec leurs
    compagnons.
