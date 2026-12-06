@@ -225,7 +225,7 @@ pub struct Cli {
     /// columns). A table the split would pivot (values of one type) gets its grid too (#249). A `suffix_columns`,
     /// `prefix_columns`, `strategy` or `column_groups` key in the --schema-config section of a table wins.
     #[arg(long, default_value_t = false)]
-    pub no_suffix_grids: bool,
+    pub no_suffix_pivots: bool,
 
     /// Do not turn the numbered lists into tables of rows (#264). By default, a family of at least 8 columns whose
     /// names differ only by a rank following on from 0 or 1 (`strIngredient1..20`) leaves its table for a table of
@@ -358,6 +358,15 @@ mod tests {
     }
 
     #[test]
+    fn test_no_suffix_grids_is_renamed_no_suffix_pivots() {
+        // #267: the suffix grid is a pivot like the numbered list; the old name fails and clap points to the new one.
+        let err = Cli::try_parse_from(["json2sql", "--input", "data.json", "--no-suffix-grids"])
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("'--no-suffix-pivots'"), "{err}");
+    }
+
+    #[test]
     fn test_suggest_groups_default_is_off() {
         let cli = Cli::try_parse_from(["json2sql", "--input", "data.json"]).unwrap();
         assert!(cli.suggest.is_none());
@@ -424,9 +433,9 @@ mod tests {
         assert!(cli(&["--group-columns"]).is_ok());
         assert!(cli(&["--no-group-columns"]).unwrap().no_group_columns);
         assert!(cli(&["--group-columns", "--no-group-columns"]).is_err());
-        // #243: the suffix grids too, unless --no-suffix-grids
-        assert!(!cli(&[]).unwrap().no_suffix_grids);
-        assert!(cli(&["--no-suffix-grids"]).unwrap().no_suffix_grids);
+        // #243: the suffix pivots too, unless --no-suffix-pivots
+        assert!(!cli(&[]).unwrap().no_suffix_pivots);
+        assert!(cli(&["--no-suffix-pivots"]).unwrap().no_suffix_pivots);
         // #264: the numbered lists too, unless --no-numbered-pivots
         assert!(!cli(&[]).unwrap().no_numbered_pivots);
         assert!(cli(&["--no-numbered-pivots"]).unwrap().no_numbered_pivots);

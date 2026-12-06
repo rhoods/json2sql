@@ -38,7 +38,7 @@ impl TryFrom<&str> for StrategyName {
     fn try_from(s: &str) -> Result<Self, Self::Error> {
         match s {
             "sibling" => Ok(Self::Sibling),
-            // The suffix grid has its own switch since #243 (`--no-suffix-grids`), not this list.
+            // The suffix grid has its own switch since #243 (`--no-suffix-pivots`), not this list.
             "structured_pivot" => Err(StrategyError::Proposed(s.to_string())),
             // The pivot is part of the split since #200: the split chooses it when the values are of one type.
             "split" | "pivot" => Err(StrategyError::Mandatory(s.to_string())),
@@ -51,7 +51,7 @@ impl TryFrom<&str> for StrategyName {
 pub enum StrategyError {
     #[error("strategy '{0}' is mandatory and cannot be disabled\n  → mandatory strategies: split, pivot (part of the split)\n  → to store one table as JSONB: strategy = \"jsonb\" in its --schema-config section\n  → optional strategies: sibling")]
     Mandatory(String),
-    #[error("strategy '{0}' is not disabled here\n  → --no-suffix-grids keeps the suffix grids proposed by --suggest only; suffix_columns in a --schema-config section applies one\n  → optional strategies: sibling")]
+    #[error("strategy '{0}' is not disabled here\n  → --no-suffix-pivots keeps the suffix grids proposed by --suggest only; suffix_columns in a --schema-config section applies one\n  → optional strategies: sibling")]
     Proposed(String),
     #[error("unknown strategy '{0}'\n  → optional strategies: sibling")]
     Unknown(String),
@@ -100,11 +100,11 @@ mod tests {
     }
 
     #[test]
-    fn test_structured_pivot_is_only_proposed_now() {
+    fn test_suffix_pivot_is_only_proposed_now() {
         // #200, #243: the suffix grid has its own switch; the error says where it went.
         let err = StrategyName::try_from("structured_pivot").unwrap_err();
         assert!(matches!(err, StrategyError::Proposed(_)));
-        assert!(err.to_string().contains("--no-suffix-grids"), "{err}");
+        assert!(err.to_string().contains("--no-suffix-pivots"), "{err}");
     }
 
     #[test]

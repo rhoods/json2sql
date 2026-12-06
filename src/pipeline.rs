@@ -130,7 +130,7 @@ pub struct PipelineConfig {
     pub group_columns: bool,
     /// Apply the suffix grids the Pass 1 sample confirms before the column groups (#243); off, `--suggest` only
     /// proposes them.
-    pub suffix_grids: bool,
+    pub suffix_pivots: bool,
     /// Take the numbered lists the Pass 1 sample confirms (`strIngredient1..20`) out of their tables into tables of
     /// rows, before the grids and the groups (#264).
     pub numbered_pivots: bool,
@@ -195,7 +195,7 @@ pub fn suggest_groups(mut cfg: PipelineConfig, model: Option<&Path>) -> Result<S
         config.as_ref(),
         &pass1_config(&cfg).registry,
         crate::schema::grouping::auto::AutoSteps {
-            suffix_grids: cfg.suffix_grids,
+            suffix_pivots: cfg.suffix_pivots,
             numbered_pivots: cfg.numbered_pivots,
         },
         embedder.as_ref(),
@@ -626,7 +626,7 @@ fn split_with_group_columns(pass1: &mut Pass1Result, cfg: &PipelineConfig) -> Re
         &pass1_config(cfg).registry,
         (cfg.group_columns, &pass1.group_columns),
         crate::schema::grouping::auto::AutoSteps {
-            suffix_grids: cfg.suffix_grids,
+            suffix_pivots: cfg.suffix_pivots,
             numbered_pivots: cfg.numbered_pivots,
         },
     );
@@ -871,7 +871,7 @@ mod tests {
             skip_constraints: false,
             tune_wal: false,
             group_columns: false,
-            suffix_grids: false,
+            suffix_pivots: false,
             numbered_pivots: false,
         }
     }

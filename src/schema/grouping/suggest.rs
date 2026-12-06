@@ -77,7 +77,7 @@ pub struct Suggestion {
 
 /// A proposal for every eligible table of the finalized `schemas`, by the rule of the automatic groups (#152): the
 /// numbered lists the sample confirms taken out first when `steps.numbered_pivots` (#264), then the suffix grids it
-/// confirms applied when `steps.suffix_grids` (as the import does, #243), then the groups of
+/// confirms applied when `steps.suffix_pivots` (as the import does, #243), then the groups of
 /// [`group_proposals`] on [`group_view`], with the Pass 1 `samples` (none: the names alone, with the reason). The
 /// TOML is not changed: every table is proposed, except those it already split. `config` tells which tables decide
 /// their own grid. With an `embedder`, the columns left in a table also get the two groups nearest to their name.
@@ -95,7 +95,7 @@ pub fn suggest(
     embedder: Option<&StaticEmbedder>,
 ) -> Result<Suggestion> {
     let (listed, listed_stats, lists) = take_out_lists(schemas, stats, samples, config, steps);
-    let (schemas, stats, grids) = (&listed[..], &listed_stats[..], steps.suffix_grids);
+    let (schemas, stats, grids) = (&listed[..], &listed_stats[..], steps.suffix_pivots);
     let view = group_view(schemas, stats, registry);
     // the numbered lists alone are worth a report: taking them out can leave a table too narrow to split (#264)
     if lists.is_empty() && !schemas.iter().chain(&view).any(eligible) {

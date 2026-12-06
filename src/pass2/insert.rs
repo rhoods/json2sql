@@ -15,7 +15,7 @@
 //! - fn `write_root_jsonb` — cas spécial racine en stratégie Jsonb : écrit le blob JSON puis recurse ; octet nul →
 //!   `NULL` + anomalie, comme `push_jsonb_col` (#192).
 //! - fn `insert_child_object` — dispatch un objet vers la fonction d'insertion selon son `InferredStrategy`
-//!   (Pivot, Jsonb, `StructuredPivot`, `SiblingCollapse`, ou insertion standard récursive) ;
+//!   (Pivot, Jsonb, `SuffixPivot`, `SiblingCollapse`, ou insertion standard récursive) ;
 //!   seul aiguillage pour un objet enfant, un élément de tableau et une cible de routage (#172) ; un objet seul dans
 //!   une table `ObjectArray` y est un tableau d'un élément, `j2s_order` 0 (#169).
 //! - fn `recurse_children` — parcourt les champs de l'objet, route chaque enfant (objet/array) vers
@@ -32,7 +32,7 @@
 //! - fn `written_as_column` — vrai pour une clé écrite en colonne de la table, d'un de ses groupes ou d'une de ses listes numérotées (#264).
 //! - fn `write_autosplit_rows` — écrit les paires clé/valeur de fréquence moyenne en lignes EAV
 //!   dans la table wide compagnon (stratégie `AutoSplit`), ou la grille de suffixes en lignes par
-//!   base quand le compagnon est un `StructuredPivot` (#163).
+//!   base quand le compagnon est un `SuffixPivot` (#163).
 //! - fn `rare_keys` — les clés rares d'une table de groupe coupée par fréquence, et son compagnon `_wide` (#238).
 //! - fn `write_companion_rows` — les scalaires d'un objet qui ne sont pas des colonnes, en lignes EAV du compagnon `_wide`
 //!   (table `AutoSplit`, ou table fusionnée coupée, #137).
@@ -60,7 +60,7 @@ use crate::schema::PATH_SEP;
 
 use super::traversal::{
     insert_array, insert_jsonb_object, insert_pivot_object, insert_sibling_collapse_object,
-    insert_structured_pivot_object, keeps_scalars_in_array_column, push_coerced, push_coerced_as,
+    insert_suffix_pivot_object, keeps_scalars_in_array_column, push_coerced, push_coerced_as,
     push_text, record_missing_table, route_multi_collapse_children, write_keyed_route_row,
     write_row,
 };
@@ -429,7 +429,7 @@ pub(super) fn insert_child_object<S: RowSink, A: AnomalyCollect>(
             parent_id,
             order,
         ),
-        InferredStrategy::StructuredPivot(suffix_schema) => insert_structured_pivot_object(
+        InferredStrategy::SuffixPivot(suffix_schema) => insert_suffix_pivot_object(
             sinks,
             anomalies,
             child_schema,
@@ -500,7 +500,7 @@ fn write_wide_row<S: RowSink, A: AnomalyCollect>(
 }
 
 /// Write the keys of an `AutoSplit` table that are not columns as EAV rows in its companion wide table,
-/// or the keys of the grid as one row per base when the companion is a `StructuredPivot` (#163). Stable keys were
+/// or the keys of the grid as one row per base when the companion is a `SuffixPivot` (#163). Stable keys were
 /// already written as schema columns; objects and arrays are not companion values (#69). An EAV companion takes
 /// every other scalar, even one Pass 1 never saw (an older snapshot, a newer file): nothing is lost (#200).
 fn write_autosplit_rows<S: RowSink, A: AnomalyCollect>(
@@ -523,11 +523,11 @@ fn write_autosplit_rows<S: RowSink, A: AnomalyCollect>(
     let Some(companion) = path_map.get(wide_table_name.as_str()) else {
         return Ok(());
     };
-    if let InferredStrategy::StructuredPivot(ss) = &*companion.effective_strategy() {
+    if let InferredStrategy::SuffixPivot(ss) = &*companion.effective_strategy() {
         let grid = obj
             .iter()
             .filter(|(k, v)| medium_keys.contains(k.as_str()) && is_scalar(v));
-        return insert_structured_pivot_object(
+        return insert_suffix_pivot_object(
             ctx.sinks,
             ctx.anomalies,
             companion,
@@ -845,7 +845,7 @@ mod tests {
             value_type: PgType::Integer,
             side: crate::schema::table_schema::GridSide::Suffix,
         };
-        let companion = crate::schema::wide_strategies::structured_pivot_companion(
+        let companion = crate::schema::wide_strategies::suffix_pivot_companion(
             &parent,
             "t_pivot".to_string(),
             suffix_schema,

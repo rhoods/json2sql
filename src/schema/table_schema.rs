@@ -15,7 +15,7 @@
 //! | `Columns` | inferred | default | one column per JSON key |
 //! | `Pivot` | inferred / user | homogeneous values, dynamic keys | `(key TEXT, value T)` EAV |
 //! | `Jsonb` | inferred / user | heterogeneous / irregular structure | single `JSONB` column |
-//! | `StructuredPivot` | user (TOML `suffix_columns`) | keys share prefix + typed suffixes | one row per prefix group |
+//! | `SuffixPivot` | user (TOML `suffix_columns`) | keys share prefix + typed suffixes | one row per prefix group |
 //! | `SiblingCollapse` | inferred | N sibling tables, same schema | merged table with key column |
 //! | `SiblingCollapseMulti` | inferred | siblings with mixed key shapes | two synthetic pivot tables |
 //! | `AutoSplit` | inferred | root table with bi-modal key frequency | main table + `_wide` companion |
@@ -26,10 +26,10 @@
 //! See each variant's doc comment for a concrete JSON → SQL example.
 //!
 //! Fonctions :
-//! - struct `SuffixColumn` — une colonne de suffixe dans une table `StructuredPivot`.
+//! - struct `SuffixColumn` — une colonne de suffixe dans une table `SuffixPivot`.
 //! - enum `GridSide` — le bout des clés où sont les parties d'une grille : suffixe ou préfixe (#199).
 //! - fn `GridSide::base_of` — la base d'une clé qui a une partie à ce bout.
-//! - struct `SuffixSchema` — décomposition de suffixes (ou de préfixes) pour une table `StructuredPivot`.
+//! - struct `SuffixSchema` — décomposition de suffixes (ou de préfixes) pour une table `SuffixPivot`.
 //! - enum `KeyShape` — forme des clés sibling (Numeric/`IsoLang`/Slug/Mixed), nomme la colonne clé.
 //! - struct `SiblingSchema` — métadonnées d'une table `SiblingCollapse`.
 //! - struct `SiblingGroup` — un sous-groupe de forme de clé au sein d'un parent `SiblingCollapseMulti`.
@@ -73,7 +73,7 @@ use std::sync::Arc;
 use super::naming::PG_TABLE_MAX_IDENT;
 use super::type_tracker::PgType;
 
-/// One suffix column in a `StructuredPivot` table.
+/// One suffix column in a `SuffixPivot` table.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SuffixColumn {
     /// The raw suffix string as it appears in JSON keys, e.g. "_100g"
@@ -109,7 +109,7 @@ impl GridSide {
     }
 }
 
-/// Describes the suffix decomposition detected for a `StructuredPivot` table.
+/// Describes the suffix decomposition detected for a `SuffixPivot` table.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SuffixSchema {
     /// Detected suffix columns, sorted by suffix string; prefixes when `side` is `Prefix`
@@ -273,7 +273,10 @@ pub enum InferredStrategy {
     /// );
     /// -- 2 rows: ("energy",250,1046,"kcal"), ("fat",12,50,"g")
     /// ```
-    StructuredPivot(SuffixSchema),
+    ///
+    /// Named `StructuredPivot` before #267: the alias reads the snapshots saved then.
+    #[serde(alias = "StructuredPivot")]
+    SuffixPivot(SuffixSchema),
 
     /// Sibling collapse: N child tables with the same schema merged into one, with a key column
     /// identifying the origin. The original data columns are **preserved** (not rotated into EAV).
@@ -593,7 +596,7 @@ pub struct TableSchema {
     /// Depth in the hierarchy (root = 0)
     pub depth: usize,
     /// How wide-table keys are materialized — set by `finalize()`, then by the split
-    /// and the 1600-column guard (`apply_wide_strategy_columns` writes `Pivot`, `Jsonb` and `StructuredPivot`); the
+    /// and the 1600-column guard (`apply_wide_strategy_columns` writes `Pivot`, `Jsonb` and `SuffixPivot`); the
     /// overrides that call it put the previous value back.
     #[serde(alias = "wide_strategy", default)]
     pub inferred_strategy: InferredStrategy,
@@ -827,7 +830,7 @@ impl InferredStrategy {
             self,
             Self::Pivot
                 | Self::Jsonb
-                | Self::StructuredPivot(_)
+                | Self::SuffixPivot(_)
                 | Self::SiblingCollapse(_)
                 | Self::Flatten { .. }
         )
@@ -915,6 +918,25 @@ mod tests {
         let json = r#"{"name":"root","path":["root"],"columns":[],"depth":0,"wide_strategy":"Columns","flatten_sources":{}}"#;
         let s: TableSchema = serde_json::from_str(json).unwrap();
         assert!(s.child_routes.is_empty());
+    }
+
+    #[test]
+    fn strategies_renamed_by_267_read_back_from_their_old_names() {
+        // Snapshots saved before #267 name the suffix pivot `StructuredPivot`.
+        let suffix = InferredStrategy::SuffixPivot(SuffixSchema {
+            suffix_cols: Vec::new(),
+            value_type: PgType::Text,
+            side: GridSide::Suffix,
+        });
+        let old =
+            serde_json::to_string(&suffix)
+                .unwrap()
+                .replacen("SuffixPivot", "StructuredPivot", 1);
+        assert!(old.contains("StructuredPivot"), "test setup: {old}");
+        assert_eq!(
+            serde_json::from_str::<InferredStrategy>(&old).unwrap(),
+            suffix
+        );
     }
 
     #[test]

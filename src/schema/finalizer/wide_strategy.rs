@@ -14,7 +14,7 @@
 //!   (`AutoSplit`) et passe une table enfant à `apply_non_autosplit_strategy` (#200).
 //! - fn `apply_non_autosplit_strategy` — split d'une table enfant : identité/compagnon (Pivot) si ses valeurs sont
 //!   d'un seul type, sinon `AutoSplit` par fréquence. Plus de grille de suffixes automatique (#200, T8).
-//! - fn `apply_structured_pivot_split` — la grille de suffixes du TOML (`suffix_columns`) part dans un compagnon
+//! - fn `apply_suffix_pivot_split` — la grille de suffixes du TOML (`suffix_columns`) part dans un compagnon
 //!   `_pivot` structuré ; le reste (scalaires hors grille, tableaux, enfants) reste sur l'identité (#163).
 //! - fn `apply_pivot_split` — split identité/compagnon à rétention zéro (toutes les clés
 //!   migrent vers le compagnon `_pivot`), déclenché quand `apply_non_autosplit_strategy`
@@ -37,7 +37,7 @@ use super::super::stats::{observed_keys_by_table, ColumnStats, ObservedKeys};
 use super::super::table_schema::SuffixSchema;
 use super::super::table_schema::{ChildKind, ColumnSchema, InferredStrategy, TableSchema};
 use super::super::type_tracker::{widen_pg_types, PgType};
-use super::super::wide_strategies::{structured_pivot_companion, suggest_wide_strategy};
+use super::super::wide_strategies::{suffix_pivot_companion, suggest_wide_strategy};
 use super::SchemaFinalizer;
 
 /// Phase 3: apply per-table wide strategies (Pivot, `AutoSplit`)
@@ -313,7 +313,7 @@ fn apply_non_autosplit_strategy(
 /// `medium_keys`, so its real children are still written through `recurse_children` (#163).
 /// Applied by the TOML `suffix_columns` override; `stable_threshold` is recorded on the `AutoSplit`
 /// strategy.
-pub fn apply_structured_pivot_split(
+pub fn apply_suffix_pivot_split(
     schema: &mut TableSchema,
     suffix_schema: SuffixSchema,
     grid_keys: std::collections::HashSet<String>,
@@ -332,7 +332,7 @@ pub fn apply_structured_pivot_split(
             .any(|sc| suffix_schema.side.base_of(k, &sc.suffix).is_some())
     });
     let companion =
-        structured_pivot_companion(schema, companion_name.clone(), suffix_schema, has_bare_keys);
+        suffix_pivot_companion(schema, companion_name.clone(), suffix_schema, has_bare_keys);
     schema.inferred_strategy = InferredStrategy::AutoSplit {
         stable_threshold,
         medium_keys: grid_keys.into(),

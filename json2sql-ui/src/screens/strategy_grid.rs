@@ -75,7 +75,7 @@ pub fn grid_view(
 /// Why a grid found is not applied: the Setup switch, no data signals, or the rules of the automatic grid.
 fn not_applied(data: &DataStatus, grids_on: bool) -> String {
     match data {
-        _ if !grids_on => "the suffix grids are off in Setup".to_string(),
+        _ if !grids_on => "the suffix pivots are off in Setup".to_string(),
         DataStatus::Off(reason) => format!("no data signals ({reason})"),
         DataStatus::On { .. } => {
             "not confirmed by the sample, or it would leave a wide table".to_string()
@@ -118,14 +118,14 @@ pub fn SuffixGridSection(state: Signal<AppState>, table: String) -> Element {
             .schemas
             .iter()
             .find(|t| {
-                matches!(t.inferred_strategy, InferredStrategy::StructuredPivot(_))
+                matches!(t.inferred_strategy, InferredStrategy::SuffixPivot(_))
                     && t.parent_table.as_deref() == Some(table.as_str())
             })
             .map(|t| t.data_columns().map(|c| c.name.clone()).collect());
         (
             crate::state::toml_grid(&s.project.toml_doc, &table),
             s.schema.grids.get(&table).cloned(),
-            s.project.suffix_grids,
+            s.project.suffix_pivots,
             pivot,
         )
     };

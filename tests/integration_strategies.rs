@@ -5,7 +5,7 @@ use json2sql::schema::registry::RegistryConfig;
 use json2sql::schema::table_schema::{InferredStrategy, SiblingSchema, SuffixColumn, SuffixSchema};
 use json2sql::schema::type_tracker::PgType;
 use json2sql::schema::wide_strategies::{
-    apply_flatten, apply_structured_pivot_columns, apply_wide_strategy_columns,
+    apply_flatten, apply_suffix_pivot_columns, apply_wide_strategy_columns,
 };
 use json2sql::{db, pass1, pass2};
 
@@ -413,9 +413,9 @@ async fn test_null_patterns() {
 }
 
 // ---------------------------------------------------------------------------
-// InferredStrategy::StructuredPivot sur une table enfant.
+// InferredStrategy::SuffixPivot sur une table enfant.
 // Fixture : 3 produits avec `nutrients` contenant des clés à suffixes communs
-// (_100g, _serving). Après apply_structured_pivot_columns :
+// (_100g, _serving). Après apply_suffix_pivot_columns :
 //   - products_nutrients a : name TEXT, value INT, per_100g INT, per_serving INT
 //   - Widget  → 3 lignes (calories, fat, salt) — per_serving rempli pour les trois
 //   - Gadget  → 2 lignes (calories, fat) — per_serving NULL
@@ -423,9 +423,9 @@ async fn test_null_patterns() {
 //   Total : 6 lignes
 // ---------------------------------------------------------------------------
 #[tokio::test]
-async fn test_structured_pivot_strategy() {
+async fn test_suffix_pivot_strategy() {
     common::with_schema_url(|client, schema, url| async move {
-        let path = common::fixture("structured_pivot.jsonl");
+        let path = common::fixture("suffix_pivot.jsonl");
         let p1 = pass1::runner::run(&path, &common::pass1_config("products"), None).unwrap();
 
         assert!(
@@ -451,7 +451,7 @@ async fn test_structured_pivot_strategy() {
         };
 
         let mut schemas = p1.schemas;
-        apply_structured_pivot_columns(
+        apply_suffix_pivot_columns(
             schemas
                 .iter_mut()
                 .find(|s| s.name == "products_nutrients")
@@ -467,7 +467,7 @@ async fn test_structured_pivot_strategy() {
         assert_eq!(
             data_cols.len(),
             4,
-            "StructuredPivot: 4 colonnes de données (name, value, per_100g, per_serving)"
+            "SuffixPivot: 4 colonnes de données (name, value, per_100g, per_serving)"
         );
         assert!(
             data_cols.iter().any(|c| c.name == "name"),
@@ -487,7 +487,7 @@ async fn test_structured_pivot_strategy() {
         );
         assert!(matches!(
             nutrients_schema.inferred_strategy,
-            InferredStrategy::StructuredPivot(_)
+            InferredStrategy::SuffixPivot(_)
         ));
 
         let fk_col_name = nutrients_schema
@@ -1270,7 +1270,7 @@ fn test_suffix_grid_is_not_applied_without_the_toml_integration() {
     use json2sql::schema::strategies::StrategyName;
     use json2sql::schema::table_schema::InferredStrategy;
 
-    let path = common::fixture("structured_pivot.jsonl");
+    let path = common::fixture("suffix_pivot.jsonl");
     let config = pass1::runner::Pass1Config {
         registry: RegistryConfig {
             wide_column_threshold: 4,
@@ -1282,8 +1282,8 @@ fn test_suffix_grid_is_not_applied_without_the_toml_integration() {
     assert!(
         !p1.schemas
             .iter()
-            .any(|s| matches!(s.inferred_strategy, InferredStrategy::StructuredPivot(_))),
-        "no StructuredPivot without suffix_columns"
+            .any(|s| matches!(s.inferred_strategy, InferredStrategy::SuffixPivot(_))),
+        "no SuffixPivot without suffix_columns"
     );
     assert!(
         p1.schemas
@@ -2237,7 +2237,7 @@ async fn test_confirmed_suffix_grid_comes_before_the_groups() {
                 &p1_config.registry,
                 (true, &[]),
                 json2sql::schema::grouping::auto::AutoSteps {
-                    suffix_grids: grids,
+                    suffix_pivots: grids,
                     ..Default::default()
                 },
             );

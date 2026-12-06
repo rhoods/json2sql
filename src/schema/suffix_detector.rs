@@ -1,4 +1,4 @@
-//! Detects suffix structure in wide-table key sets for the `StructuredPivot` strategy.
+//! Detects suffix structure in wide-table key sets for the `SuffixPivot` strategy.
 #![allow(clippy::cast_precision_loss)]
 //!
 //! Given keys like `energy`, `energy_100g`, `energy_unit`, identifies common suffixes

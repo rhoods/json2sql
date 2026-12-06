@@ -182,8 +182,8 @@ pub fn toml_group_tables(config: &SchemaConfig) -> (HashSet<String>, HashSet<Str
 /// sampled), and applied to `schemas` before its split; the statistics of the columns that move go with them. The
 /// split then cuts what is left of each table and each group table still wide by frequency, each into its own
 /// `_wide`. A table with more keys above the floor than the grouping reads (`MAX_COLUMNS`) is left to the split, with
-/// a warning: grouping never fails an import. Before the groups, unless `steps.suffix_grids` is off
-/// (`--no-suffix-grids`), the suffix grids the sample confirms are applied ([`apply_confirmed_grids`], #243): the groups
+/// a warning: grouping never fails an import. Before the groups, unless `steps.suffix_pivots` is off
+/// (`--no-suffix-pivots`), the suffix grids the sample confirms are applied ([`apply_confirmed_grids`], #243): the groups
 /// take the keys they leave. Before everything, unless `steps.numbered_pivots` is off (`--no-numbered-pivots`), the numbered
 /// lists the sample confirms leave their tables for tables of rows ([`apply_confirmed_lists`], #264). Returns the
 /// overflow warnings of the split; the notices of the numbered lists and the warnings of the grids and the groups; the
@@ -204,7 +204,7 @@ pub fn split_with_groups(
     } else {
         Vec::new()
     };
-    let grids = steps.suffix_grids;
+    let grids = steps.suffix_pivots;
     let (own, auto) = config.map_or_default(toml_group_tables);
     let wanted = |t: &TableSchema| {
         (all || ticked.contains(&t.name) || auto.contains(&t.name)) && !own.contains(&t.name)
@@ -222,8 +222,8 @@ pub fn split_with_groups(
 /// The automatic steps before the split that can be turned off, all on by default.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AutoSteps {
-    /// The suffix grids the sample confirms (#243); off with `--no-suffix-grids`.
-    pub suffix_grids: bool,
+    /// The suffix grids the sample confirms (#243); off with `--no-suffix-pivots`.
+    pub suffix_pivots: bool,
     /// The numbered lists the sample confirms (#264); off with `--no-numbered-pivots`.
     pub numbered_pivots: bool,
 }
@@ -231,7 +231,7 @@ pub struct AutoSteps {
 impl Default for AutoSteps {
     fn default() -> Self {
         Self {
-            suffix_grids: true,
+            suffix_pivots: true,
             numbered_pivots: true,
         }
     }

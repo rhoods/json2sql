@@ -105,7 +105,7 @@ async fn main() -> anyhow::Result<()> {
                 skip_constraints: cli.no_constraints,
                 tune_wal: cli.tune_wal,
                 group_columns: !cli.no_group_columns,
-                suffix_grids: !cli.no_suffix_grids,
+                suffix_pivots: !cli.no_suffix_pivots,
                 numbered_pivots: !cli.no_numbered_pivots,
             };
             let result = match suggest_groups {

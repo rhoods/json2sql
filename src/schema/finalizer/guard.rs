@@ -45,7 +45,7 @@ pub fn apply_column_limit_guard(schemas: &mut [TableSchema]) -> Vec<OverflowWarn
     warnings
 }
 
-/// (Pivot, Jsonb, `StructuredPivot`, `SiblingCollapse`). `AutoSplit` does NOT absorb children.
+/// (Pivot, Jsonb, `SuffixPivot`, `SiblingCollapse`). `AutoSplit` does NOT absorb children.
 ///
 /// The schemas must be topologically sorted (parents before children) for the single-pass
 /// transitive exclusion to work correctly. Safe to call multiple times (idempotent).
