@@ -189,7 +189,7 @@ pub enum ConfigWarning {
         found: usize,
         expected: usize,
     },
-    /// A `keyed_pivot` member that one row of the group can not hold (#171): not an object of the same parent as the
+    /// A `sibling_merge` group member that one row of the group can not hold (#171): not an object of the same parent as the
     /// other members, columns rebuilt by a strategy, or child tables of its own. The merge is ignored.
     GroupMemberUnsupported {
         group: String,
@@ -2694,7 +2694,7 @@ mod tests {
         );
     }
 
-    /// The object `root.<key>` (table `root_<key>`): a member a `keyed_pivot` group takes (#171).
+    /// The object `root.<key>` (table `root_<key>`): a member a `sibling_merge` group takes (#171).
     fn object_child(key: &str) -> TableSchema {
         let mut t = TableSchema::new(
             format!("root_{key}"),
