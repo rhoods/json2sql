@@ -60,8 +60,9 @@ La logique visuelle est définie par des décalages de fond, pas par des traits.
 | `--s-default` | `#6aa9ff` | `.badge.default` | `Columns` |
 | `--s-jsonb` | `#b48cf0` | `.badge.jsonb` | `Jsonb` |
 | `--s-flatten` | `#5bcf8e` | `.badge.flatten` | `Flatten` |
-| `--s-pivot` | `#f0b072` | `.badge.pivot` | `Pivot`, `StructuredPivot`, `SiblingCollapse`, `SiblingCollapseMulti` |
-| `--s-norm` | `#f0b072` | `.badge.normalize` | `AutoSplit` |
+| `--s-pivot` | `#f0b072` | `.badge.pivot` | `Pivot`, `SuffixPivot` |
+| `--s-merge` | `#4fc8d0` | `.badge.merge` | `SiblingMerge`, `SiblingMergeByShape` (#267) |
+| `--s-split` | `#f0b072` | `.badge.split` | `AutoSplit` (classe `normalize` avant #267) |
 | `--s-skip` | `#e87862` | `.badge.skip` | `Skip` (IHM), tables absorbées (`Ignore`) |
 
 La correspondance est dans `strategy_badge` et `user_override_badge` (`json2sql-ui/src/screens/common/strategy_badges.rs`).
@@ -154,7 +155,7 @@ Table de données dense. `thead th` : texte xs ALL-CAPS, `--fg-3`, fond `--bg-2`
 
 #### `.badge`
 Badge inline. Fond translucide + bordure colorée selon variante.  
-Variantes sémantiques : `.badge.default`, `.badge.jsonb`, `.badge.jsonbi`, `.badge.flatten`, `.badge.normalize`, `.badge.pivot`, `.badge.skip` (voir § 2).  
+Variantes sémantiques : `.badge.default`, `.badge.jsonb`, `.badge.jsonbi`, `.badge.flatten`, `.badge.split`, `.badge.merge`, `.badge.pivot`, `.badge.skip` (voir § 2).  
 Variantes état : `.badge.warn`, `.badge.danger`, `.badge.success`, `.badge.info`, `.badge.muted`, `.badge.acc`.  
 Variante forme : `.badge.sq` (border-radius réduit).
 

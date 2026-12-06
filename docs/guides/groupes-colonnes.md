@@ -62,7 +62,7 @@ symbols:
   - keys_read
   - grid_candidates
   - may_split
-  - apply_structured_pivot_split
+  - apply_suffix_pivot_split
   - toml_grid_tables
   - suffix_grid
   - TomlStrategy::rebuilds_columns
@@ -177,13 +177,13 @@ dans la [carte Pass 1](pass1.md).
 ## Rôle
 
 Un groupe de colonnes est une **couche posée sur le schéma de la Pass 1** : il découpe une table `Columns`, `AutoSplit` ou
-`SiblingCollapse` (table fusionnée, #238 ; `TableSchema::takes_column_groups`) en tables 1:1, une par thème de colonnes. La table garde sa stratégie. La zone
+`SiblingMerge` (table fusionnée, #238 ; `TableSchema::takes_column_groups`) en tables 1:1, une par thème de colonnes. La table garde sa stratégie. La zone
 fait deux choses :
 
 - **proposer** (`--suggest`, #78) : un TOML `column_groups` et un rapport, sans toucher la base ;
 - **appliquer** : `apply_column_groups` lit un TOML `column_groups` ; `split_with_groups` sort d'abord les listes
   numérotées que l'échantillon confirme (`apply_confirmed_lists`, #264, `--no-numbered-pivots` pour les garder), puis
-  applique les grilles de suffixes que l'échantillon confirme (`apply_confirmed_grids`, #243, `--no-suffix-grids` pour les couper), puis les groupes
+  applique les grilles de suffixes que l'échantillon confirme (`apply_confirmed_grids`, #243, `--no-suffix-pivots` pour les couper), puis les groupes
   confirmés que la zone propose elle-même, actifs par défaut depuis #238 (`--no-group-columns`, case « Column
   groups » de l'IHM pour les couper, #91), en passant par le même `apply_column_groups`, **avant** le split.
 
@@ -236,7 +236,7 @@ CLI : post_process_schema (pipeline.rs)
        ├─ apply_confirmed_lists (sauf --no-numbered-pivots, #264) : numbered_pivots de chaque table encore Columns et non
        │  fusionnée, sauf toml_list_tables (numbered_pivot = false, ou une forme décidée par le TOML), puis
        │  apply_numbered_pivots : table de lignes, membres retirés, statistiques sommées (le split ne les voit plus)
-       ├─ apply_confirmed_grids (sauf --no-suffix-grids, #243) → confirmed_grids → grid_decisions (#249) : sur
+       ├─ apply_confirmed_grids (sauf --no-suffix-pivots, #243) → confirmed_grids → grid_decisions (#249) : sur
        │  sample_view (group_view, une table pivotée y étant réduite au plancher), suffix_grid de chaque table eligible
        │  d'avant le split encore Columns, avec ses signaux (keys_read : ses propres clés pour une table réduite) ; une
        │  grille qui applies (confirm_repeated, et rest_fits : ce qu'elle laisse n'est pas une table large) devient un
@@ -259,7 +259,7 @@ CLI : post_process_schema (pipeline.rs)
   │  rapport, qui n'a que cette section si plus aucune table n'est eligible
   ├─ grid_decisions (auto.rs, la même décision que l'import, #249) : la grille de chaque table eligible et ses
   │  signaux ; les tables sans échantillon y sont lues aux noms seuls, pour le rapport
-  ├─ proposals_after_grids : sur une copie, apply_confirmed_grids (sauf --no-suffix-grids), group_view, puis
+  ├─ proposals_after_grids : sur une copie, apply_confirmed_grids (sauf --no-suffix-pivots), group_view, puis
   │  group_proposals (auto.rs) : name_proposals + drop_column_less_groups, la même règle que l'import
   ├─ placements avec un modèle ; grid_only pour les autres tables eligible (pivotées, ou trop étroites après
   │  leur grille) : leur grille et leurs signaux dans le rapport
@@ -278,9 +278,9 @@ par `RowSampler` ; il est sauvé dans le snapshot (`SchemaSnapshot`, champ `samp
 ## 3. Invariants et pièges
 
 - **Une table fusionnée se lit sous chaque objet sœur** (#238). `object_path` (`suggest.rs`) donne le chemin d'une
-  ligne racine vers les objets d'une table en `Step` : une clé (`Step::Key`), puis, après une table `SiblingCollapse`,
+  ligne racine vers les objets d'une table en `Step` : une clé (`Step::Key`), puis, après une table `SiblingMerge`,
   tous ses objets sœurs (`Step::Siblings`, un tableau d'objets donnant un objet par élément). Chaque objet sœur est une
-  ligne de l'échantillon. Un pivot de `SiblingCollapseMulti` ou un sous-pivot keyed-pivot (atteint par une autre clé
+  ligne de l'échantillon. Un pivot de `SiblingMergeByShape` ou un sous-pivot keyed-pivot (atteint par une autre clé
   que son dernier segment) n'a pas d'échantillon. La colonne de la clé sœur (`TableSchema::sibling_key_column`) n'est
   ni proposée ni échantillonnée (`data_columns_by_name`), et un groupe du TOML qui la cite est refusé comme une colonne
   `j2s_*`. La Pass 2 écrit les lignes de groupe d'une ligne fusionnée dans `write_side_rows`, sous son `j2s_id`, et les
@@ -323,7 +323,7 @@ par `RowSampler` ; il est sauvé dans le snapshot (`SchemaSnapshot`, champ `samp
   changed »). La table d'identité d'une grille n'a plus que certaines colonnes de son échantillon : `signals_of` en
   lit la part (`TableSample::select`, #199), et ses fusions restent jugées sur les données. Seule une grille de suffixes
   s'applique ; une grille à l'envers (`prefixes`) reste proposée.
-- **L'identité d'une grille n'est plus coupée** (#249). Après `apply_structured_pivot_split`, la table d'identité est
+- **L'identité d'une grille n'est plus coupée** (#249). Après `apply_suffix_pivot_split`, la table d'identité est
   `AutoSplit` et `may_split` la saute : toutes les clés hors grille restent des colonnes. `rest_fits` refuse donc une
   grille qui laisserait plus de `wide_column_threshold` colonnes ; la table garde alors ses groupes et son split. Une
   seule décision (`grid_decisions`) sert l'import et `--suggest` : un critère ajouté ailleurs recrée l'écart de #152.

@@ -15,9 +15,9 @@
 //! | `Columns` | inferred | default | one column per JSON key |
 //! | `Pivot` | inferred / user | homogeneous values, dynamic keys | `(key TEXT, value T)` EAV |
 //! | `Jsonb` | inferred / user | heterogeneous / irregular structure | single `JSONB` column |
-//! | `SuffixPivot` | user (TOML `suffix_columns`) | keys share prefix + typed suffixes | one row per prefix group |
-//! | `SiblingMerge` | inferred | N sibling tables, same schema | merged table with key column |
-//! | `SiblingMergeByShape` | inferred | siblings with mixed key shapes | two synthetic pivot tables |
+//! | `SuffixPivot` | inferred (grid confirmed by the sample, #243) / user (TOML `suffix_columns`) | keys share a base + typed suffixes | one row per base (`StructuredPivot` before #267) |
+//! | `SiblingMerge` | inferred / user (TOML `[group.*]`) | N sibling tables, same schema | merged table with key column (`SiblingCollapse` before #267) |
+//! | `SiblingMergeByShape` | inferred | siblings of several shapes (numeric and text keys, or disjoint columns) | one merged table per shape (`SiblingCollapseMulti` before #267) |
 //! | `AutoSplit` | inferred | root table with bi-modal key frequency | main table + `_wide` companion |
 //! | `Ignore` | internal | set from a user `Skip` override | excluded from schema (rare `AutoSplit` keys are dropped by `AutoSplit` itself) |
 //! | `Skip` | user | user wants table removed | table excluded from DDL and Pass 2 |
@@ -266,7 +266,7 @@ pub enum InferredStrategy {
     /// ```text
     /// CREATE TABLE products_nutrients (
     ///     j2s_parent_id  BIGINT,
-    ///     j2s_key        TEXT NOT NULL,    -- the base name ("energy", "fat")
+    ///     name           TEXT NOT NULL,    -- the base name ("energy", "fat")
     ///     value          INTEGER,          -- bare key value
     ///     per_100g       DOUBLE PRECISION, -- "_100g" suffix
     ///     unit           TEXT              -- "_unit" suffix

@@ -13,16 +13,31 @@ Rappel des colonnes générées :
 - `j2s_<parent>_id` : la ligne parente (clé étrangère) ;
 - `j2s_order` : la position de l'élément dans un tableau d'objets.
 
+**Ce qu'est un pivot.** Dans json2sql, un pivot transforme des clés ou des colonnes en **lignes** : une ligne du JSON
+en donne plusieurs dans la table du pivot. C'est le sens inverse du `PIVOT` de SQL, qui fait des colonnes avec des
+lignes ; le pivot de json2sql correspond à l'`UNPIVOT` de SQL. Il y en a trois, qui diffèrent par ce qui devient un nom
+de colonne (#267) :
+
+| Pivot | Une ligne par… | Colonnes de la table du pivot |
+|---|---|---|
+| `pivot` (clé/valeur) | clé | `key`, `value` : aucun nom de clé ne devient une colonne |
+| pivot de suffixes (`suffix_pivot`) | base (`energy`, `fat`) | `name`, `value`, une par suffixe (`_100g` → `100g`, `_unit` → `unit`) |
+| pivot numéroté (`numbered_pivot`) | rang rempli (1, 2…) | `j2s_order`, une par base (`strIngredient`, `strMeasure`) |
+
+La **fusion sibling** (`sibling_merge`) n'est pas un pivot : elle réunit des objets frères de même forme dans une
+seule table, une ligne par objet, au lieu d'une table par clé ; la **fusion par forme** (`sibling_merge_by_shape`) fait
+une table par forme quand ces objets n'ont pas tous les mêmes colonnes.
+
 Ce que json2sql décide seul, d'après la **structure** du JSON (#200) :
 
 - le **split** des tables larges et creuses (voir [plus bas](#le-split--les-tables-larges-et-creuses)), toujours
   appliqué, réglé par `--wide-column-threshold` et `--stable-threshold` ;
-- la fusion **`sibling`** des objets de même forme, qui se désactive avec `--disable-strategy sibling` ou dans
-  Setup > Strategy selection.
+- la fusion **`sibling`** des objets de même forme, qui se désactive avec `--no-sibling-merge` (avant #267 :
+  `--disable-strategy sibling`) ou la case « Sibling merge » de Setup > Strategy selection.
 
 Ce que json2sql trouve d'après les **noms** des clés et que les **données** confirment, appliqué par défaut : les
 listes numérotées (`strIngredient1..20`), sorties en une table de lignes (#264 ; `--no-numbered-pivots` les garde en
-colonnes, voir [plus bas](#liste-numérotée--des-colonnes-numérotées-en-lignes)), puis la grille de suffixes d'une table enfant, quand l'échantillon de la Pass 1 la confirme (#243 ; `--no-suffix-grids` la
+colonnes, voir [plus bas](#liste-numérotée--des-colonnes-numérotées-en-lignes)), puis la grille de suffixes d'une table enfant, quand l'échantillon de la Pass 1 la confirme (#243 ; `--no-suffix-pivots` la
 laisse proposée, voir [plus bas](#grille-de-suffixes-suffix_columns--des-clés-à-suffixes-en-lignes-typées)), puis les
 groupes de colonnes sur les clés qui restent (#238 ; `--no-group-columns` les coupe). `--suggest` écrit ce que les
 noms proposent dans un TOML ; l'utilisateur garde ce qui lui convient et relance avec `--schema-config`. Le reste se
@@ -199,15 +214,15 @@ Pass 1 la confirme, avant les groupes de colonnes :
   grille, vérifiée sur ses clés présentes dans au moins `--group-floor` des lignes (#249) ;
 - une table enfant, jamais la racine (#172), avec un échantillon de la Pass 1 (pas sous un tableau d'objets).
 
-Aucun suffixe connu n'est codé dans l'outil : seuls les noms et les données décident. `--no-suffix-grids` (ou la case
-« Suffix grids » de Setup) laisse la grille proposée par `--suggest` ; `suffix_columns = []` dans la section d'une table
+Aucun suffixe connu n'est codé dans l'outil : seuls les noms et les données décident. `--no-suffix-pivots` (ou la case
+« Suffix pivots » de Setup) laisse la grille proposée par `--suggest` ; `suffix_columns = []` dans la section d'une table
 la garde en colonnes (« Keep as columns » de l'écran Strategy, #199). Une section du TOML qui a `suffix_columns`,
 `prefix_columns`, `strategy` ou ses propres `column_groups` décide seule. L'exemple ci-dessous est trop petit pour la
 grille automatique (moins de 20 colonnes) : le TOML la demande.
 
 ```bash
-json2sql --input tests/fixtures/structured_pivot.jsonl --table products --dry-run                                # sans
-json2sql --input tests/fixtures/structured_pivot.jsonl --table products --schema-config examples/strategies/grille.toml --dry-run  # avec
+json2sql --input tests/fixtures/suffix_pivot.jsonl --table products --dry-run                                # sans
+json2sql --input tests/fixtures/suffix_pivot.jsonl --table products --schema-config examples/strategies/grille.toml --dry-run  # avec
 ```
 
 ```toml
@@ -277,8 +292,8 @@ le pivot `(key, value)` est la bonne forme ; une grille rangerait des dates dans
 
 **La proposer.** `--suggest FICHIER` cherche une grille dans chaque table d'au moins 20 colonnes de données et l'écrit
 **en commentaire** sous la section de la table : `# suffix_columns = ["_100g", "_serving"]`. Enlever le `#` l'applique.
-L'ancienne forme `strategy = "structured_pivot"` avec `suffix_columns` est toujours lue. Une grille n'est proposée que
-si :
+L'ancienne ligne `strategy = "structured_pivot"`, qui ne faisait rien, est ignorée avec un avertissement depuis #267 :
+`suffix_columns` suffit. Une grille n'est proposée que si :
 
 - chaque suffixe revient avec au moins trois noms : deux clés comme `en:celery_seed` et `en:mustard_seed` ne suffisent
   pas à créer un suffixe `_seed` ;
@@ -378,8 +393,8 @@ Pour un objet dont chaque clé porte un objet de même structure (`front`, `back
 ```
 
 ```bash
-json2sql --input examples/strategies/images.jsonl --disable-strategy sibling --dry-run  # sans
-json2sql --input examples/strategies/images.jsonl --dry-run                             # avec (détecté seul)
+json2sql --input examples/strategies/images.jsonl --no-sibling-merge --dry-run  # sans
+json2sql --input examples/strategies/images.jsonl --dry-run                     # avec (détecté seul)
 ```
 
 Sans : une table par clé.

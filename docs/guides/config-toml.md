@@ -73,7 +73,7 @@ symbols:
   - kept_toml_rebuild
   - absorbed_names
   - StrategyName
-  - parse_disabled_strategies
+  - StrategyName::switch
   - SchemaSnapshot
   - format_version
   - SCHEMA_FORMAT_VERSION
@@ -134,12 +134,12 @@ qu'il règle n'est pas coupée. Le snapshot de la CLI est écrit avant le TOML ;
 | Nouvelle valeur de `strategy = …` | `TomlStrategy` (variante, `ALL`, `name`), puis `apply_strategy_override` (§ 4) | **oui** : chaque règle (`one_row_per_key`, `rebuilds_columns`, `conflicts_with_suffix_columns`, `user_override`) est un `match` sans cas par défaut (#132) |
 | Nouvelle clé d'une table (comme `prefix`) | sa lecture, et la liste des clés réservées d'`apply_column_type_overrides` (§ 3) | **non** |
 | Nouveau type forçable | `parse_pg_type` | **non** : cas par défaut `None` |
-| Nouvelle stratégie de groupe (`[group.*]`) | `apply_group_overrides` ; `keyed_pivot` passe par `apply_keyed_pivot_merge` | **non** |
+| Nouvelle stratégie de groupe (`[group.*]`) | `apply_group_overrides` ; `sibling_merge` (ou son ancien nom `keyed_pivot`, #267) passe par `apply_keyed_pivot_merge` | **non** |
 | Nouvel avertissement | une variante de `ConfigWarning`, son message dans `ConfigWarning::to_message`, une ligne au tableau ci-dessous | oui pour le message |
 | Nouvel override de l'IHM | `UserOverride`, `apply_single_user_override`, les boutons de `StrategyScreen` | oui pour les `match` sans cas par défaut |
 | Nouveau champ du snapshot | `SchemaSnapshot`, ses écrivains et ses lecteurs (§ 4) | oui pour les écrivains, **non** pour les lecteurs |
 | Nouvelle version du snapshot | `format_version`, `SUPPORTED_VERSIONS` (les versions que `load` accepte, #133) | **non** |
-| Stratégies désactivables (`--disable-strategy`) | `StrategyName`, `parse_disabled_strategies` ; voir la fiche des stratégies | en partie |
+| Stratégies désactivables (une option `--no-…` chacune, #267) | `StrategyName` (`switch` : le nom de l'option) ; voir la fiche des stratégies | en partie |
 
 Ce que chaque avertissement laisse de côté. Tous sont des avertissements : rien n'arrête l'import.
 
@@ -149,13 +149,13 @@ Ce que chaque avertissement laisse de côté. Tous sont des avertissements : rie
 | `UnknownColumn` | une clé non réservée qui n'est pas une colonne | cette clé |
 | `UnknownType` | une chaîne que `parse_pg_type` ne reconnaît pas (dont `JSONB`), ou une valeur qui n'est pas une chaîne (`age = 5`, une section `[t.columns]`, #131) ; aussi `numbered_pivot` qui n'est pas un booléen (#264) | ce type (la clé `numbered_pivot`) |
 | `UnknownStrategy` | une valeur de `strategy` inconnue, dont `ignore` | la stratégie |
-| `RemovedStrategy` | `strategy = "normalize_dynamic_keys"`, retirée (#200) : la fusion `sibling` automatique fait le même travail | la stratégie |
-| `UnknownGroupStrategy` | `[group.g]` avec une autre stratégie que `keyed_pivot` | le groupe |
+| `RemovedStrategy` | `strategy = "normalize_dynamic_keys"`, retirée (#200) : la fusion `sibling` automatique fait le même travail ; `strategy = "structured_pivot"`, retirée (#267) : elle ne faisait rien, `suffix_columns` applique la grille (qui s'applique toujours) | la stratégie |
+| `UnknownGroupStrategy` | `[group.g]` avec une autre stratégie que `sibling_merge` (ou `keyed_pivot`, son nom avant #267) | le groupe |
 | `GroupMergeFailed` | moins de deux membres trouvés | la fusion |
 | `GroupMemberUnsupported` | un membre qu'une ligne du groupe ne peut pas garder : pas un objet du même parent que les autres, colonnes reconstruites par une stratégie, ou tables enfants à lui (#171) | la fusion (les membres restent des tables séparées) |
 | `InvalidOverride` | `columns` ou `suffix_columns` sur une table dont la stratégie inférée n'est pas `Columns` | l'override |
 | `AlreadyOverridden` | `strategy` ou `suffix_columns` sur une table qui a déjà un autre override (IHM, ou TOML gardé par le snapshot) ; le même override est ignoré sans avertissement (#129) | `strategy` et `suffix_columns` |
-| `ConflictingOverride` | `strategy` (reconnue, autre que `structured_pivot`) avec `suffix_columns` | `strategy` |
+| `ConflictingOverride` | `strategy` (une valeur qui existe encore) avec `suffix_columns` | `strategy` |
 | `BothGrids` | `suffix_columns` et `prefix_columns` dans la même section (#199) | `prefix_columns` |
 | `ArrayColumnOverride` | un type forcé sur une colonne tableau (#84) | ce type |
 | `RootOverride` | `strategy = "pivot"` sur la table racine, qui n'a pas de ligne parente (#172) | la stratégie |
@@ -166,7 +166,7 @@ Ce que chaque avertissement laisse de côté. Tous sont des avertissements : rie
 | `ColumnGroupGeneratedColumn` | une colonne `j2s_…`, ou la colonne de la clé sœur d'une table fusionnée (#238) | ce groupe |
 | `ColumnGroupTooSmall` | moins de colonnes que le minimum | ce groupe |
 | `ColumnGroupNameTaken` | un nom de table déjà pris | ce groupe |
-| `ColumnGroupParentStrategy` | une table ni `Columns`, ni `AutoSplit`, ni `SiblingCollapse` (#238) | les groupes de la table |
+| `ColumnGroupParentStrategy` | une table ni `Columns`, ni `AutoSplit`, ni `SiblingMerge` (#238) | les groupes de la table |
 | `ColumnGroupEmptiesParent` | des groupes qui videraient la table | les groupes de la table |
 | `ColumnGroupTooManyKeys` | groupes automatiques d'une table qui a plus de 2 000 clés au-dessus de `--group-floor` (#238) | les groupes de la table (le split seul la coupe) |
 | `ColumnGroupFusionUnconfirmed` | groupes automatiques (`--group-columns`, case de l'IHM, `"auto"`) d'une table sans signaux de données (pas d'échantillon de la Pass 1, colonnes changées depuis) dont une fusion restait à confirmer (#155) | la fusion (la table est groupée par ses noms seuls) |
@@ -209,7 +209,7 @@ CLI : run_pipeline
                             numérotées confirmées (apply_confirmed_lists, par défaut sauf --no-numbered-pivots, #264 ;
                             jamais une table dont la section a numbered_pivot = false, ou une forme décidée par le
                             TOML), puis les grilles de suffixes confirmées (apply_confirmed_grids → grid_decisions, par défaut sauf
-                            --no-suffix-grids, #243, #249 ; jamais si la grille laisse une table large :
+                            --no-suffix-pivots, #243, #249 ; jamais si la grille laisse une table large :
                             une SchemaConfig de suffix_columns passée à apply_config, sauf les tables dont la section
                             a suffix_columns, prefix_columns, strategy ou ses propres column_groups), puis les groupes
                             automatiques (par défaut sauf --no-group-columns, tables cochées du snapshot,
@@ -250,7 +250,7 @@ IHM : Pass 1 (AnalysisScreen : run_before_split) ou Load (setup.rs : persistence
   la table `AutoSplit` (`InvalidOverride`, test `a_grid_of_the_toml_is_refused_on_a_snapshot_already_split`) ; l'IHM
   l'annonce au chargement (`SchemaState.snapshot_warning`, U5). Depuis #217 U4, l'IHM enregistre la Pass 1 seule
   (`pass1.json`), avant le split : la limite ne touche plus que ces anciens snapshots.
-  Vérifié en `--dry-run` sur les quatre enchaînements. **Limites** : `structured_pivot` / `suffix_columns` et
+  Vérifié en `--dry-run` sur les quatre enchaînements. **Limites** : `suffix_columns` et
   `flatten` ne posent pas `toml_override`. Rejouer les mêmes `suffix_columns` sur un snapshot ne change rien
   (`suffix_columns_already_applied`, #163) ; d'autres suffixes donnent `InvalidOverride`. Un `pivot` posé ensuite sur
   la table d'identité n'a pas été revérifié depuis #163. Rejouer `flatten` semble sans effet
@@ -260,7 +260,7 @@ IHM : Pass 1 (AnalysisScreen : run_before_split) ou Load (setup.rs : persistence
   parent : la Pass 2 descend dans tout enfant présent dans le schéma (`recurse_children`). C'était le cas de l'IHM
   avant #130 (vérifié sur PostgreSQL, `test_ui_jsonb_on_root_does_not_duplicate_children`). L'IHM montre ces tables
   (`absorbed_names`) : badge « merged » dans Strategy, section « Removed with parent » dans Preview.
-- **Un groupe `keyed_pivot` n'est rempli que par les routes de son parent** (#171). `apply_keyed_pivot_merge`
+- **Un groupe `sibling_merge` n'est rempli que par les routes de son parent** (#171). `apply_keyed_pivot_merge`
   remplace les membres par une seule table (chemin `[nom_du_groupe]`, colonne « key », ou `j2s_key` si un membre a déjà un champ « key », comme une fusion `sibling` :
   `key_column_name`, #210) et note dans `child_routes`
   du parent la clé JSON de chaque membre vers cette table : la Pass 2 y écrit une ligne par objet membre, avec sa clé

@@ -21,8 +21,9 @@
 //! - fn `has_nonempty_suffix_columns` — vrai si `suffix_columns` ou `prefix_columns` est un array TOML non vide.
 //! - fn `conflicting_strategy_override` — détecte un conflit `strategy` vs `suffix_columns`
 //!   (#31, `suffix_columns` gagne toujours).
-//! - fn `apply_strategy_override` — applique la clé `strategy` (`pivot`/`jsonb`/`columns`/`structured_pivot`/
-//!   `flatten`/`skip`, ces deux derniers reportés après la boucle).
+//! - fn `apply_strategy_override` — applique la clé `strategy` (`pivot`/`jsonb`/`columns`/`flatten`/`skip`, ces deux
+//!   derniers reportés après la boucle) ; une valeur retirée (`normalize_dynamic_keys`, #200 ; `structured_pivot`,
+//!   #267) donne son avertissement.
 //! - fn `refused_at_root` — vrai si la stratégie demande à la racine une ligne par clé (#172).
 //! - fn `suffix_list_of` — les `suffix_columns` (ou `prefix_columns`, #199) d'une table dans la config, avec leur côté.
 //! - fn `apply_suffix_columns_override` — applique `suffix_columns` : la grille part dans un compagnon `_pivot` (#163).
@@ -31,7 +32,8 @@
 //! - fn `type_map_of` — observations factices tirées des types des colonnes d'un schéma figé (sans tableaux PG ni JSONB).
 //! - fn `apply_column_type_overrides` — applique les overrides de type par colonne.
 //! - fn `override_column_type` — change le type d'une colonne, ou dit pourquoi c'est impossible.
-//! - fn `apply_group_overrides` — applique les groupes de fusion (`[group.*]`, stratégie `keyed_pivot`).
+//! - fn `apply_group_overrides` — applique les groupes de fusion (`[group.*]`, stratégie `sibling_merge`, ou
+//!   `keyed_pivot`, son nom avant #267).
 //! - fn `build_merged_keyed_pivot_schema` — construit le schéma fusionné (colonnes union + clé `key`, ou `j2s_key`, comme une fusion `sibling`).
 //! - fn `apply_keyed_pivot_merge` — fusionne N tables membres en une seule `SiblingMerge`, routée depuis leur parent
 //!   (#171) ; refuse un membre qu'une ligne du groupe ne peut pas garder.

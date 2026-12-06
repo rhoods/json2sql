@@ -99,7 +99,7 @@ Below the buttons: a contextual form section that appears based on the selected 
 - Preview line: `→ Groups rows by [selected_column], creates one sub-table per distinct key.`
 - "Apply Keyed Pivot" button.
 
-**Advanced strategies — read-only notice** (shown when auto-detected strategy is StructuredPivot or MultiKeyedPivot)
+**Advanced strategies — read-only notice** (shown when auto-detected strategy is SuffixPivot or MultiKeyedPivot)
 - Muted italic text: "Auto-detected strategy: Structured Pivot / Multi-Keyed Pivot."
 - Small lock icon + label: "Configurable via CLI only — too complex to parameterize in the UI."
 - A "Reset to Default" button to override the auto-detected strategy with a simpler one.

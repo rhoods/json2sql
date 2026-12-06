@@ -57,9 +57,9 @@ symbols:
   - RegistryConfig
   - WorkerConfig
   - WorkerConfig::into_pass2_config
-  - parse_disabled_strategies
   - StrategyName
   - StrategyName::OPTIONAL
+  - StrategyName::switch
 ---
 
 # CLI et pipeline d'import
@@ -129,7 +129,7 @@ worker (`json2sql-worker/src/pipeline.rs`, un autre que celui de `src/pipeline.r
   `post_process_schema`, ni les rapports de `finalize_pass2` n'y servent. Les défauts des seuils, eux, sont les mêmes
   (`RegistryConfig::DEFAULT_*`, #112). L'IHM a sa carte (#100).
 - **`--schema-input` ignore en silence les options de la Pass 1** (`--text-threshold`, `--workers`,
-  `--disable-strategy`, `--sibling-threshold`…) : `load_or_infer_schema` ne lance pas `run_pass1_workers`. Les seuils
+  `--no-sibling-merge`, `--sibling-threshold`…) : `load_or_infer_schema` ne lance pas `run_pass1_workers`. Les seuils
   du split (`--wide-column-threshold`, `--stable-threshold`), eux, s'appliquent : le split se refait après le
   chargement, d'après les statistiques du snapshot (#200). Le fichier d'entrée reste nécessaire pour la Pass 2.
 - **stdout porte les résultats, stderr la progression.** Sortent sur stdout : le DDL de `--dry-run`, le rapport
@@ -176,9 +176,9 @@ exclusive des modes voisins (`conflicts_with`), choisie dans `main`, une fonctio
 passe par `finalized_schema` (mêmes Pass 1, snapshot et surcharges que l'import) et ne touche pas la base. Écrire le
 résultat sur stdout ou dans le fichier, la progression sur stderr.
 
-**Nouvelle valeur pour `--disable-strategy`.** Les valeurs viennent de `StrategyName::OPTIONAL` et sont lues par
-`parse_disabled_strategies`, mais l'aide de l'option dans `cli.rs` et la ligne de usage.md les recopient à la main :
-les deux sont vérifiés par `tests/guides_consistency.rs`. Le reste est dans
+**Nouvelle stratégie désactivable.** Chacune a son option `--no-…` (#267) : `StrategyName::switch` en donne le nom,
+l'option booléenne est dans `cli.rs` et `main.rs` la traduit en `disabled_strategies` ; sa ligne de usage.md et la
+colonne « Désactivable » de la fiche des stratégies sont vérifiées par `tests/guides_consistency.rs`. Le reste est dans
 [ajouter-une-strategie.md](ajouter-une-strategie.md).
 
 ## 5. Vérifier
@@ -189,7 +189,7 @@ cargo test --lib pipeline
 cargo test --test guides_consistency
 cargo test --lib --bins
 cargo check --workspace --all-targets
-cargo test --features integration-tests --test tc_column_groups --test tc_wide_table --test tc_sibling_collapse
+cargo test --features integration-tests --test tc_column_groups --test tc_wide_table --test tc_sibling_merge
 ```
 
 Les tests `tc_*` appellent `run_pipeline` de bout en bout sur un PostgreSQL lancé dans Docker (testcontainers) : il
