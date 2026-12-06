@@ -52,8 +52,8 @@ fn base_config(root: &str, input: &str) -> PipelineConfig {
         skip_constraints: false,
         tune_wal: false,
         group_columns: false,
-        suffix_pivots: false,
-        numbered_pivots: false,
+        suffix_unpivots: false,
+        numbered_unpivots: false,
     }
 }
 
@@ -156,8 +156,8 @@ async fn test_pipeline_numbered_list_becomes_a_table_of_rows() {
                 db_url: Some(url),
                 pg_schema: schema.clone(),
                 num_workers: workers,
-                numbered_pivots: true,
-                ..base_config("dishes", "numbered_pivots.jsonl")
+                numbered_unpivots: true,
+                ..base_config("dishes", "numbered_unpivots.jsonl")
             };
             let result = run_pipeline(config).await;
             assert!(result.is_ok(), "pipeline should succeed: {result:?}");
@@ -198,8 +198,8 @@ async fn test_pipeline_numbered_list_in_a_child_object() {
         let config = PipelineConfig {
             db_url: Some(url),
             pg_schema: schema.clone(),
-            numbered_pivots: true,
-            ..base_config("dishes", "numbered_pivots_child.jsonl")
+            numbered_unpivots: true,
+            ..base_config("dishes", "numbered_unpivots_child.jsonl")
         };
         let result = run_pipeline(config).await;
         assert!(result.is_ok(), "pipeline should succeed: {result:?}");
@@ -223,9 +223,9 @@ async fn test_pipeline_numbered_list_beside_a_wide_companion() {
         let config = PipelineConfig {
             db_url: Some(url),
             pg_schema: schema.clone(),
-            numbered_pivots: true,
+            numbered_unpivots: true,
             wide_column_threshold: 15,
-            ..base_config("dishes", "numbered_pivots.jsonl")
+            ..base_config("dishes", "numbered_unpivots.jsonl")
         };
         let result = run_pipeline(config).await;
         assert!(result.is_ok(), "pipeline should succeed: {result:?}");
@@ -255,9 +255,9 @@ async fn test_pipeline_numbered_list_beside_column_groups() {
         let config = PipelineConfig {
             db_url: Some(url),
             pg_schema: schema.clone(),
-            numbered_pivots: true,
+            numbered_unpivots: true,
             group_columns: true,
-            ..base_config("dishes", "numbered_pivots_grouped.jsonl")
+            ..base_config("dishes", "numbered_unpivots_grouped.jsonl")
         };
         let result = run_pipeline(config).await;
         assert!(result.is_ok(), "pipeline should succeed: {result:?}");

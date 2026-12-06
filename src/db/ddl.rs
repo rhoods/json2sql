@@ -272,7 +272,7 @@ fn pk_mem_mb(rows: u64, budget_mb: u64, unknown_mb: u64) -> u64 {
 
 /// Rows and bytes (TOAST included) of every table of `pg_schema`, from the catalog. Rows come from
 /// `reltuples`: exact right after `VACUUM`, 0 when unknown. The Pass 1 `row_count` is no substitute:
-/// it counts JSON objects, not the rows an array or a pivot expands into (#68: a table with
+/// it counts JSON objects, not the rows an array or an unpivot expands into (#68: a table with
 /// 53.6 M rows was counted 4.3 M).
 async fn table_sizes(client: &Client, pg_schema: &str) -> Result<HashMap<String, (u64, u64)>> {
     let rows = client

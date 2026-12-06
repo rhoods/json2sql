@@ -21,12 +21,12 @@
 //! - fn `has_nonempty_suffix_columns` — vrai si `suffix_columns` ou `prefix_columns` est un array TOML non vide.
 //! - fn `conflicting_strategy_override` — détecte un conflit `strategy` vs `suffix_columns`
 //!   (#31, `suffix_columns` gagne toujours).
-//! - fn `apply_strategy_override` — applique la clé `strategy` (`pivot`/`jsonb`/`columns`/`flatten`/`skip`, ces deux
+//! - fn `apply_strategy_override` — applique la clé `strategy` (`unpivot`/`jsonb`/`columns`/`flatten`/`skip`, ces deux
 //!   derniers reportés après la boucle) ; une valeur retirée (`normalize_dynamic_keys`, #200 ; `structured_pivot`,
 //!   #267) donne son avertissement.
 //! - fn `refused_at_root` — vrai si la stratégie demande à la racine une ligne par clé (#172).
 //! - fn `suffix_list_of` — les `suffix_columns` (ou `prefix_columns`, #199) d'une table dans la config, avec leur côté.
-//! - fn `apply_suffix_columns_override` — applique `suffix_columns` : la grille part dans un compagnon `_pivot` (#163).
+//! - fn `apply_suffix_columns_override` — applique `suffix_columns` : la grille part dans un compagnon `_unpivot` (#163).
 //! - fn `suffix_columns_already_applied` — vrai si la table est déjà l'identité de ces `suffix_columns` (#129).
 //! - fn `require_columns_strategy` — refuse un override qui suppose une table encore en `Columns`.
 //! - fn `type_map_of` — observations factices tirées des types des colonnes d'un schéma figé (sans tableaux PG ni JSONB).
@@ -47,22 +47,22 @@
 //! - fn `TomlStrategy::user_override` — l'override que la valeur pose sur la table, s'il y en a un.
 //! - fn `already_overridden` — une table qui a déjà un override (IHM, ou TOML gardé par le snapshot) ignore
 //!   `strategy`/`suffix_columns` : sans bruit si c'est le même, avec `AlreadyOverridden` sinon (#129).
-//! - fn `rebuilds_columns` — vrai si les overrides d'une table reconstruisent ou déplacent ses colonnes (`pivot`, `jsonb`, `flatten`, `suffix_columns`).
+//! - fn `rebuilds_columns` — vrai si les overrides d'une table reconstruisent ou déplacent ses colonnes (`unpivot`, `jsonb`, `flatten`, `suffix_columns`).
 //! - fn `apply_overrides_complete` — enchaîne overrides + groupes de fusion + groupes de colonnes + `exclude_absorbed_children`.
 //! - fn `apply_config_file` — lit le TOML et l'applique (`apply_overrides_complete`, puis `reindex_stats`) : le même
 //!   appel pour la CLI et l'IHM (#217).
 //! - fn `apply_config` — applique une `SchemaConfig` déjà lue (overrides puis statistiques des groupes) :
 //!   `apply_config_file`, et l'IHM qui garde son TOML en mémoire (#217).
 //! - struct `SkipCascadeWarning` — table retirée par `Skip` ayant entraîné de vrais enfants en cascade.
-//! - fn `apply_user_overrides` — applique les overrides IHM (`Pivot`/`Jsonb`/`Skip`) après chargement
+//! - fn `apply_user_overrides` — applique les overrides IHM (`Unpivot`/`Jsonb`/`Skip`) après chargement
 //!   d'un snapshot ; `Skip` retire aussi la table `_wide` compagnon d'un `AutoSplit` et tout vrai
 //!   enfant cascadant depuis l'un ou l'autre, à toute profondeur ; retire enfin les tables enfants
 //!   absorbées (`exclude_absorbed_children`), comme le chemin TOML (#130).
 //! - fn `remove_skipped` — retire les tables `Skip`, leurs compagnons `_wide` et vrais enfants, et note leurs clés sur
 //!   les parents restants (#167) : commun au Skip de l'IHM et au `skip` du TOML (217b).
-//! - fn `apply_single_user_override` — dispatch `Pivot`/`Jsonb`/`Columns` pour une seule table.
+//! - fn `apply_single_user_override` — dispatch `Unpivot`/`Jsonb`/`Columns` pour une seule table.
 //! - fn `kept_toml_rebuild` — garde l'override TOML d'un run précédent qui a déjà reconstruit les colonnes,
-//!   contre un `Pivot`/`Columns` de l'IHM (#129).
+//!   contre un `Unpivot`/`Columns` de l'IHM (#129).
 //! - fn `wide_companions_of_skipped` — compagnons `_wide` des tables `AutoSplit` skip-ées.
 //! - fn `close_over_real_children` — fermeture transitive d'un ensemble de tables sur leurs
 //!   vrais enfants (`parent_table`), en une passe (schémas triés topologiquement).
@@ -85,7 +85,7 @@ use crate::error::{J2sError, Result};
 use crate::schema::column_groups::{
     apply_column_groups, dissolve_column_groups, prune_missing_groups, strategy_name,
 };
-use crate::schema::finalizer::apply_suffix_pivot_split;
+use crate::schema::finalizer::apply_suffix_unpivot_split;
 use crate::schema::suffix_detector::{build_suffix_schema_from_list, declared_suffixes};
 use crate::schema::table_schema::{
     ChildKind, ColumnSchema, GridSide, InferredStrategy, KeyShape, SiblingSchema, TableSchema,
@@ -220,7 +220,7 @@ pub enum ConfigWarning {
         column: String,
         type_str: String,
     },
-    /// `strategy` asks the root table for a strategy that writes one row per key (`pivot`):
+    /// `strategy` asks the root table for a strategy that writes one row per key (`unpivot`):
     /// the root has no parent row to tie those rows to, so they could not be traced back to their line (#172).
     RootOverride {
         table: String,
@@ -378,7 +378,7 @@ impl ConfigWarning {
                 format!("schema-config: '{table}' cannot be flattened, {reason}: it stays a table of its own"),
             Self::NumberedList { table, list } => format!(
                 "schema-config: numbered list of '{table}' taken out into '{list}', one row per filled rank \
-                 (--no-numbered-pivots, or numbered_pivot = false in its section, keeps the columns)"
+                 (--no-numbered-unpivots, or numbered_unpivot = false in its section, keeps the columns)"
             ),
         }
     }
@@ -402,7 +402,7 @@ pub fn apply_overrides(
     let mut warnings: Vec<ConfigWarning> = Vec::new();
     let mut deferred_flatten: Vec<DeferredFlatten> = Vec::new();
     let mut deferred_skip: HashMap<String, UserOverride> = HashMap::new();
-    // `suffix_columns` creates a `_pivot` companion: its name must be unique among all tables.
+    // `suffix_columns` creates a `_unpivot` companion: its name must be unique among all tables.
     let mut existing_names: HashSet<String> = schemas.iter().map(|s| s.name.clone()).collect();
     let mut companions: Vec<TableSchema> = Vec::new();
 
@@ -494,7 +494,7 @@ pub fn apply_overrides(
 
 /// Why `table` can not be flattened, if it can not (#170). `apply_flatten` copies its columns into its parent, which
 /// reads them from the object of its key, and removes the table and every table under it: an array of objects, columns
-/// that are not the object's own fields (Pivot, Jsonb…), tables, routes or flattened columns of its own would be lost
+/// that are not the object's own fields (Unpivot, Jsonb…), tables, routes or flattened columns of its own would be lost
 /// without an anomaly.
 fn flatten_refusal(schemas: &[TableSchema], table: &str) -> Option<ConfigWarning> {
     let child = schemas.iter().find(|s| s.name == table)?;
@@ -526,7 +526,7 @@ fn flatten_refusal(schemas: &[TableSchema], table: &str) -> Option<ConfigWarning
 
 /// The keys of a table section that are not column names (#132). `id_column` belonged to the removed
 /// `normalize_dynamic_keys` (#200): an older TOML that still has it is not taken for a column.
-const RESERVED_KEYS: [&str; 8] = [
+const RESERVED_KEYS: [&str; 9] = [
     "strategy",
     "suffix_columns",
     "prefix_columns",
@@ -534,6 +534,8 @@ const RESERVED_KEYS: [&str; 8] = [
     "prefix",
     "max_depth",
     "column_groups",
+    "numbered_unpivot",
+    // `numbered_unpivot` before #267, still read.
     "numbered_pivot",
 ];
 
@@ -541,7 +543,7 @@ const RESERVED_KEYS: [&str; 8] = [
 /// value does not compile until every rule says what it does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TomlStrategy {
-    Pivot,
+    Unpivot,
     Jsonb,
     Columns,
     /// Removed (#267): it did nothing, `suffix_columns` alone applies the grid; kept to give its own warning.
@@ -555,7 +557,7 @@ enum TomlStrategy {
 
 impl TomlStrategy {
     const ALL: [Self; 7] = [
-        Self::Pivot,
+        Self::Unpivot,
         Self::Jsonb,
         Self::Columns,
         Self::StructuredPivot,
@@ -566,7 +568,7 @@ impl TomlStrategy {
 
     const fn name(self) -> &'static str {
         match self {
-            Self::Pivot => "pivot",
+            Self::Unpivot => "unpivot",
             Self::Jsonb => "jsonb",
             Self::Columns => "columns",
             Self::StructuredPivot => "structured_pivot",
@@ -579,6 +581,12 @@ impl TomlStrategy {
     /// The value, whatever its case; an unknown one comes back lowercased, for its warning.
     fn parse(value: &str) -> std::result::Result<Self, String> {
         let value = value.to_lowercase();
+        // `pivot` before #267, still read.
+        let value = if value == "pivot" {
+            "unpivot".to_string()
+        } else {
+            value
+        };
         Self::ALL
             .into_iter()
             .find(|s| s.name() == value)
@@ -596,7 +604,7 @@ impl TomlStrategy {
     /// leave nothing to import.
     const fn refused_on_root(self) -> bool {
         match self {
-            Self::Pivot | Self::Skip => true,
+            Self::Unpivot | Self::Skip => true,
             Self::Jsonb
             | Self::Columns
             | Self::StructuredPivot
@@ -609,7 +617,7 @@ impl TomlStrategy {
     /// back first, or the columns now in the group tables would be missing from the result (#78).
     const fn rebuilds_columns(self) -> bool {
         match self {
-            Self::Pivot | Self::Jsonb | Self::Flatten => true,
+            Self::Unpivot | Self::Jsonb | Self::Flatten => true,
             // the group tables of a skipped table go with it (real children)
             Self::Columns | Self::StructuredPivot | Self::Skip | Self::NormalizeDynamicKeys => {
                 false
@@ -620,7 +628,7 @@ impl TomlStrategy {
     /// Cannot be combined with `suffix_columns`, which always wins (#31).
     const fn conflicts_with_suffix_columns(self) -> bool {
         match self {
-            Self::Pivot | Self::Jsonb | Self::Columns | Self::Flatten | Self::Skip => true,
+            Self::Unpivot | Self::Jsonb | Self::Columns | Self::Flatten | Self::Skip => true,
             Self::StructuredPivot | Self::NormalizeDynamicKeys => false,
         }
     }
@@ -628,7 +636,7 @@ impl TomlStrategy {
     /// The override this value records on the table, when it records one.
     const fn user_override(self) -> Option<UserOverride> {
         match self {
-            Self::Pivot => Some(UserOverride::Pivot),
+            Self::Unpivot => Some(UserOverride::Unpivot),
             Self::Jsonb => Some(UserOverride::Jsonb),
             Self::Columns => Some(UserOverride::Columns),
             Self::Skip => Some(UserOverride::Skip),
@@ -741,12 +749,12 @@ fn apply_strategy_override(
         }
     };
     match strategy {
-        TomlStrategy::Pivot => {
+        TomlStrategy::Unpivot => {
             let original = schema.inferred_strategy.clone();
-            eprintln!("  Override strategy: {table_name} → Pivot");
-            apply_wide_strategy_columns(schema, InferredStrategy::Pivot);
+            eprintln!("  Override strategy: {table_name} → Unpivot");
+            apply_wide_strategy_columns(schema, InferredStrategy::Unpivot);
             schema.inferred_strategy = original;
-            schema.set_toml_override(Some(UserOverride::Pivot));
+            schema.set_toml_override(Some(UserOverride::Unpivot));
         }
         TomlStrategy::Jsonb => {
             let original = schema.inferred_strategy.clone();
@@ -817,7 +825,7 @@ fn suffix_list_of(col_overrides: &HashMap<String, toml::Value>) -> Option<(Vec<S
         .or_else(|| list_of("prefix_columns").map(|l| (l, GridSide::Prefix)))
 }
 
-/// Moves the suffix grid of `schema` to a `_pivot` companion, returned to be added to the
+/// Moves the suffix grid of `schema` to a `_unpivot` companion, returned to be added to the
 /// schemas, as the wide-table detection does (#163).
 fn apply_suffix_columns_override(
     schema: &mut TableSchema,
@@ -834,20 +842,20 @@ fn apply_suffix_columns_override(
                 table: table_name.to_string(),
             }
         });
-    if let Some(warning) = require_columns_strategy(schema, table_name, "suffix_pivot") {
+    if let Some(warning) = require_columns_strategy(schema, table_name, "suffix_unpivot") {
         return (vec![warning], None);
     }
     let (suffix_schema, grid) =
         build_suffix_schema_from_list(&suffix_list, side, &type_map_of(schema));
-    eprintln!("  Override strategy: {table_name} → SuffixPivot ({side:?}: {suffix_list:?})");
+    eprintln!("  Override strategy: {table_name} → SuffixUnpivot ({side:?}: {suffix_list:?})");
     let stable = crate::schema::registry::RegistryConfig::default().stable_threshold;
-    let companion = apply_suffix_pivot_split(schema, suffix_schema, grid, stable, existing_names);
+    let companion = apply_suffix_unpivot_split(schema, suffix_schema, grid, stable, existing_names);
     (both.into_iter().collect(), Some(companion))
 }
 
 /// #129: `table_name` is already the identity table of these `suffix_columns` (a snapshot saved
 /// after the override, loaded with the same TOML): its `AutoSplit` companion is a
-/// `SuffixPivot` with the same suffixes.
+/// `SuffixUnpivot` with the same suffixes.
 fn suffix_columns_already_applied(
     schemas: &[TableSchema],
     table_name: &str,
@@ -872,13 +880,13 @@ fn suffix_columns_already_applied(
         .iter()
         .find(|s| &s.name == wide_table_name)
         .is_some_and(|c| {
-            matches!(&c.inferred_strategy, InferredStrategy::SuffixPivot(ss)
+            matches!(&c.inferred_strategy, InferredStrategy::SuffixUnpivot(ss)
             if ss.side == side && ss.suffix_cols.iter().map(|sc| &sc.suffix).eq(wanted.iter()))
         })
 }
 
 /// Same compatibility guard for the `columns` strategy and `suffix_columns`: once a table is
-/// no longer Columns (SiblingMerge/AutoSplit/Pivot via cascade/wide-table detection), its
+/// no longer Columns (SiblingMerge/AutoSplit/Unpivot via cascade/wide-table detection), its
 /// column names are gone and the override can't be applied safely — reject rather than
 /// silently overwrite (#31).
 fn require_columns_strategy(
@@ -932,8 +940,10 @@ fn apply_column_type_overrides(
     let mut warnings = Vec::new();
     for (col_name, value) in col_overrides {
         if RESERVED_KEYS.contains(&col_name.as_str()) {
-            // `numbered_pivot` is read as a boolean only (#264): said, so that `"false"` does not do nothing unseen
-            if col_name == "numbered_pivot" && !value.is_bool() {
+            // `numbered_unpivot` is read as a boolean only (#264): said, so that `"false"` does not do nothing unseen
+            if matches!(col_name.as_str(), "numbered_unpivot" | "numbered_pivot")
+                && !value.is_bool()
+            {
                 warnings.push(ConfigWarning::UnknownType {
                     table: table_name.to_string(),
                     column: col_name.clone(),
@@ -1015,7 +1025,7 @@ pub fn apply_group_overrides(
 
 /// Apply all config overrides in sequence, then re-run child exclusion.
 ///
-/// Strategy overrides may change a parent table from `Columns` to `Jsonb`/`Pivot`, which
+/// Strategy overrides may change a parent table from `Columns` to `Jsonb`/`Unpivot`, which
 /// means its former child tables would receive no data. `exclude_absorbed_children` removes
 /// them so Pass 2 never tries to insert into non-existent tables.
 pub fn apply_overrides_complete(
@@ -1141,7 +1151,7 @@ fn apply_keyed_pivot_merge(
         schemas.remove(i);
     }
     // Le parent route la clé JSON de chaque membre vers le groupe : la Pass 2 y écrit une ligne de cette clé (#171).
-    // Un parent qui absorbe ses enfants (Jsonb, Pivot…) garde leurs données : sans route, le groupe part avec eux.
+    // Un parent qui absorbe ses enfants (Jsonb, Unpivot…) garde leurs données : sans route, le groupe part avec eux.
     if let Some(p) = schemas
         .iter_mut()
         .find(|s| Some(&s.name) == parent.as_ref() && !s.absorbs_children())
@@ -1168,12 +1178,12 @@ pub struct SkipCascadeWarning {
     pub cascaded_children: Vec<String>,
 }
 
-/// Apply IHM strategy overrides (`Pivot | Jsonb | Skip`) to a mutable schema slice.
+/// Apply IHM strategy overrides (`Unpivot | Jsonb | Skip`) to a mutable schema slice.
 ///
 /// Called by the CLI after loading a snapshot that includes `strategy_overrides`.
 /// `Skip` removes the table — and if it had `AutoSplit`, also removes the companion
 /// `_wide` table, along with any real children cascading transitively from either
-/// (see [`SkipCascadeWarning`]). `Pivot` and `Jsonb` rebuild the columns and set `ui_override`
+/// (see [`SkipCascadeWarning`]). `Unpivot` and `Jsonb` rebuild the columns and set `ui_override`
 /// (`inferred_strategy` is left as it was); the child tables they absorb are then removed, as the
 /// TOML path does in [`apply_overrides_complete`] (#130).
 pub fn apply_user_overrides(
@@ -1184,14 +1194,14 @@ pub fn apply_user_overrides(
         let is_root = schemas
             .iter()
             .any(|s| &s.name == table_name && s.parent_table.is_none());
-        if is_root && matches!(ov, UserOverride::Pivot) {
+        if is_root && matches!(ov, UserOverride::Unpivot) {
             // No parent row to tie one row per key to: they could not be traced back to their line (#172).
             eprintln!(
-                "WARNING: '{table_name}' is the root table, the IHM Pivot override is ignored"
+                "WARNING: '{table_name}' is the root table, the IHM Unpivot override is ignored"
             );
             continue;
         }
-        if matches!(ov, UserOverride::Pivot | UserOverride::Jsonb) {
+        if matches!(ov, UserOverride::Unpivot | UserOverride::Jsonb) {
             dissolve_column_groups(schemas, table_name);
         }
         if let Some(s) = schemas.iter_mut().find(|s| &s.name == table_name) {
@@ -1218,7 +1228,7 @@ fn remove_skipped(
     warnings
 }
 
-/// Mutate a single schema in place for the `Pivot`/`Jsonb`/`Columns` branches of
+/// Mutate a single schema in place for the `Unpivot`/`Jsonb`/`Columns` branches of
 /// `apply_user_overrides`. `Skip` and the remaining variants are no-ops here — `Skip` is
 /// handled separately by [`compute_skip_cascade`].
 fn apply_single_user_override(s: &mut TableSchema, ov: &UserOverride) {
@@ -1227,9 +1237,9 @@ fn apply_single_user_override(s: &mut TableSchema, ov: &UserOverride) {
     }
 
     match ov {
-        UserOverride::Pivot | UserOverride::Jsonb => {
-            let strategy = if matches!(ov, UserOverride::Pivot) {
-                InferredStrategy::Pivot
+        UserOverride::Unpivot | UserOverride::Jsonb => {
+            let strategy = if matches!(ov, UserOverride::Unpivot) {
+                InferredStrategy::Unpivot
             } else {
                 InferredStrategy::Jsonb
             };
@@ -1253,17 +1263,17 @@ fn apply_single_user_override(s: &mut TableSchema, ov: &UserOverride) {
 /// #129: true when a TOML override of an earlier run (kept by the snapshot) already rebuilt the columns of `s`, and
 /// `ov` is then fully handled here.
 fn kept_toml_rebuild(s: &mut TableSchema, ov: &UserOverride) -> bool {
-    // The same override keeps the columns; Jsonb rebuilds them right from any columns; Pivot or Columns would read
+    // The same override keeps the columns; Jsonb rebuilds them right from any columns; Unpivot or Columns would read
     // key/value or data as the table's own columns, so the TOML one stays (`load` may have set `ui_override`: cleared).
     let rebuilt_by_toml = s
         .toml_override()
-        .filter(|t| matches!(t, UserOverride::Pivot | UserOverride::Jsonb));
+        .filter(|t| matches!(t, UserOverride::Unpivot | UserOverride::Jsonb));
     if let Some(toml) = rebuilt_by_toml.cloned() {
         if &toml == ov {
             s.set_ui_override(Some(ov.clone()));
             return true;
         }
-        if matches!(ov, UserOverride::Pivot | UserOverride::Columns) {
+        if matches!(ov, UserOverride::Unpivot | UserOverride::Columns) {
             eprintln!(
                 "WARNING: '{}': the TOML {toml:?} override already rebuilt its columns, the IHM {ov:?} override is ignored",
                 s.name
@@ -1514,21 +1524,25 @@ mod tests {
         assert_eq!(schemas[0].columns[0].pg_type, PgType::Text);
     }
 
-    /// #264: `numbered_pivot` is read as a boolean only; `"false"` is said, not silently taken for "on".
+    /// #264: `numbered_unpivot` is read as a boolean only; `"false"` is said, not silently taken for "on".
     #[test]
-    fn a_numbered_pivots_key_that_is_not_a_boolean_is_reported() {
+    fn a_numbered_unpivots_key_that_is_not_a_boolean_is_reported() {
         let mut schemas = vec![TableSchema::new(
             "items".to_string(),
             vec!["items".to_string()],
             0,
         )];
-        let config: SchemaConfig = toml::from_str("[items]\nnumbered_pivot = \"false\"\n").unwrap();
-        let warnings = apply_overrides(&mut schemas, &config).unwrap();
-        assert!(
-            matches!(&warnings[..], [ConfigWarning::UnknownType { column, .. }] if column == "numbered_pivot"),
-            "{warnings:?}"
-        );
-        let config: SchemaConfig = toml::from_str("[items]\nnumbered_pivot = false\n").unwrap();
+        // `numbered_pivot` before #267, still read: the same check.
+        for key in ["numbered_unpivot", "numbered_pivot"] {
+            let config: SchemaConfig =
+                toml::from_str(&format!("[items]\n{key} = \"false\"\n")).unwrap();
+            let warnings = apply_overrides(&mut schemas, &config).unwrap();
+            assert!(
+                matches!(&warnings[..], [ConfigWarning::UnknownType { column, .. }] if column == key),
+                "{key}: {warnings:?}"
+            );
+        }
+        let config: SchemaConfig = toml::from_str("[items]\nnumbered_unpivot = false\n").unwrap();
         let warnings = apply_overrides(&mut schemas, &config).unwrap();
         assert_eq!(warnings, []);
     }
@@ -1905,8 +1919,8 @@ mod tests {
     fn toml_columns_on_pivot_table_returns_invalid_override_warning() {
         use crate::schema::wide_strategies::apply_wide_strategy_columns;
         let mut schemas = vec![simple_table("metrics")];
-        apply_wide_strategy_columns(&mut schemas[0], InferredStrategy::Pivot);
-        schemas[0].inferred_strategy = InferredStrategy::Pivot;
+        apply_wide_strategy_columns(&mut schemas[0], InferredStrategy::Unpivot);
+        schemas[0].inferred_strategy = InferredStrategy::Unpivot;
         let mut tables = HashMap::new();
         tables.insert("metrics".to_string(), toml_strategy("columns"));
         let config = SchemaConfig {
@@ -1926,7 +1940,7 @@ mod tests {
         );
         assert_eq!(
             schemas[0].inferred_strategy,
-            InferredStrategy::Pivot,
+            InferredStrategy::Unpivot,
             "inferred_strategy must be unchanged"
         );
     }
@@ -1956,7 +1970,7 @@ mod tests {
         let mut schemas = vec![child_table("tags")];
         schemas[0].inferred_strategy = InferredStrategy::Columns;
         let mut tables = HashMap::new();
-        tables.insert("tags".to_string(), toml_strategy("pivot"));
+        tables.insert("tags".to_string(), toml_strategy("unpivot"));
         let config = SchemaConfig {
             snapshot: None,
             tables,
@@ -1968,8 +1982,8 @@ mod tests {
             InferredStrategy::Columns,
             "inferred_strategy must not be mutated"
         );
-        assert_eq!(schemas[0].toml_override(), Some(&UserOverride::Pivot));
-        assert_eq!(*schemas[0].effective_strategy(), InferredStrategy::Pivot);
+        assert_eq!(schemas[0].toml_override(), Some(&UserOverride::Unpivot));
+        assert_eq!(*schemas[0].effective_strategy(), InferredStrategy::Unpivot);
     }
 
     #[test]
@@ -2014,7 +2028,7 @@ mod tests {
         let mut tables = HashMap::new();
         tables.insert(
             "nutrients".to_string(),
-            cols_with_strategy_and_suffix("pivot"),
+            cols_with_strategy_and_suffix("unpivot"),
         );
         let config = SchemaConfig {
             snapshot: None,
@@ -2028,7 +2042,7 @@ mod tests {
             warnings,
             vec![ConfigWarning::ConflictingOverride {
                 table: "nutrients".to_string(),
-                ignored_strategy: "pivot".to_string(),
+                ignored_strategy: "unpivot".to_string(),
             }]
         );
         assert_eq!(
@@ -2043,7 +2057,7 @@ mod tests {
     }
 
     #[test]
-    fn toml_suffix_pivot_strategy_is_removed_and_the_grid_still_applies() {
+    fn toml_suffix_unpivot_strategy_is_removed_and_the_grid_still_applies() {
         let mut schemas = vec![simple_table("nutrients")];
         let mut tables = HashMap::new();
         // Mixed case must match the .to_lowercase() comparison used by apply_strategy_override.
@@ -2128,14 +2142,26 @@ mod tests {
     }
 
     #[test]
+    fn the_strategy_pivot_is_still_read_as_unpivot() {
+        // `pivot` before #267, as in the TOML files written then.
+        for value in ["pivot", "Pivot", "unpivot"] {
+            assert_eq!(
+                TomlStrategy::parse(value),
+                Ok(TomlStrategy::Unpivot),
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
     fn config_warning_conflicting_override_to_message() {
         let w = ConfigWarning::ConflictingOverride {
             table: "nutrients".to_string(),
-            ignored_strategy: "pivot".to_string(),
+            ignored_strategy: "unpivot".to_string(),
         };
         let msg = w.to_message();
         assert!(msg.contains("nutrients"));
-        assert!(msg.contains("pivot"));
+        assert!(msg.contains("unpivot"));
         assert!(msg.contains("suffix_columns"));
     }
 
@@ -2232,7 +2258,7 @@ mod tests {
         assert!(schemas.iter().any(|s| s.name == "root_a"));
     }
 
-    // --- #163: suffix_columns moves only the grid to a `_pivot` companion ---
+    // --- #163: suffix_columns moves only the grid to a `_unpivot` companion ---
 
     /// `nutrients`: the grid `fat`/`salt`/`sugars` × (`_100g`, `_unit`), plus `brand` and the
     /// array `tags`; `bare` adds the bare `fat`, `salt`, `sugars` keys.
@@ -2326,12 +2352,12 @@ mod tests {
         assert_eq!(data_names(&schemas[0]), ["brand"]);
         let pivot = schemas
             .iter()
-            .find(|s| s.name == "nutrients_pivot")
+            .find(|s| s.name == "nutrients_unpivot")
             .expect("companion");
         assert_eq!(data_names(pivot), ["name", "min", "max"]);
         assert!(matches!(
             &pivot.inferred_strategy,
-            InferredStrategy::SuffixPivot(ss) if ss.side == GridSide::Prefix
+            InferredStrategy::SuffixUnpivot(ss) if ss.side == GridSide::Prefix
         ));
         // Applied again on its own result (a snapshot reloaded with the same TOML, #129): nothing moves.
         let again = apply_overrides(&mut schemas, &config).unwrap();
@@ -2355,7 +2381,7 @@ mod tests {
         );
         let pivot = schemas
             .iter()
-            .find(|s| s.name == "nutrients_pivot")
+            .find(|s| s.name == "nutrients_unpivot")
             .expect("companion");
         assert_eq!(data_names(pivot), ["name", "value", "_100g", "unit"]);
     }
@@ -2379,16 +2405,16 @@ mod tests {
                 identity.inferred_strategy
             );
         };
-        assert_eq!(wide_table_name, "nutrients_pivot");
+        assert_eq!(wide_table_name, "nutrients_unpivot");
         assert_eq!(medium_keys.len(), 9);
 
         let pivot = schemas
             .iter()
-            .find(|s| s.name == "nutrients_pivot")
+            .find(|s| s.name == "nutrients_unpivot")
             .expect("companion");
         assert!(matches!(
             pivot.inferred_strategy,
-            InferredStrategy::SuffixPivot(_)
+            InferredStrategy::SuffixUnpivot(_)
         ));
         assert_eq!(pivot.parent_table.as_deref(), Some("nutrients"));
         assert_eq!(data_names(pivot), ["name", "value", "_100g", "unit"]);
@@ -2411,7 +2437,7 @@ mod tests {
         apply_overrides(&mut schemas, &suffix_config(&["_100g", "_unit"])).unwrap();
         let pivot = schemas
             .iter()
-            .find(|s| s.name == "nutrients_pivot")
+            .find(|s| s.name == "nutrients_unpivot")
             .expect("companion");
         assert_eq!(data_names(pivot), ["name", "_100g", "unit"]);
     }
@@ -2483,11 +2509,11 @@ mod tests {
 
     // --- Guard 2: suffix_columns requires inferred_strategy == Columns (#31) ---
 
-    /// True when `suffix_columns` gave `table` its structured `_pivot` companion (#163).
+    /// True when `suffix_columns` gave `table` its structured `_unpivot` companion (#163).
     fn has_structured_companion(schemas: &[TableSchema], table: &str) -> bool {
-        let companion = format!("{table}_pivot");
+        let companion = format!("{table}_unpivot");
         schemas.iter().any(|s| {
-            s.name == companion && matches!(s.inferred_strategy, InferredStrategy::SuffixPivot(_))
+            s.name == companion && matches!(s.inferred_strategy, InferredStrategy::SuffixUnpivot(_))
         })
     }
 
@@ -2504,8 +2530,8 @@ mod tests {
     fn toml_suffix_columns_on_pivot_table_returns_invalid_override_warning() {
         use crate::schema::wide_strategies::apply_wide_strategy_columns;
         let mut schemas = vec![simple_table("metrics")];
-        apply_wide_strategy_columns(&mut schemas[0], InferredStrategy::Pivot);
-        schemas[0].inferred_strategy = InferredStrategy::Pivot;
+        apply_wide_strategy_columns(&mut schemas[0], InferredStrategy::Unpivot);
+        schemas[0].inferred_strategy = InferredStrategy::Unpivot;
         let column_names_before: Vec<String> =
             schemas[0].columns.iter().map(|c| c.name.clone()).collect();
         let mut tables = HashMap::new();
@@ -2521,11 +2547,11 @@ mod tests {
         assert_eq!(warnings.len(), 1);
         assert!(matches!(&warnings[0],
             ConfigWarning::InvalidOverride { table, from_strategy, to_strategy }
-            if table == "metrics" && from_strategy == "Pivot" && to_strategy == "suffix_pivot"
+            if table == "metrics" && from_strategy == "Unpivot" && to_strategy == "suffix_unpivot"
         ));
         assert_eq!(
             schemas[0].inferred_strategy,
-            InferredStrategy::Pivot,
+            InferredStrategy::Unpivot,
             "strategy must be unchanged"
         );
         let column_names_after: Vec<String> =
@@ -2563,14 +2589,14 @@ mod tests {
         // surface, and the table keeps its original (non-Columns) layout untouched.
         use crate::schema::wide_strategies::apply_wide_strategy_columns;
         let mut schemas = vec![simple_table("metrics")];
-        apply_wide_strategy_columns(&mut schemas[0], InferredStrategy::Pivot);
-        schemas[0].inferred_strategy = InferredStrategy::Pivot;
+        apply_wide_strategy_columns(&mut schemas[0], InferredStrategy::Unpivot);
+        schemas[0].inferred_strategy = InferredStrategy::Unpivot;
         let column_names_before: Vec<String> =
             schemas[0].columns.iter().map(|c| c.name.clone()).collect();
         let mut tables = HashMap::new();
         tables.insert(
             "metrics".to_string(),
-            cols_with_strategy_and_suffix("pivot"),
+            cols_with_strategy_and_suffix("unpivot"),
         );
         let config = SchemaConfig {
             snapshot: None,
@@ -2585,18 +2611,18 @@ mod tests {
             vec![
                 ConfigWarning::ConflictingOverride {
                     table: "metrics".to_string(),
-                    ignored_strategy: "pivot".to_string()
+                    ignored_strategy: "unpivot".to_string()
                 },
                 ConfigWarning::InvalidOverride {
                     table: "metrics".to_string(),
-                    from_strategy: "Pivot".to_string(),
-                    to_strategy: "suffix_pivot".to_string(),
+                    from_strategy: "Unpivot".to_string(),
+                    to_strategy: "suffix_unpivot".to_string(),
                 },
             ]
         );
         assert_eq!(
             schemas[0].inferred_strategy,
-            InferredStrategy::Pivot,
+            InferredStrategy::Unpivot,
             "table keeps its original layout"
         );
         let column_names_after: Vec<String> =
@@ -2766,7 +2792,7 @@ mod tests {
         let cases: [fn(&mut Vec<TableSchema>); 4] = [
             |s| s[2].child_kind = Some(ChildKind::ObjectArray),
             |s| s[2].parent_table = Some("other".to_string()),
-            |s| s[2].inferred_strategy = InferredStrategy::Pivot,
+            |s| s[2].inferred_strategy = InferredStrategy::Unpivot,
             |s| {
                 let mut c = simple_table("root_b_c");
                 c.parent_table = Some("root_b".to_string());
@@ -2808,12 +2834,12 @@ mod tests {
     fn config_warning_invalid_override_to_message() {
         let w = ConfigWarning::InvalidOverride {
             table: "metrics".to_string(),
-            from_strategy: "Pivot".to_string(),
+            from_strategy: "Unpivot".to_string(),
             to_strategy: "columns".to_string(),
         };
         let msg = w.to_message();
         assert!(msg.contains("metrics"));
-        assert!(msg.contains("Pivot"));
+        assert!(msg.contains("Unpivot"));
         assert!(msg.contains("columns"));
     }
 
@@ -2978,14 +3004,14 @@ mod tests {
     #[test]
     fn column_groups_of_a_table_that_the_config_turns_into_a_pivot_are_ignored() {
         let mut schemas = vec![splittable("items")];
-        let text = "[items]\nstrategy = \"pivot\"\n[items.column_groups]\nalpha = [\"x1\", \"x2\", \"x3\"]\n";
+        let text = "[items]\nstrategy = \"unpivot\"\n[items.column_groups]\nalpha = [\"x1\", \"x2\", \"x3\"]\n";
         let config: SchemaConfig = toml::from_str(text).unwrap();
         let warnings = apply_overrides_complete(&mut schemas, &config).unwrap();
         assert_eq!(
             warnings,
             [ConfigWarning::ColumnGroupParentStrategy {
                 table: "items".to_string(),
-                strategy: "Pivot".to_string()
+                strategy: "Unpivot".to_string()
             }]
         );
         assert!(schemas.iter().all(|s| s.column_groups.is_empty()));
@@ -3037,7 +3063,7 @@ mod tests {
     fn a_strategy_that_rebuilds_the_columns_of_a_split_table_sees_the_columns_that_were_moved() {
         // `suffix_columns` too dissolves the groups first; it is checked on its own below (#163).
         let mut schemas = split_items_with_a_text_column_in_a_group();
-        let config: SchemaConfig = toml::from_str("[items]\nstrategy = \"pivot\"\n").unwrap();
+        let config: SchemaConfig = toml::from_str("[items]\nstrategy = \"unpivot\"\n").unwrap();
         apply_overrides_complete(&mut schemas, &config).unwrap();
         assert_eq!(
             schemas.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
@@ -3050,7 +3076,7 @@ mod tests {
             "widened over the moved text column"
         );
         let mut schemas = split_items_with_a_text_column_in_a_group();
-        let pivot = HashMap::from([("items".to_string(), UserOverride::Pivot)]);
+        let pivot = HashMap::from([("items".to_string(), UserOverride::Unpivot)]);
         apply_user_overrides(&mut schemas, &pivot);
         assert_eq!(
             type_of(&schemas[0], "value"),
@@ -3068,7 +3094,7 @@ mod tests {
         apply_overrides_complete(&mut schemas, &config).unwrap();
         assert_eq!(
             schemas.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
-            ["items", "items_pivot"]
+            ["items", "items_unpivot"]
         );
         assert!(
             schemas[0].column_groups.is_empty(),
@@ -3178,9 +3204,9 @@ mod tests {
             ["items_alpha"],
             "a skipped group leaves the list"
         );
-        let pivot = HashMap::from([("items".to_string(), UserOverride::Pivot)]);
+        let pivot = HashMap::from([("items".to_string(), UserOverride::Unpivot)]);
         apply_user_overrides(&mut schemas, &pivot);
-        assert_eq!(schemas.len(), 1, "a Pivot parent has no group tables");
+        assert_eq!(schemas.len(), 1, "a Unpivot parent has no group tables");
         assert_eq!(schemas[0].column_groups.len(), 0);
     }
 
@@ -3442,7 +3468,7 @@ mod tests {
 
     // --- #129: an override is applied once; a second one never rebuilds the rebuilt columns ---
 
-    /// `addr`: two VARCHAR(2) data columns, so a first Pivot gives `value VARCHAR(2)`.
+    /// `addr`: two VARCHAR(2) data columns, so a first Unpivot gives `value VARCHAR(2)`.
     fn addr_table() -> TableSchema {
         let mut t = child_table("addr");
         for name in ["city", "zip"] {
@@ -3472,7 +3498,7 @@ mod tests {
         let mut schemas = vec![root_with_a_column()];
         apply_user_overrides(
             &mut schemas,
-            &HashMap::from([("root".to_string(), UserOverride::Pivot)]),
+            &HashMap::from([("root".to_string(), UserOverride::Unpivot)]),
         );
         assert_eq!(schemas[0].ui_override(), None);
         assert_eq!(
@@ -3486,12 +3512,12 @@ mod tests {
     fn a_toml_strategy_of_one_row_per_key_on_the_root_is_ignored_with_a_warning() {
         let mut schemas = vec![root_with_a_column()];
         let warnings =
-            apply_overrides(&mut schemas, &toml_config("root", toml_strategy("pivot"))).unwrap();
+            apply_overrides(&mut schemas, &toml_config("root", toml_strategy("unpivot"))).unwrap();
         assert_eq!(
             warnings,
             vec![ConfigWarning::RootOverride {
                 table: "root".to_string(),
-                strategy: "pivot".to_string(),
+                strategy: "unpivot".to_string(),
             }]
         );
         assert_eq!(schemas[0].toml_override(), None);
@@ -3556,7 +3582,7 @@ mod tests {
 
     #[test]
     fn toml_pivot_reapplied_on_snapshot_is_a_no_op() {
-        let config = toml_config("addr", toml_strategy("pivot"));
+        let config = toml_config("addr", toml_strategy("unpivot"));
         let mut schemas = vec![addr_table()];
         apply_overrides(&mut schemas, &config).unwrap();
         let first = data_columns_of(&schemas[0]);
@@ -3567,13 +3593,13 @@ mod tests {
 
         assert!(warnings.is_empty(), "same TOML again: {warnings:?}");
         assert_eq!(data_columns_of(&schemas[0]), first);
-        assert_eq!(*schemas[0].effective_strategy(), InferredStrategy::Pivot);
+        assert_eq!(*schemas[0].effective_strategy(), InferredStrategy::Unpivot);
     }
 
     #[test]
     fn toml_suffix_columns_on_toml_pivoted_table_warns() {
         let mut schemas = vec![addr_table()];
-        apply_overrides(&mut schemas, &toml_config("addr", toml_strategy("pivot"))).unwrap();
+        apply_overrides(&mut schemas, &toml_config("addr", toml_strategy("unpivot"))).unwrap();
         let pivoted = data_columns_of(&schemas[0]);
 
         let mut schemas = snapshot_round_trip(&schemas);
@@ -3585,7 +3611,7 @@ mod tests {
 
         assert!(is_already_overridden(&warnings), "{warnings:?}");
         assert_eq!(data_columns_of(&schemas[0]), pivoted);
-        assert_eq!(*schemas[0].effective_strategy(), InferredStrategy::Pivot);
+        assert_eq!(*schemas[0].effective_strategy(), InferredStrategy::Unpivot);
     }
 
     #[test]
@@ -3597,7 +3623,7 @@ mod tests {
         );
 
         let warnings =
-            apply_overrides(&mut schemas, &toml_config("addr", toml_strategy("pivot"))).unwrap();
+            apply_overrides(&mut schemas, &toml_config("addr", toml_strategy("unpivot"))).unwrap();
 
         assert!(is_already_overridden(&warnings), "{warnings:?}");
         assert_eq!(
@@ -3611,7 +3637,7 @@ mod tests {
     /// already copied that choice into `ui_override`.
     fn toml_pivoted_then_ui(ov: UserOverride) -> TableSchema {
         let mut schemas = vec![addr_table()];
-        apply_overrides(&mut schemas, &toml_config("addr", toml_strategy("pivot"))).unwrap();
+        apply_overrides(&mut schemas, &toml_config("addr", toml_strategy("unpivot"))).unwrap();
         let mut schemas = snapshot_round_trip(&schemas);
         schemas[0].set_ui_override(Some(ov.clone()));
         apply_user_overrides(&mut schemas, &HashMap::from([("addr".to_string(), ov)]));
@@ -3622,17 +3648,17 @@ mod tests {
     fn ui_columns_on_toml_pivoted_table_is_refused() {
         let t = toml_pivoted_then_ui(UserOverride::Columns);
         assert_eq!(t.ui_override(), None);
-        assert_eq!(*t.effective_strategy(), InferredStrategy::Pivot);
+        assert_eq!(*t.effective_strategy(), InferredStrategy::Unpivot);
     }
 
     #[test]
     fn ui_pivot_on_toml_pivoted_table_keeps_columns() {
-        let t = toml_pivoted_then_ui(UserOverride::Pivot);
+        let t = toml_pivoted_then_ui(UserOverride::Unpivot);
         assert_eq!(
             data_columns_of(&t)[1],
             ("value".to_string(), PgType::VarChar(2))
         );
-        assert_eq!(*t.effective_strategy(), InferredStrategy::Pivot);
+        assert_eq!(*t.effective_strategy(), InferredStrategy::Unpivot);
     }
 
     #[test]
@@ -3645,10 +3671,10 @@ mod tests {
         assert_eq!(*t.effective_strategy(), InferredStrategy::Jsonb);
     }
 
-    /// #130: like the TOML path, an IHM Jsonb/Pivot parent absorbs its children, at any depth.
+    /// #130: like the TOML path, an IHM Jsonb/Unpivot parent absorbs its children, at any depth.
     #[test]
     fn apply_user_overrides_jsonb_or_pivot_excludes_absorbed_children() {
-        for ov in [UserOverride::Jsonb, UserOverride::Pivot] {
+        for ov in [UserOverride::Jsonb, UserOverride::Unpivot] {
             let mut root = simple_table("root");
             root.parent_table = Some("doc".to_string());
             let mut addr = simple_table("root_addr");
@@ -3674,12 +3700,12 @@ mod tests {
     fn apply_user_overrides_pivot_sets_ui_override_and_preserves_inferred() {
         let mut schemas = vec![child_table("tags")];
         let mut overrides = HashMap::new();
-        overrides.insert("tags".to_string(), UserOverride::Pivot);
+        overrides.insert("tags".to_string(), UserOverride::Unpivot);
         apply_user_overrides(&mut schemas, &overrides);
         assert_eq!(schemas.len(), 1);
         assert_eq!(
             schemas[0].ui_override(),
-            Some(&UserOverride::Pivot),
+            Some(&UserOverride::Unpivot),
             "ui_override must be set"
         );
         assert_eq!(
@@ -3687,15 +3713,15 @@ mod tests {
             InferredStrategy::Columns,
             "inferred_strategy must not be mutated"
         );
-        assert_eq!(*schemas[0].effective_strategy(), InferredStrategy::Pivot);
+        assert_eq!(*schemas[0].effective_strategy(), InferredStrategy::Unpivot);
         // Column layout must have been restructured (EAV: key + value)
         assert!(
             schemas[0].columns.iter().any(|c| c.name == "key"),
-            "Pivot layout: key column expected"
+            "Unpivot layout: key column expected"
         );
         assert!(
             schemas[0].columns.iter().any(|c| c.name == "value"),
-            "Pivot layout: value column expected"
+            "Unpivot layout: value column expected"
         );
     }
 
@@ -3727,7 +3753,7 @@ mod tests {
         let mut schemas = vec![simple_table("tags")];
         schemas[0].set_ui_override(Some(UserOverride::Jsonb)); // already set from snapshot
         let mut overrides = HashMap::new();
-        overrides.insert("tags".to_string(), UserOverride::Pivot); // strategy_overrides says Pivot
+        overrides.insert("tags".to_string(), UserOverride::Unpivot); // strategy_overrides says Unpivot
         apply_user_overrides(&mut schemas, &overrides);
         // Guard: ui_override.is_none() — existing Jsonb override must be preserved
         assert_eq!(
@@ -3752,8 +3778,8 @@ mod tests {
     fn apply_user_overrides_columns_on_pivot_table_is_no_op() {
         use crate::schema::wide_strategies::apply_wide_strategy_columns;
         let mut schemas = vec![simple_table("metrics")];
-        apply_wide_strategy_columns(&mut schemas[0], InferredStrategy::Pivot);
-        schemas[0].inferred_strategy = InferredStrategy::Pivot;
+        apply_wide_strategy_columns(&mut schemas[0], InferredStrategy::Unpivot);
+        schemas[0].inferred_strategy = InferredStrategy::Unpivot;
         let mut overrides = HashMap::new();
         overrides.insert("metrics".to_string(), UserOverride::Columns);
         apply_user_overrides(&mut schemas, &overrides);
@@ -3761,11 +3787,11 @@ mod tests {
         assert_eq!(
             schemas[0].ui_override(),
             None,
-            "Columns override on Pivot must not set ui_override"
+            "Columns override on Unpivot must not set ui_override"
         );
         assert_eq!(
             schemas[0].inferred_strategy,
-            InferredStrategy::Pivot,
+            InferredStrategy::Unpivot,
             "inferred_strategy unchanged"
         );
     }

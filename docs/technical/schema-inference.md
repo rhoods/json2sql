@@ -46,7 +46,7 @@ Le type retenu est le **plus large** parmi ceux observés, pas le plus fréquent
 
 Exemples : `1000 entiers + 3 chaînes` → `VARCHAR` (0,3 % de chaînes, aucune anomalie, les entiers sont stockés en texte) ; `10 000 flottants + 1 chaîne` → `DOUBLE PRECISION` et 1 anomalie ; `entiers + flottants` → `DOUBLE PRECISION`.
 
-Cas réel : sur OpenFoodFacts, 2 produits sur 4,4 M ont une valeur nutritionnelle en chaîne (`"energy-kcal_100g": "10000000000000000000"`, `"vitamin-c_100g": "9223372036854779904"`). Avant ce seuil, ces deux chaînes faisaient passer en `TEXT` les colonnes `_100g`, `value` et `norm_value` du pivot structuré.
+Cas réel : sur OpenFoodFacts, 2 produits sur 4,4 M ont une valeur nutritionnelle en chaîne (`"energy-kcal_100g": "10000000000000000000"`, `"vitamin-c_100g": "9223372036854779904"`). Avant ce seuil, ces deux chaînes faisaient passer en `TEXT` les colonnes `_100g`, `value` et `norm_value` de l'unpivot de suffixes.
 
 ### Détection d'anomalie
 
@@ -84,7 +84,7 @@ Les colonnes gardent leur échelle à travers le découpage, les groupes de colo
 
 - un **snapshot enregistré avant #211** (`--schema-input`, la clé `snapshot` du TOML, le projet de l'IHM) n'a pas l'échelle : il faut **relancer la Pass 1** pour en profiter ;
 - une colonne dont la Pass 1 n'a vu aucun nombre, même si son type est forcé en numérique par surcharge (§ 12) ;
-- la colonne `value` d'une ligne de table large (pivot, compagnon `_wide`), construite à partir des statistiques plutôt que d'une colonne observée ;
+- la colonne `value` d'une ligne de table large (unpivot, compagnon `_wide`), construite à partir des statistiques plutôt que d'une colonne observée ;
 - les éléments d'une colonne tableau (`INTEGER[]`, `DOUBLE PRECISION[]`).
 
 Le taux d'anomalie est comparé à `--max-anomaly-rate` pour faire échouer l'import si les données sont trop incohérentes.
@@ -122,7 +122,7 @@ ratio_stable = fraction des colonnes scalaires présentes dans >= stable_thresho
 
 Les colonnes tableau, et les champs tantôt scalaires, tantôt tableau, n'entrent pas dans ce ratio.
 
-Si `ratio_stable > 0.5` **et** que la table contient au moins 10 lignes, le schéma est un schéma dense légitime : la stratégie `Columns` est conservée, sans pivot ni AutoSplit.
+Si `ratio_stable > 0.5` **et** que la table contient au moins 10 lignes, le schéma est un schéma dense légitime : la stratégie `Columns` est conservée, sans unpivot ni AutoSplit.
 
 Cela permet aux schémas réellement denses (ex. table de métriques avec 200 indicateurs tous remplis) de ne pas être faussement identifiés comme "trop larges".
 
@@ -154,7 +154,7 @@ Les colonnes tableau restent toujours dans la table principale.
 
 ## 5 bis. Listes numérotées : des colonnes numérotées en table de lignes (#264)
 
-Avant les grilles et les groupes, `grouping::auto::apply_confirmed_lists` (sauf `--no-numbered-pivots`) cherche, dans chaque table encore `Columns` et non fusionnée, les familles de `names::numbered_families` (au moins 8 colonnes, mêmes mots, un numéro). `grouping::numbered::numbered_pivots` n'en garde une que si trois signaux sont d'accord :
+Avant les grilles et les groupes, `grouping::auto::apply_confirmed_lists` (sauf `--no-numbered-unpivots`) cherche, dans chaque table encore `Columns` et non fusionnée, les familles de `names::numbered_families` (au moins 8 colonnes, mêmes mots, un numéro). `grouping::numbered::numbered_unpivots` n'en garde une que si trois signaux sont d'accord :
 
 - **le nom** : chaque nom, JSON et PG, n'a qu'un nombre (au plus 4 chiffres), et le reste est le même pour tous (`split_rank` : `strIngredient12` → `strIngredient`, `item_3_name` → `item_name`) ;
 - **les nombres** : ils se suivent à partir de 0 ou 1, sans trou ni doublon (`item1` et `item01` sont refusés) ; des années (`POP1950`, `POP1955`) ne passent pas ;
@@ -164,21 +164,21 @@ La présence de l'échantillon compte une chaîne faite d'espaces comme absente 
 
 Deux familles aux mêmes rangs partagent une liste quand elles sont remplies ensemble (`pairs_with`) : parmi les cases (ligne, rang) où l'une est remplie, 90 % ont les deux. Le taux se compte sur tous les rangs à la fois, pour qu'un rang qui diverge ne coupe pas la paire.
 
-`schema::numbered_pivots::apply_numbered_pivots` crée alors la table de lignes (`{table}_{nom}`, enfant `ObjectArray` avec `j2s_order` = le rang, une colonne par famille au type élargi de ses membres, `rank_keys`), retire les membres de la table et somme leurs statistiques en une par colonne : le split, qui ne lit que les statistiques, ne les voit plus, et ne les envoie jamais dans `_wide`. La Pass 2 (`write_ranked_rows`) écrit une ligne par rang dont une valeur simple au moins a du contenu (un objet ou un tableau a sa propre table). `split_with_groups` rend un avis `ConfigWarning::NumberedList` par table de lignes, que la CLI affiche en `numbered-pivots:` et l'IHM avec ses avertissements.
+`schema::numbered_unpivots::apply_numbered_unpivots` crée alors la table de lignes (`{table}_{nom}`, enfant `ObjectArray` avec `j2s_order` = le rang, une colonne par famille au type élargi de ses membres, `rank_keys`), retire les membres de la table et somme leurs statistiques en une par colonne : le split, qui ne lit que les statistiques, ne les voit plus, et ne les envoie jamais dans `_wide`. La Pass 2 (`write_ranked_rows`) écrit une ligne par rang dont une valeur simple au moins a du contenu (un objet ou un tableau a sa propre table). `split_with_groups` rend un avis `ConfigWarning::NumberedList` par table de lignes, que la CLI affiche en `numbered-unpivots:` et l'IHM avec ses avertissements.
 
 Mesuré sur deux jeux réels : TheMealDB (790 recettes, `strIngredient1..20` et `strMeasure1..20`) donne une table de 8 152 lignes, les rangs remplis dans l'ordre pour 778 et 773 lignes sur 778, et les deux familles remplies ensemble à 99,6 % ; Natural Earth (lieux, `POP1950..POP2050`) garde ses colonnes. Le snapshot garde la Pass 1 et son échantillon : la liste est sortie de nouveau à chaque relecture (`--schema-input`), comme les grilles. Limites : une table sans échantillon (moins de 20 colonnes de données, ou sous un tableau d'objets) n'est jamais dépivotée ; une colonne issue d'un `flatten` n'entre dans aucune famille.
 
-## 6. Grille de suffixes (SuffixPivot) : proposée, appliquée seule quand les données la confirment
+## 6. Grille de suffixes (SuffixUnpivot) : proposée, appliquée seule quand les données la confirment
 
 **Fichier :** `src/schema/suffix_detector.rs`
 
 Les colonnes d'une table large peuvent suivre un pattern `{base}_{suffixe}` (ex. `calcium_100g`, `calcium_unit`, `calcium_serving`). Depuis #200, la grille n'est plus appliquée seule : les noms trouvent une grille dans n'importe quel domaine, absurde parfois (`user_id`, `created_at`, `user_name`). `--suggest` la cherche (algorithme ci-dessous) dans chaque table d'au moins 20 colonnes de données et l'écrit en commentaire (`# suffix_columns = [...]` sous `[table]`) ; `suffix_columns` du TOML l'applique, avant le split.
 
-Une grille à l'envers (`prefix_columns`) n'est jamais appliquée seule, seulement proposée (#250) : sur OFF, le seul cas hors racine, `owner_fields` (`product_name_fr`, `generic_name_nl`… vers des horodatages), est une table dont les clés sont des données, que le pivot range bien.
+Une grille à l'envers (`prefix_columns`) n'est jamais appliquée seule, seulement proposée (#250) : sur OFF, le seul cas hors racine, `owner_fields` (`product_name_fr`, `generic_name_nl`… vers des horodatages), est une table dont les clés sont des données, que l'unpivot range bien.
 
-Depuis #243, les données tranchent : une grille que l'échantillon de la Pass 1 confirme s'applique seule, avant les groupes de colonnes (`grouping::auto::apply_confirmed_grids`, sauf `--no-suffix-pivots`). Confirmée veut dire : sans ses suffixes alternatifs (jamais remplis avec le suffixe le plus rempli, `split_alternatives`), au moins deux suffixes, et au moins trois bases qui en portent deux ou plus (`CheckedGrid::confirm_repeated`, `MIN_REPEATED_BASES`), toujours 30 % des clés ; et les colonnes que la grille laisse ne font pas une table large (`rest_fits`, au plus `--wide-column-threshold` : la table d'identité d'une grille n'est plus coupée, #249). La décision est unique pour l'import et `--suggest` (`grouping::auto::grid_decisions`), lue sur `sample_view` : une table que le split pivote (valeurs d'un seul type) reçoit aussi sa grille, cherchée sur ses clés au plancher (`keys_read`, #249). Mesuré sur trois jeux : OFF `nutriments` passe (12 aspects, 2 275 bases : une table `_pivot` au lieu de 30 groupes) ; les `forks_url`, `tags_url` des événements GitHub (un seul suffixe par base) et la grille partielle d'OWID COVID (`_per_million`, `_smoothed_per_million` : deux bases seulement) ne passent pas. Elle passe par `apply_config`, comme le TOML : même refus à la racine (#172), mêmes noms. Une table sans échantillon, ou dont la section du TOML a `suffix_columns`, `prefix_columns`, `strategy` ou ses propres `column_groups`, garde la grille proposée seulement.
+Depuis #243, les données tranchent : une grille que l'échantillon de la Pass 1 confirme s'applique seule, avant les groupes de colonnes (`grouping::auto::apply_confirmed_grids`, sauf `--no-suffix-unpivots`). Confirmée veut dire : sans ses suffixes alternatifs (jamais remplis avec le suffixe le plus rempli, `split_alternatives`), au moins deux suffixes, et au moins trois bases qui en portent deux ou plus (`CheckedGrid::confirm_repeated`, `MIN_REPEATED_BASES`), toujours 30 % des clés ; et les colonnes que la grille laisse ne font pas une table large (`rest_fits`, au plus `--wide-column-threshold` : la table d'identité d'une grille n'est plus coupée, #249). La décision est unique pour l'import et `--suggest` (`grouping::auto::grid_decisions`), lue sur `sample_view` : une table que le split dépivote (valeurs d'un seul type) reçoit aussi sa grille, cherchée sur ses clés au plancher (`keys_read`, #249). Mesuré sur trois jeux : OFF `nutriments` passe (12 aspects, 2 275 bases : une table `_unpivot` au lieu de 30 groupes) ; les `forks_url`, `tags_url` des événements GitHub (un seul suffixe par base) et la grille partielle d'OWID COVID (`_per_million`, `_smoothed_per_million` : deux bases seulement) ne passent pas. Elle passe par `apply_config`, comme le TOML : même refus à la racine (#172), mêmes noms. Une table sans échantillon, ou dont la section du TOML a `suffix_columns`, `prefix_columns`, `strategy` ou ses propres `column_groups`, garde la grille proposée seulement.
 
-Appliquée, la table n'est pas vidée : seules les clés de la grille (clés suffixées et clés nues qui en sont les bases) partent dans un compagnon `{table}_pivot` (`unique_companion_name`), une ligne par base. La table garde son nom, ses scalaires hors grille, ses colonnes PG array et ses vraies tables filles ; elle prend `AutoSplit` avec les clés de la grille en `medium_keys` et le compagnon en `wide_table_name`, comme le split Pivot (§ 8). En Pass 2, `write_autosplit_rows` voit que le compagnon est un `SuffixPivot` et regroupe les clés par base (#163).
+Appliquée, la table n'est pas vidée : seules les clés de la grille (clés suffixées et clés nues qui en sont les bases) partent dans un compagnon `{table}_unpivot` (`unique_companion_name`), une ligne par base. La table garde son nom, ses scalaires hors grille, ses colonnes PG array et ses vraies tables filles ; elle prend `AutoSplit` avec les clés de la grille en `medium_keys` et le compagnon en `wide_table_name`, comme le split Unpivot (§ 8). En Pass 2, `write_autosplit_rows` voit que le compagnon est un `SuffixUnpivot` et regroupe les clés par base (#163).
 
 ### Algorithme
 
@@ -188,9 +188,9 @@ Appliquée, la table n'est pas vidée : seules les clés de la grille (clés suf
 4. La grille doit couvrir au moins 30 % des colonnes scalaires de la table (`SUFFIX_MIN_COVERAGE`)
 5. Construction d'un `SuffixSchema` (noms de colonnes : `suffix_col_name`, sans `_` ni `-`, en minuscules ; deux parties du même nom reçoivent `_2`, `dedupe_col_names`) : chaque colonne de suffixe est l'élargissement (`widen_pg_types`) des types de ses clés (une clé qui ne vaut que `null` ne compte pas), `value` d'après les clés nues seules ; pas de colonne `value` sans clé nue
 
-> **Limite.** L'élargissement se fait colonne par colonne. Une colonne de suffixe très creuse avec une chaîne (par exemple 3 valeurs, dont 1 chaîne : 33 %) reste en `VARCHAR`, et toute la colonne du pivot passe en `TEXT`. Les unions de tables sœurs (`wide_strategies.rs`) suivent la même règle.
+> **Limite.** L'élargissement se fait colonne par colonne. Une colonne de suffixe très creuse avec une chaîne (par exemple 3 valeurs, dont 1 chaîne : 33 %) reste en `VARCHAR`, et toute la colonne de l'unpivot passe en `TEXT`. Les unions de tables sœurs (`wide_strategies.rs`) suivent la même règle.
 
-Le TOML l'applique avec `suffix_columns = ["_100g", "_unit"]` (`strategy = "structured_pivot"`, qui ne faisait rien, est ignorée avec un avertissement depuis #267). L'override passe par `apply_suffix_pivot_split`, avant le split : une table large et creuse qui a une grille garde ses colonnes de suffixes ; le rejouer sur un snapshot qui a déjà le compagnon ne change rien. Les colonnes de suffixe sont typées d'après les types déjà résolus des clés : un `VARCHAR(n)` garde sa longueur, avec la marge de 20 % (#117) ; les colonnes tableau PG et `JSONB` restent sur la table d'identité.
+Le TOML l'applique avec `suffix_columns = ["_100g", "_unit"]` (`strategy = "structured_pivot"`, qui ne faisait rien, est ignorée avec un avertissement depuis #267). L'override passe par `apply_suffix_unpivot_split`, avant le split : une table large et creuse qui a une grille garde ses colonnes de suffixes ; le rejouer sur un snapshot qui a déjà le compagnon ne change rien. Les colonnes de suffixe sont typées d'après les types déjà résolus des clés : un `VARCHAR(n)` garde sa longueur, avec la marge de 20 % (#117) ; les colonnes tableau PG et `JSONB` restent sur la table d'identité.
 
 ---
 
@@ -243,7 +243,7 @@ numériques et texte en deux tables.
 
 ---
 
-## 8. Stratégies wide alternatives (Pivot, Jsonb)
+## 8. Stratégies wide alternatives (Unpivot, Jsonb)
 
 **Fichier :** `src/schema/wide_strategies.rs` — `suggest_wide_strategy()`
 
@@ -251,10 +251,10 @@ Une table enfant large et creuse, sans grille `suffix_columns` dans le TOML (§ 
 
 | Stratégie | Critère | Stockage |
 |---|---|---|
-| **Pivot** | toutes les valeurs d'un seul type : les clés sont des données (devises, langues…) | toutes les clés dans le compagnon `{nom}_pivot` (EAV : `key`, `value`) |
+| **Unpivot** | toutes les valeurs d'un seul type : les clés sont des données (devises, langues…) | toutes les clés dans le compagnon `{nom}_unpivot` (EAV : `key`, `value`) |
 | **AutoSplit** | types mélangés : les clés sont des champs | clés fréquentes en colonnes, les autres dans `{nom}_wide` (§ 5) |
 
-JSONB n'est plus choisi automatiquement (#200), sauf au-delà de 1 600 colonnes ; il se demande dans le TOML (`strategy = "jsonb"`), comme `pivot`.
+JSONB n'est plus choisi automatiquement (#200), sauf au-delà de 1 600 colonnes ; il se demande dans le TOML (`strategy = "jsonb"`), comme `unpivot`.
 
 ---
 
@@ -269,7 +269,7 @@ Tous les noms de tables et colonnes issus des clés JSON sont sanitisés avant u
 3. Élimination des `_` consécutifs
 4. Préfixe `c_` si le nom commence par un chiffre
 5. **Longueur** :
-   - un nom de **table** tient en 53 octets (`PG_TABLE_MAX_IDENT`), pour que les noms qui en dérivent (`pk_…`, `fk_…_parent`, `j2s_…_id`) restent sous la limite de 63 octets de PostgreSQL. Un nom trop long perd d'abord les premiers segments de son chemin JSON (`openfoodfacts_products_ecoscore_extended_data_impact_likeliest_recipe` → `ecoscore_extended_data_impact_likeliest_recipe`) ; en dernier recours, il garde le parent direct et la feuille, coupés, suivis d'un hash 7 hex. Les tables dérivées d'une autre (`_pivot`, `_key`, table fusionnée de la cascade…) suivent la même règle (`derived_table_name`, #180) ; une table de groupe de colonnes est coupée à 53 octets avec un hash (`group_table_name`) ;
+   - un nom de **table** tient en 53 octets (`PG_TABLE_MAX_IDENT`), pour que les noms qui en dérivent (`pk_…`, `fk_…_parent`, `j2s_…_id`) restent sous la limite de 63 octets de PostgreSQL. Un nom trop long perd d'abord les premiers segments de son chemin JSON (`openfoodfacts_products_ecoscore_extended_data_impact_likeliest_recipe` → `ecoscore_extended_data_impact_likeliest_recipe`) ; en dernier recours, il garde le parent direct et la feuille, coupés, suivis d'un hash 7 hex. Les tables dérivées d'une autre (`_unpivot`, `_key`, table fusionnée de la cascade…) suivent la même règle (`derived_table_name`, #180) ; une table de groupe de colonnes est coupée à 53 octets avec un hash (`group_table_name`) ;
    - un nom de **colonne** tient en 63 octets : au-delà, ses derniers caractères sont remplacés par `_` + un hash 7 hex du nom d'origine. Les noms de contraintes `pk_…` et `fk_…_parent` suivent la même règle (#179).
 6. **Détection de collision** : si plusieurs clés JSON produisent le même identifiant SQL (deux chemins pour un nom de table, deux champs pour un nom de colonne), un suffixe de hash les départage
 
@@ -289,7 +289,7 @@ Après la construction de toutes les `TableSchema`, une déduplication par nom P
 
 **Fichier :** `src/schema/finalizer/guard.rs` — `exclude_absorbed_children()`
 
-Les stratégies **Pivot**, **Jsonb**, **SuffixPivot** et **SiblingMerge** absorbent leurs tables enfants (les données sont inline). Une table à grille de suffixes n'est pas concernée : elle prend `AutoSplit`, et seul son compagnon `_pivot` est en `SuffixPivot` (#163). La fonction `exclude_absorbed_children` supprime toutes les tables enfants (et leurs descendants) dont le parent a une stratégie absorbante.
+Les stratégies **Unpivot**, **Jsonb**, **SuffixUnpivot** et **SiblingMerge** absorbent leurs tables enfants (les données sont inline). Une table à grille de suffixes n'est pas concernée : elle prend `AutoSplit`, et seul son compagnon `_unpivot` est en `SuffixUnpivot` (#163). La fonction `exclude_absorbed_children` supprime toutes les tables enfants (et leurs descendants) dont le parent a une stratégie absorbante.
 
 `AutoSplit` n'absorbe **pas** ses enfants : les tables enfants (ex. `_nutriments`, `_ingredients`) restent indépendantes. Le compagnon `_wide` d'une table `SiblingMerge` coupée (§ 7) est gardé avec elle (#137).
 
@@ -309,7 +309,7 @@ Le fichier TOML permet de forcer des décisions que l'inférence automatique ne 
 ```toml
 [nom_table]
 strategy = "jsonb"          # forcer une stratégie
-# strategy = "pivot"
+# strategy = "unpivot"
 # strategy = "columns"
 # strategy = "flatten"
 # strategy = "skip"         # la table et ses enfants ne sont pas importés (comme Skip dans l'IHM)

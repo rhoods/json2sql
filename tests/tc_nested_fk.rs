@@ -40,8 +40,8 @@ fn base_config(url: String, schema: String) -> PipelineConfig {
         skip_constraints: false,
         tune_wal: false,
         group_columns: false,
-        suffix_pivots: false,
-        numbered_pivots: false,
+        suffix_unpivots: false,
+        numbered_unpivots: false,
     }
 }
 

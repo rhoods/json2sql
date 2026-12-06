@@ -19,7 +19,7 @@
 //! - fn `take_out_lists` — copies du schéma et des statistiques où les listes numérotées confirmées sont sorties, comme à l'import (#264).
 //! - fn `lists_markdown` — les listes numérotées sorties en tables de lignes, pour le rapport (#264).
 //! - fn `proposals_after_grids` — les propositions de groupes sur une copie du schéma où les grilles confirmées sont appliquées d'abord, comme à l'import.
-//! - fn `grid_only` — la proposition sans groupe d'une table éligible que les groupes ne prennent pas (pivotée par le split, ou trop étroite après sa grille), pour le rapport.
+//! - fn `grid_only` — la proposition sans groupe d'une table éligible que les groupes ne prennent pas (dépivotée par le split, ou trop étroite après sa grille), pour le rapport.
 //! - fn `proposal_for` — proposition d'une table, à partir de ses colonnes et de ses signaux de données.
 //! - fn `suffix_grid` — la grille que forment les clés d'une table, sans ses suffixes alternatifs (#199) : proposée (#200, T8), appliquée seule quand l'échantillon la confirme sur assez de bases (#243).
 //! - fn `alternatives_left_out` — la grille sans les suffixes alternatifs que trouve l'échantillon (#199).
@@ -76,8 +76,8 @@ pub struct Suggestion {
 }
 
 /// A proposal for every eligible table of the finalized `schemas`, by the rule of the automatic groups (#152): the
-/// numbered lists the sample confirms taken out first when `steps.numbered_pivots` (#264), then the suffix grids it
-/// confirms applied when `steps.suffix_pivots` (as the import does, #243), then the groups of
+/// numbered lists the sample confirms taken out first when `steps.numbered_unpivots` (#264), then the suffix grids it
+/// confirms applied when `steps.suffix_unpivots` (as the import does, #243), then the groups of
 /// [`group_proposals`] on [`group_view`], with the Pass 1 `samples` (none: the names alone, with the reason). The
 /// TOML is not changed: every table is proposed, except those it already split. `config` tells which tables decide
 /// their own grid. With an `embedder`, the columns left in a table also get the two groups nearest to their name.
@@ -95,7 +95,7 @@ pub fn suggest(
     embedder: Option<&StaticEmbedder>,
 ) -> Result<Suggestion> {
     let (listed, listed_stats, lists) = take_out_lists(schemas, stats, samples, config, steps);
-    let (schemas, stats, grids) = (&listed[..], &listed_stats[..], steps.suffix_pivots);
+    let (schemas, stats, grids) = (&listed[..], &listed_stats[..], steps.suffix_unpivots);
     let view = group_view(schemas, stats, registry);
     // the numbered lists alone are worth a report: taking them out can leave a table too narrow to split (#264)
     if lists.is_empty() && !schemas.iter().chain(&view).any(eligible) {
@@ -128,7 +128,7 @@ pub fn suggest(
 }
 
 /// Copies of `schemas` and `stats` where the numbered lists the sample confirms are taken out, as the import does when
-/// `steps.numbered_pivots` (#264), with the names of their tables of rows.
+/// `steps.numbered_unpivots` (#264), with the names of their tables of rows.
 fn take_out_lists(
     schemas: &[TableSchema],
     stats: &[ColumnStats],
@@ -137,7 +137,7 @@ fn take_out_lists(
     steps: AutoSteps,
 ) -> (Vec<TableSchema>, Vec<ColumnStats>, Vec<String>) {
     let (mut listed, mut listed_stats) = (schemas.to_vec(), stats.to_vec());
-    let lists = if steps.numbered_pivots {
+    let lists = if steps.numbered_unpivots {
         apply_confirmed_lists(&mut listed, &mut listed_stats, samples, config)
     } else {
         Vec::new()
@@ -172,7 +172,7 @@ fn lists_markdown(schemas: &[TableSchema], lists: &[String]) -> String {
         return String::new();
     }
     format!(
-        "\n## Numbered pivots\n\nApplied by the import before the groups (`--no-numbered-pivots`, or `numbered_pivot = false` in a \
+        "\n## Numbered unpivots\n\nApplied by the import before the groups (`--no-numbered-unpivots`, or `numbered_unpivot = false` in a \
          table section, keeps the columns):\n\n{}\n",
         lines.join("\n")
     )

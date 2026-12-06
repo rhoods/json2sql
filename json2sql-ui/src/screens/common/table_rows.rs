@@ -555,7 +555,7 @@ mod tests {
     }
 
     fn rows_with(schemas: &[TableSchema], show_modified_only: bool) -> Vec<TableRowViewModel> {
-        let overrides = HashMap::from([("b".to_string(), UserOverride::Pivot)]);
+        let overrides = HashMap::from([("b".to_string(), UserOverride::Unpivot)]);
         let grouped = BTreeSet::from(["a".to_string()]);
         let (ov_n, sel, abs, casc, an) = (
             HashSet::new(),

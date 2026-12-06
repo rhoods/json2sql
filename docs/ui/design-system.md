@@ -60,7 +60,7 @@ La logique visuelle est définie par des décalages de fond, pas par des traits.
 | `--s-default` | `#6aa9ff` | `.badge.default` | `Columns` |
 | `--s-jsonb` | `#b48cf0` | `.badge.jsonb` | `Jsonb` |
 | `--s-flatten` | `#5bcf8e` | `.badge.flatten` | `Flatten` |
-| `--s-pivot` | `#f0b072` | `.badge.pivot` | `Pivot`, `SuffixPivot` |
+| `--s-pivot` | `#f0b072` | `.badge.pivot` | `Unpivot`, `SuffixUnpivot` |
 | `--s-merge` | `#4fc8d0` | `.badge.merge` | `SiblingMerge`, `SiblingMergeByShape` (#267) |
 | `--s-split` | `#f0b072` | `.badge.split` | `AutoSplit` (classe `normalize` avant #267) |
 | `--s-skip` | `#e87862` | `.badge.skip` | `Skip` (IHM), tables absorbées (`Ignore`) |

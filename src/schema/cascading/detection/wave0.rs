@@ -549,7 +549,7 @@ fn build_sibling_ctx(
     let filtered: Vec<usize> = child_indices
         .iter()
         .copied()
-        .filter(|&i| !matches!(schemas[i].inferred_strategy, InferredStrategy::Pivot))
+        .filter(|&i| !matches!(schemas[i].inferred_strategy, InferredStrategy::Unpivot))
         .collect();
     if filtered.len() < threshold {
         return None;
@@ -771,7 +771,7 @@ mod tests {
     }
 
     #[test]
-    fn test_detect_homogeneous_classic_keyed_pivot() {
+    fn test_detect_homogeneous_classic_keyed_unpivot() {
         let mut parent = make_parent("p");
         parent.inferred_strategy = InferredStrategy::Columns;
         let schemas = vec![

@@ -19,7 +19,7 @@ pub mod finalizer;
 pub mod grouping;
 pub mod inspector;
 pub mod naming;
-pub mod numbered_pivots;
+pub mod numbered_unpivots;
 pub mod observer;
 pub mod persistence;
 pub mod registry;

@@ -677,7 +677,7 @@ mod tests {
             "total_rows": 0,
             "schemas": [
                 {"name":"products","path":["products"],"columns":[],"depth":0,
-                 "inferred_strategy":"Columns","flatten_sources":{},"ui_override":"Pivot"}
+                 "inferred_strategy":"Columns","flatten_sources":{},"ui_override":"Unpivot"}
             ],
             "truncated_names": [],
             "column_collisions": [],
@@ -692,7 +692,7 @@ mod tests {
             .iter()
             .find(|s| s.name == "products")
             .unwrap();
-        assert_eq!(products.ui_override(), Some(&UserOverride::Pivot),
+        assert_eq!(products.ui_override(), Some(&UserOverride::Unpivot),
             "existing ui_override on schema must not be overwritten by strategy_overrides migration");
     }
 
@@ -706,7 +706,7 @@ mod tests {
             "total_rows": 0,
             "schemas": [
                 {"name":"products","path":["products"],"columns":[],"depth":0,
-                 "inferred_strategy":"Columns","flatten_sources":{},"ui_override":"Pivot"}
+                 "inferred_strategy":"Columns","flatten_sources":{},"ui_override":"Unpivot"}
             ],
             "truncated_names": [],
             "column_collisions": [],
@@ -720,7 +720,7 @@ mod tests {
             .iter()
             .find(|s| s.name == "products")
             .unwrap();
-        assert_eq!(*products.effective_strategy(), InferredStrategy::Pivot);
+        assert_eq!(*products.effective_strategy(), InferredStrategy::Unpivot);
     }
 
     #[test]

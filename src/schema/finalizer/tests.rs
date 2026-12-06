@@ -37,7 +37,7 @@ fn splitting_an_already_split_schema_changes_nothing() {
 
 #[test]
 fn test_wide_object_pivot_homogeneous() {
-    // 3 numeric keys → threshold=2 → Pivot suggéré → split identité/compagnon (issue #45).
+    // 3 numeric keys → threshold=2 → Unpivot suggéré → split identité/compagnon (issue #45).
     let mut reg = SchemaRegistry::new(RegistryConfig {
         wide_column_threshold: 2,
         ..Default::default()
@@ -71,9 +71,9 @@ fn test_wide_object_pivot_homogeneous() {
     // Compagnon : (key, value) EAV, toutes les clés.
     let companion = schemas
         .iter()
-        .find(|s| s.name == "ingredient_nutrients_pivot")
+        .find(|s| s.name == "ingredient_nutrients_unpivot")
         .expect("companion table should exist");
-    assert_eq!(companion.inferred_strategy, InferredStrategy::Pivot);
+    assert_eq!(companion.inferred_strategy, InferredStrategy::Unpivot);
     assert!(companion.find_by_original("key").is_some());
     assert!(companion.find_by_original("value").is_some());
     assert_eq!(companion.data_columns().count(), 2);
@@ -111,7 +111,7 @@ fn test_wide_children_excluded() {
     // This fixture has no real nested child under "nutrients" (all 3 keys are scalar) — it
     // exercises the identity/companion split (issue #45) with zero real children, not
     // "children silently absorbed". The only table parented to the identity must be its own
-    // `_pivot` companion — a real orphaned child (if the split ever mis-parents one) would
+    // `_unpivot` companion — a real orphaned child (if the split ever mis-parents one) would
     // show up here as an extra, unexpected entry.
     let mut reg = SchemaRegistry::new(RegistryConfig {
         wide_column_threshold: 2,
@@ -135,7 +135,7 @@ fn test_wide_children_excluded() {
         .collect();
     assert_eq!(
         children_of_identity,
-        vec!["ingredient_nutrients_pivot"],
+        vec!["ingredient_nutrients_unpivot"],
         "only the companion should be parented to the identity — no orphan real child"
     );
 }
@@ -362,13 +362,13 @@ fn a_suffix_grid_is_never_applied_automatically() {
     assert!(
         !schemas
             .iter()
-            .any(|s| matches!(s.inferred_strategy, InferredStrategy::SuffixPivot(_))),
-        "no SuffixPivot table without the TOML"
+            .any(|s| matches!(s.inferred_strategy, InferredStrategy::SuffixUnpivot(_))),
+        "no SuffixUnpivot table without the TOML"
     );
     assert!(schemas
         .iter()
-        .any(|s| s.name == "products_nutrients_pivot"
-            && s.inferred_strategy == InferredStrategy::Pivot));
+        .any(|s| s.name == "products_nutrients_unpivot"
+            && s.inferred_strategy == InferredStrategy::Unpivot));
 }
 
 /// `--wide-column-threshold 0` turns the detection off, like `--sibling-threshold 0` (#207).
@@ -502,8 +502,8 @@ fn data_col_names(schema: &crate::schema::table_schema::TableSchema) -> Vec<&str
 }
 
 #[test]
-fn suffix_pivot_moves_only_the_grid_to_a_companion() {
-    // issue #163 — the grid goes to `root_nut_pivot`; the object child `comp`, the array
+fn suffix_unpivot_moves_only_the_grid_to_a_companion() {
+    // issue #163 — the grid goes to `root_nut_unpivot`; the object child `comp`, the array
     // `tags` and the scalar `brand` stay with `root_nut`, which keeps its name.
     let mut reg = pg_array_reg(3);
     for v in [
@@ -531,7 +531,7 @@ fn suffix_pivot_moves_only_the_grid_to_a_companion() {
             nut.inferred_strategy
         );
     };
-    assert_eq!(wide_table_name, "root_nut_pivot");
+    assert_eq!(wide_table_name, "root_nut_unpivot");
     let mut grid: Vec<&str> = medium_keys.iter().map(String::as_str).collect();
     grid.sort_unstable();
     assert_eq!(
@@ -554,17 +554,17 @@ fn suffix_pivot_moves_only_the_grid_to_a_companion() {
     let comp = find("root_nut_comp").expect("object child must survive (#163)");
     assert_eq!(comp.parent_table.as_deref(), Some("root_nut"));
 
-    let pivot = find("root_nut_pivot").expect("companion");
+    let pivot = find("root_nut_unpivot").expect("companion");
     assert!(matches!(
         pivot.inferred_strategy,
-        InferredStrategy::SuffixPivot(_)
+        InferredStrategy::SuffixUnpivot(_)
     ));
     assert_eq!(pivot.parent_table.as_deref(), Some("root_nut"));
     assert_eq!(data_col_names(pivot), ["name", "value", "_100g", "serving"]);
 }
 
 #[test]
-fn suffix_pivot_companion_has_no_value_column_without_bare_keys() {
+fn suffix_unpivot_companion_has_no_value_column_without_bare_keys() {
     // issue #85 — the array stays on the identity table; no bare `a`/`b`/`c` key → no `value`.
     let mut reg = pg_array_reg(3);
     for v in [
@@ -578,20 +578,20 @@ fn suffix_pivot_companion_has_no_value_column_without_bare_keys() {
     assert_single_array_col(nutrients, "tags");
     let pivot = schemas
         .iter()
-        .find(|s| s.name == "item_nutrients_pivot")
+        .find(|s| s.name == "item_nutrients_unpivot")
         .expect("companion");
     assert_eq!(data_col_names(pivot), ["name", "_100g", "serving"]);
 }
 
 #[test]
-fn skipping_a_suffix_pivot_identity_removes_its_companion_and_children() {
+fn skipping_a_suffix_unpivot_identity_removes_its_companion_and_children() {
     let mut reg = pg_array_reg(3);
     let v = json!({"nut": {"a_100g": 1, "a_unit": "g", "b_100g": 2, "b_unit": "g",
                            "c_100g": 3, "c_unit": "g", "comp": {"k": 1}}});
     reg.observe_root("root", make_root(&v));
     let mut schemas = finalize_with_grid(&mut reg, "root_nut", &["_100g", "_unit"]);
     assert!(
-        schemas.iter().any(|s| s.name == "root_nut_pivot"),
+        schemas.iter().any(|s| s.name == "root_nut_unpivot"),
         "companion"
     );
     let overrides = std::collections::HashMap::from([(
@@ -647,7 +647,7 @@ fn assert_kept_as_columns(schemas: &[TableSchema], data_columns: usize, threshol
 
 #[test]
 fn pg_array_dense_ten_scalars_ten_arrays_is_not_wide() {
-    // used to read "50 % stable" (10 stable / 20 columns) and send the scalars to a `_pivot` companion
+    // used to read "50 % stable" (10 stable / 20 columns) and send the scalars to a `_unpivot` companion
     for threshold in [10, 15] {
         let mut reg = pg_array_reg(threshold);
         observe_rows(&mut reg, "root", 40, |i| dense_row(i, 10, 10));
@@ -677,7 +677,7 @@ fn pg_array_fourteen_scalars_five_arrays_stays_one_table() {
 
 #[test]
 fn pg_array_dynamic_keys_valued_by_arrays_create_no_pivot_companion() {
-    // 30 dynamic keys whose values are arrays: no scalar to pivot, so no (empty) `_pivot` companion
+    // 30 dynamic keys whose values are arrays: no scalar to pivot, so no (empty) `_unpivot` companion
     for threshold in [10, 15] {
         let mut reg = pg_array_reg(threshold);
         observe_rows(&mut reg, "root", 40, |i| {
@@ -688,7 +688,7 @@ fn pg_array_dynamic_keys_valued_by_arrays_create_no_pivot_companion() {
         let schemas = reg.finalize();
         let names: Vec<_> = schemas.iter().map(|s| s.name.as_str()).collect();
         assert!(
-            !names.iter().any(|n| n.ends_with("_pivot")),
+            !names.iter().any(|n| n.ends_with("_unpivot")),
             "threshold {threshold}: empty companion in {names:?}"
         );
         let d = schemas.iter().find(|s| s.name == "root_d").unwrap();

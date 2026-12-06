@@ -19,7 +19,7 @@ use std::collections::HashMap;
 
 use json2sql::schema::table_schema::UserOverride;
 
-/// Write `strategy` (`pivot`, `jsonb`, `skip`, `columns`) in the section of `table`, or remove it with `None` (Reset). A
+/// Write `strategy` (`unpivot`, `jsonb`, `skip`, `columns`) in the section of `table`, or remove it with `None` (Reset). A
 /// section left with no key is removed; the other keys of the section and the comments stay.
 pub fn set_table_strategy(doc: &mut toml_edit::Document, table: &str, strategy: Option<&str>) {
     if let Some(value) = strategy {
@@ -184,14 +184,15 @@ pub fn save_project(
     Ok(doc)
 }
 
-/// The tables whose section of the TOML has a `strategy` the Strategy screen shows as a choice (Pivot, Jsonb, Skip,
+/// The tables whose section of the TOML has a `strategy` the Strategy screen shows as a choice (Unpivot, Jsonb, Skip,
 /// Columns). Another strategy (`flatten`) is a rule of the TOML, not a button of the screen.
 pub fn toml_strategies(doc: &toml_edit::Document) -> HashMap<String, UserOverride> {
     doc.iter()
         .filter_map(|(table, item)| {
             let strategy = item.as_table_like()?.get("strategy")?.as_str()?;
             let choice = match strategy {
-                "pivot" => UserOverride::Pivot,
+                // `pivot` before #267, still read
+                "unpivot" | "pivot" => UserOverride::Unpivot,
                 "jsonb" => UserOverride::Jsonb,
                 "skip" => UserOverride::Skip,
                 "columns" => UserOverride::Columns,
@@ -239,8 +240,8 @@ mod tests {
         let mut d = doc("");
         set_table_strategy(&mut d, "items", Some("jsonb"));
         assert_eq!(d.to_string(), "[items]\nstrategy = \"jsonb\"\n");
-        set_table_strategy(&mut d, "items", Some("pivot"));
-        assert_eq!(d.to_string(), "[items]\nstrategy = \"pivot\"\n");
+        set_table_strategy(&mut d, "items", Some("unpivot"));
+        assert_eq!(d.to_string(), "[items]\nstrategy = \"unpivot\"\n");
     }
 
     #[test]
@@ -434,11 +435,13 @@ mod tests {
     #[test]
     fn the_choices_are_read_back_from_the_toml() {
         let d = doc(
-            "[a]\nstrategy = \"pivot\"\n[b]\nstrategy = \"skip\"\n[c]\nstrategy = \"flatten\"\n[d]\nage = \"INTEGER\"\n",
+            "[a]\nstrategy = \"pivot\"\n[b]\nstrategy = \"skip\"\n[c]\nstrategy = \"flatten\"\n[d]\nage = \"INTEGER\"\n[e]\nstrategy = \"unpivot\"\n",
         );
         let choices = toml_strategies(&d);
-        assert_eq!(choices.len(), 2);
-        assert_eq!(choices["a"], UserOverride::Pivot);
+        assert_eq!(choices.len(), 3);
+        // `pivot` before #267, still read.
+        assert_eq!(choices["a"], UserOverride::Unpivot);
+        assert_eq!(choices["e"], UserOverride::Unpivot);
         assert_eq!(choices["b"], UserOverride::Skip);
     }
 }

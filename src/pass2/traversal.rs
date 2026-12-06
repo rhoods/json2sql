@@ -1,7 +1,7 @@
 //! Navigation dans les sous-arbres JSON — pivot, keyed pivot, routing entre tables.
 //!
 //! Ce module sait *où aller* : il parcourt la hiérarchie JSON et *route* les valeurs
-//! vers les bons sinks selon la structure du schéma (pivot key, structured pivot, jsonb…).
+//! vers les bons sinks selon la structure du schéma (unpivot clé/valeur, unpivot de suffixes, jsonb…).
 //! *Dispatcher* un nœud = choisir le handler selon son type JSON ou sa `InferredStrategy`.
 //! *Router* une ligne = la rediriger vers la table cible correcte.
 //!
@@ -15,16 +15,16 @@
 //! - fn `push_text` — écrit un texte échappé pour COPY (`NULL` s'il contient un octet nul).
 //! - fn `write_row` — compte une ligne et l'écrit dans le sink de sa table ; sink absent → erreur (#167).
 //!
-//! Pivot :
+//! Unpivot :
 //! - fn `insert_pivot_object` — une ligne par paire clé/valeur, construite selon `schema.columns` (#172).
 //!
 //! Jsonb :
 //! - fn `insert_jsonb_object` — une ligne JSONB puis récursion enfants.
 //!
-//! `SuffixPivot` :
+//! `SuffixUnpivot` :
 //! - fn `group_keys_by_base` — regroupe les clés par préfixe/suffixe.
-//! - fn `write_suffix_pivot_row` — écrit une ligne fusionnée.
-//! - fn `insert_suffix_pivot_object` — orchestre les deux.
+//! - fn `write_suffix_unpivot_row` — écrit une ligne fusionnée.
+//! - fn `insert_suffix_unpivot_object` — orchestre les deux.
 //!
 //! Routing générique :
 //! - fn `dispatch_child_routes` — route les sous-objets/arrays de `schema.child_routes`
@@ -166,7 +166,7 @@ pub(super) fn write_row<S: RowSink>(
     sink.write_row(&builder.finish())
 }
 
-/// Insert one row per key-value pair for a Pivot wide table.
+/// Insert one row per key-value pair for a Unpivot wide table.
 /// Columns: generated ones (`j2s_id`, parent FK, `j2s_order` for an array element), key TEXT, value <type>. The row
 /// follows `schema.columns`, as in `insert_jsonb_object` (#172).
 pub(super) fn insert_pivot_object<S: RowSink>(
@@ -269,7 +269,7 @@ fn group_keys_by_base<'a>(
     groups
 }
 
-fn write_suffix_pivot_row<S: RowSink>(
+fn write_suffix_unpivot_row<S: RowSink>(
     sinks: &mut HashMap<String, S>,
     anomalies: &mut impl AnomalyCollect,
     schema: &TableSchema,
@@ -306,7 +306,7 @@ fn write_suffix_pivot_row<S: RowSink>(
 /// For each JSON key, we check whether it ends with a known suffix.
 /// Keys that match no suffix are treated as bare base keys (→ `value` column).
 /// All keys sharing the same base are collapsed into a single row.
-pub(super) fn insert_suffix_pivot_object<'a, S: RowSink>(
+pub(super) fn insert_suffix_unpivot_object<'a, S: RowSink>(
     sinks: &mut HashMap<String, S>,
     anomalies: &mut impl AnomalyCollect,
     schema: &TableSchema,
@@ -317,7 +317,7 @@ pub(super) fn insert_suffix_pivot_object<'a, S: RowSink>(
 ) -> Result<()> {
     let groups = group_keys_by_base(entries, suffix_schema);
     for (base, suffix_vals) in groups {
-        write_suffix_pivot_row(
+        write_suffix_unpivot_row(
             sinks,
             anomalies,
             schema,
@@ -964,10 +964,10 @@ mod tests {
         }
     }
 
-    /// Pivot schema: `j2s_id`, j2s_{parent}_id, key TEXT, value TEXT
+    /// Unpivot schema: `j2s_id`, j2s_{parent}_id, key TEXT, value TEXT
     fn make_pivot_schema(name: &str, parent: &str) -> TableSchema {
         let mut s = TableSchema::new(name.to_string(), vec![name.to_string()], 1);
-        s.inferred_strategy = InferredStrategy::Pivot;
+        s.inferred_strategy = InferredStrategy::Unpivot;
         s.columns = vec![
             generated_id(),
             parent_fk(parent),
@@ -1214,7 +1214,7 @@ mod tests {
         let mut schema = make_jsonb_schema("evts", "root");
         schema.path = vec!["evts".to_string()];
 
-        // Child Pivot for field "tags" → path_map key "evts\x00tags"
+        // Child Unpivot for field "tags" → path_map key "evts\x00tags"
         let mut child_schema = make_pivot_schema("evts_tags", "evts");
         child_schema.path = vec!["evts".to_string(), "tags".to_string()];
         let child_key = make_jsonb_path_key(&["evts", "tags"]);
@@ -1340,12 +1340,12 @@ mod tests {
     }
 
     // ---------------------------------------------------------------------------
-    // insert_suffix_pivot_object tests
+    // insert_suffix_unpivot_object tests
     // ---------------------------------------------------------------------------
 
     use crate::schema::table_schema::{GridSide, SuffixColumn, SuffixSchema};
 
-    fn make_suffix_pivot_schema(
+    fn make_suffix_unpivot_schema(
         name: &str,
         parent: &str,
         suffix_schema: &SuffixSchema,
@@ -1356,7 +1356,7 @@ mod tests {
             vec![name.to_string()],
             1,
         );
-        s.inferred_strategy = InferredStrategy::SuffixPivot(suffix_schema.clone());
+        s.inferred_strategy = InferredStrategy::SuffixUnpivot(suffix_schema.clone());
         let mut cols = vec![
             generated_id(),
             parent_fk(parent),
@@ -1366,7 +1366,7 @@ mod tests {
         for sc in &suffix_schema.suffix_cols {
             cols.push(ColumnSchema {
                 name: sc.col_name.clone(),
-                original_name: sc.suffix.clone(), // suffix string is the lookup key in write_suffix_pivot_row
+                original_name: sc.suffix.clone(), // suffix string is the lookup key in write_suffix_unpivot_row
                 pg_type: sc.pg_type.clone(),
                 not_null: false,
                 is_generated: false,
@@ -1394,7 +1394,7 @@ mod tests {
     }
 
     #[test]
-    fn suffix_pivot_key_goes_to_its_longest_suffix() {
+    fn suffix_unpivot_key_goes_to_its_longest_suffix() {
         // `_100g` sorts before `_prepared_100g`: the first match would make `fat_prepared` a base.
         let ss = make_suffix_schema(&["_100g", "_prepared_100g"]);
         let obj: serde_json::Map<String, serde_json::Value> =
@@ -1432,15 +1432,15 @@ mod tests {
     }
 
     #[test]
-    fn suffix_pivot_two_keys_same_base_emit_one_row() {
+    fn suffix_unpivot_two_keys_same_base_emit_one_row() {
         let ss = make_suffix_schema(&["_eur", "_usd"]);
-        let schema = make_suffix_pivot_schema("prices", "root", &ss);
+        let schema = make_suffix_unpivot_schema("prices", "root", &ss);
         let mut sinks = make_sinks(&["prices"]);
         let mut anomalies = CountingAnomaly::default();
         let obj: serde_json::Map<String, serde_json::Value> =
             serde_json::from_str(r#"{"price_eur": "1.5", "price_usd": "2.0"}"#).unwrap();
 
-        super::insert_suffix_pivot_object(
+        super::insert_suffix_unpivot_object(
             &mut sinks,
             &mut anomalies,
             &schema,
@@ -1460,15 +1460,15 @@ mod tests {
     }
 
     #[test]
-    fn suffix_pivot_key_without_suffix_goes_to_value_column() {
+    fn suffix_unpivot_key_without_suffix_goes_to_value_column() {
         let ss = make_suffix_schema(&["_eur"]);
-        let schema = make_suffix_pivot_schema("prices", "root", &ss);
+        let schema = make_suffix_unpivot_schema("prices", "root", &ss);
         let mut sinks = make_sinks(&["prices"]);
         let mut anomalies = CountingAnomaly::default();
         let obj: serde_json::Map<String, serde_json::Value> =
             serde_json::from_str(r#"{"standalone": "val"}"#).unwrap();
 
-        super::insert_suffix_pivot_object(
+        super::insert_suffix_unpivot_object(
             &mut sinks,
             &mut anomalies,
             &schema,
@@ -1494,15 +1494,15 @@ mod tests {
     }
 
     #[test]
-    fn suffix_pivot_multiple_bases_emit_multiple_rows() {
+    fn suffix_unpivot_multiple_bases_emit_multiple_rows() {
         let ss = make_suffix_schema(&["_eur"]);
-        let schema = make_suffix_pivot_schema("prices", "root", &ss);
+        let schema = make_suffix_unpivot_schema("prices", "root", &ss);
         let mut sinks = make_sinks(&["prices"]);
         let mut anomalies = CountingAnomaly::default();
         let obj: serde_json::Map<String, serde_json::Value> =
             serde_json::from_str(r#"{"cost_eur": "1", "price_eur": "2"}"#).unwrap();
 
-        super::insert_suffix_pivot_object(
+        super::insert_suffix_unpivot_object(
             &mut sinks,
             &mut anomalies,
             &schema,

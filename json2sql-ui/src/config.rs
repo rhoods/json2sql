@@ -69,14 +69,15 @@ pub struct ProjectConfig {
     /// before (no key) gets them too.
     #[serde(default = "groups_by_default")]
     pub group_columns: bool,
-    /// Suffix grids the Pass 1 sample confirms, pivoted before the groups (#243), on by default as in the CLI; a file
+    /// Suffix grids the Pass 1 sample confirms, unpivoted before the groups (#243), on by default as in the CLI; a file
     /// saved before (no key) gets them too. Saved as `suffix_grids` before #267.
     #[serde(default = "groups_by_default", alias = "suffix_grids")]
-    pub suffix_pivots: bool,
+    pub suffix_unpivots: bool,
     /// Numbered lists the Pass 1 sample confirms, taken out into tables of rows before the grids (#264), on by default
     /// as in the CLI; a file saved before (no key) gets them too.
-    #[serde(default = "groups_by_default")]
-    pub numbered_pivots: bool,
+    /// Saved as `numbered_pivots` before #267.
+    #[serde(default = "groups_by_default", alias = "numbered_pivots")]
+    pub numbered_unpivots: bool,
     /// Pass 2 verbose logs (RAM tick, DISPATCH every 10k rows), saved since #139.
     pub verbose_logs: bool,
 }
@@ -113,8 +114,8 @@ impl ProjectConfig {
             skip_constraints: p.skip_constraints,
             tune_wal: p.tune_wal,
             group_columns: p.group_columns,
-            suffix_pivots: p.suffix_pivots,
-            numbered_pivots: p.numbered_pivots,
+            suffix_unpivots: p.suffix_unpivots,
+            numbered_unpivots: p.numbered_unpivots,
             verbose_logs: p.verbose_logs,
         }
     }
@@ -142,8 +143,8 @@ impl ProjectConfig {
             skip_constraints,
             tune_wal,
             group_columns,
-            suffix_pivots,
-            numbered_pivots,
+            suffix_unpivots,
+            numbered_unpivots,
             verbose_logs,
         } = self;
         p.source_file.clone_from(source_file);
@@ -175,8 +176,8 @@ impl ProjectConfig {
         p.skip_constraints = *skip_constraints;
         p.tune_wal = *tune_wal;
         p.group_columns = *group_columns;
-        p.suffix_pivots = *suffix_pivots;
-        p.numbered_pivots = *numbered_pivots;
+        p.suffix_unpivots = *suffix_unpivots;
+        p.numbered_unpivots = *numbered_unpivots;
         p.verbose_logs = *verbose_logs;
     }
 }
@@ -561,17 +562,24 @@ mod tests {
 
     #[test]
     fn a_project_saved_before_267_keeps_its_suffix_switch() {
-        // #267: `suffix_grids` became `suffix_pivots`; the default (on) would hide a lost value, so the test saves off.
+        // #267: `suffix_grids` became `suffix_unpivots`; the default (on) would hide a lost value, so the test saves off.
+        // `numbered_pivots` became `numbered_unpivots` too.
         let cfg = ProjectConfig {
-            suffix_pivots: false,
+            suffix_unpivots: false,
+            numbered_unpivots: false,
             ..ProjectConfig::default()
         };
         let old = toml::to_string(&cfg)
             .expect("serialize")
-            .replace("suffix_pivots =", "suffix_grids =");
-        assert!(old.contains("suffix_grids = false"), "test setup: {old}");
+            .replace("suffix_unpivots =", "suffix_grids =")
+            .replace("numbered_unpivots =", "numbered_pivots =");
+        assert!(
+            old.contains("suffix_grids = false") && old.contains("numbered_pivots = false"),
+            "test setup: {old}"
+        );
         let parsed: ProjectConfig = toml::from_str(&old).expect("deserialize");
-        assert!(!parsed.suffix_pivots);
+        assert!(!parsed.suffix_unpivots);
+        assert!(!parsed.numbered_unpivots);
     }
 
     #[test]

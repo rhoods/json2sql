@@ -98,7 +98,7 @@ impl SchemaFinalizer {
         schemas: &mut Vec<TableSchema>,
         stats: &[ColumnStats],
     ) -> Vec<OverflowWarning> {
-        // Phase 3 — per-table: apply wide-table strategies (Pivot, AutoSplit)
+        // Phase 3 — per-table: apply wide-table strategies (Unpivot, AutoSplit)
         // to remaining tables after fusion is complete.
         apply_wide_table_strategies(schemas, stats, &build_finalizer_config(self));
 

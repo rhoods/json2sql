@@ -214,7 +214,7 @@ mod tests {
     }
 
     #[test]
-    fn test_merge_slug_siblings_keyed_pivot() {
+    fn test_merge_slug_siblings_keyed_unpivot() {
         let schemas = vec![
             make_parent("products_images"),
             make_sibling(
@@ -236,7 +236,7 @@ mod tests {
     }
 
     #[test]
-    fn test_merge_numeric_siblings_keyed_pivot() {
+    fn test_merge_numeric_siblings_keyed_unpivot() {
         let schemas = vec![
             make_parent("p"),
             make_sibling("p_1", "p", &["val"]),
@@ -254,7 +254,7 @@ mod tests {
     }
 
     #[test]
-    fn test_merge_mixed_siblings_multikeyed_pivot() {
+    fn test_merge_mixed_siblings_multikeyed_unpivot() {
         let schemas = vec![
             make_parent("img"),
             make_sibling("img_1", "img", &["url"]),

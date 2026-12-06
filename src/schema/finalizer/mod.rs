@@ -3,7 +3,7 @@
 //!
 //! Reçoit les `TableEntry` accumulés par `SchemaObserver` et produit des `TableSchema`
 //! prêts pour le DDL et le Pass 2. Responsabilités : construction des colonnes, sélection
-//! de la stratégie wide-table (*pivot*, *autosplit*, *jsonb*…), détection et collapse des
+//! de la stratégie wide-table (*unpivot*, *autosplit*, *jsonb*…), détection et collapse des
 //! siblings, tri topologique (parents avant enfants). L'orchestration de ces 4 phases est
 //! implémentée dans [`orchestrator`] (struct `SchemaFinalizer`, réexportée ici).
 //!
@@ -22,7 +22,7 @@ pub use orchestrator::SchemaFinalizer;
 mod base;
 
 mod wide_strategy;
-pub use wide_strategy::{apply_suffix_pivot_split, table_keys};
+pub use wide_strategy::{apply_suffix_unpivot_split, table_keys};
 
 mod guard;
 pub use guard::apply_column_limit_guard;

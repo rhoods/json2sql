@@ -791,39 +791,39 @@ pub fn SetupScreen(mut state: Signal<AppState>) -> Element {
                                     }
                                     // Suffix grids confirmed by the sample (#243): on by default
                                     {
-                                        let grids_on = state.read().project.suffix_pivots;
+                                        let grids_on = state.read().project.suffix_unpivots;
                                         rsx! {
                                             label { style: "display:flex;align-items:center;gap:8px;cursor:pointer;font-size:var(--fs-sm);",
                                                 input {
                                                     r#type: "checkbox",
                                                     checked: grids_on,
                                                     onchange: move |e| {
-                                                        state.write().project.suffix_pivots = e.value() == "true";
+                                                        state.write().project.suffix_unpivots = e.value() == "true";
                                                         crate::config::try_save(&state.read().project);
                                                         spawn(async move { let _ = crate::screens::rederive(state).await; });
                                                     },
                                                 }
-                                                span { "Suffix pivots " }
-                                                span { style: "color:var(--fg-3);font-size:var(--fs-xs);", "(suffix_pivots, on by default)" }
+                                                span { "Suffix unpivots " }
+                                                span { style: "color:var(--fg-3);font-size:var(--fs-xs);", "(suffix_unpivots, on by default)" }
                                             }
                                         }
                                     }
                                     // Numbered lists confirmed by the sample (#264): on by default
                                     {
-                                        let lists_on = state.read().project.numbered_pivots;
+                                        let lists_on = state.read().project.numbered_unpivots;
                                         rsx! {
                                             label { style: "display:flex;align-items:center;gap:8px;cursor:pointer;font-size:var(--fs-sm);",
                                                 input {
                                                     r#type: "checkbox",
                                                     checked: lists_on,
                                                     onchange: move |e| {
-                                                        state.write().project.numbered_pivots = e.value() == "true";
+                                                        state.write().project.numbered_unpivots = e.value() == "true";
                                                         crate::config::try_save(&state.read().project);
                                                         spawn(async move { let _ = crate::screens::rederive(state).await; });
                                                     },
                                                 }
-                                                span { "Numbered pivots " }
-                                                span { style: "color:var(--fg-3);font-size:var(--fs-xs);", "(numbered_pivots, on by default: item1..item20 as rows)" }
+                                                span { "Numbered unpivots " }
+                                                span { style: "color:var(--fg-3);font-size:var(--fs-xs);", "(numbered_unpivots, on by default: item1..item20 as rows)" }
                                             }
                                         }
                                     }

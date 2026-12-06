@@ -85,7 +85,7 @@ pub fn PreviewScreen(mut state: Signal<AppState>) -> Element {
             let ov = strategy_overrides.get(&orig.name)?;
             let matches_inferred = match ov {
                 UserOverride::Columns                            => matches!(orig.inferred_strategy, InferredStrategy::Columns),
-                UserOverride::Pivot                              => matches!(orig.inferred_strategy, InferredStrategy::Pivot),
+                UserOverride::Unpivot                              => matches!(orig.inferred_strategy, InferredStrategy::Unpivot),
                 UserOverride::Jsonb                             => matches!(orig.inferred_strategy, InferredStrategy::Jsonb),
                 UserOverride::Skip                              => matches!(orig.inferred_strategy, InferredStrategy::Ignore),
                 UserOverride::Flatten { prefix, max_depth }     => matches!(&orig.inferred_strategy, InferredStrategy::Flatten { prefix: p, max_depth: d } if p == prefix && d == max_depth),
@@ -105,7 +105,7 @@ pub fn PreviewScreen(mut state: Signal<AppState>) -> Element {
         // Real children removed by cascade from a Skip elsewhere — never chosen by the user
         // directly, so they never surface in `diffs` above. Surfaced separately here so the
         // user sees, before importing, everything a Skip took down with it (#47). Same for the
-        // children a Pivot/Jsonb parent absorbs (#130).
+        // children a Unpivot/Jsonb parent absorbs (#130).
         let (_removed, cascade_warnings) =
             json2sql::schema::config::compute_skip_cascade(pass1, &strategy_overrides);
         let absorbed: Vec<String> = absorbed_names(pass1, &schemas_orig, &strategy_overrides)
@@ -320,7 +320,7 @@ pub fn PreviewScreen(mut state: Signal<AppState>) -> Element {
                         }
 
                         // Removed-with-parent section — real children removed as a side effect
-                        // of a Skip (#47) or absorbed by a Pivot/Jsonb parent (#130), never chosen
+                        // of a Skip (#47) or absorbed by a Unpivot/Jsonb parent (#130), never chosen
                         // by the user directly.
                         if !cascade_diffs.is_empty() {
                             div { style: "padding:14px 16px;border-top:1px solid var(--bd);",
@@ -328,7 +328,7 @@ pub fn PreviewScreen(mut state: Signal<AppState>) -> Element {
                                     "Removed with parent"
                                 }
                                 p { style: "font-size:var(--fs-xs);color:var(--fg-4);margin:0 0 10px;",
-                                    "Removed because their parent table was skipped, or absorbed into its Pivot/JSONB columns — not chosen individually."
+                                    "Removed because their parent table was skipped, or absorbed into its Unpivot/JSONB columns — not chosen individually."
                                 }
                                 for diff in &cascade_diffs {
                                     div {

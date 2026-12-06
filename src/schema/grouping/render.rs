@@ -90,7 +90,7 @@ fn suffixes_toml(proposal: &TableProposal) -> String {
     }
     let list: Vec<String> = parts.iter().map(|s| quoted(s)).collect();
     let why = if grid.applies {
-        "applied by itself, the sample confirms it (#243); uncomment to keep it with --no-suffix-pivots"
+        "applied by itself, the sample confirms it (#243); uncomment to keep it with --no-suffix-unpivots"
     } else {
         "to confirm, the names alone form it"
     };
@@ -107,7 +107,7 @@ fn grid_line(grid: &CheckedGrid, names_only: &str) -> Option<String> {
     let aspects = code_list(&grid.aspects);
     if grid.applies {
         Some(format!(
-            "Suffix grid applied before the groups, the sample confirms it: {aspects} (`--no-suffix-pivots` keeps it proposed)."
+            "Suffix grid applied before the groups, the sample confirms it: {aspects} (`--no-suffix-unpivots` keeps it proposed)."
         ))
     } else {
         (!grid.aspects.is_empty()).then(|| {

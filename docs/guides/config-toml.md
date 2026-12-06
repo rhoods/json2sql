@@ -21,7 +21,7 @@ files:
   - tests/integration_overrides.rs
   - tests/fixtures/
 symbols:
-  - numbered_pivots
+  - numbered_unpivots
   - key_column_name
   - declared_suffixes
   - CheckedGrid::turn_if_upside_down
@@ -120,7 +120,7 @@ pages sont en partie fausses** (§ 3). Ajouter une stratégie a sa propre fiche 
 ## Rôle
 
 Après la Pass 1, deux sources peuvent changer le schéma : le **TOML** de `--schema-config` (lu aussi par l'IHM,
-Setup > Schema config, #217) et les **overrides de l'IHM** (`UserOverride` Pivot, Jsonb, Skip, gardés dans le snapshot).
+Setup > Schema config, #217) et les **overrides de l'IHM** (`UserOverride` Unpivot, Jsonb, Skip, gardés dans le snapshot).
 Chaque `TableSchema` garde sa stratégie inférée et un override par source ; `TableSchema::effective_strategy` choisit
 dans l'ordre IHM, puis TOML, puis inférée. Le **snapshot** (`SchemaSnapshot`, un JSON) enregistre le résultat de la
 Pass 1 pour le recharger sans relire le fichier : `--schema-output` / `--schema-input` en CLI, Save / Load dans l'IHM.
@@ -147,7 +147,7 @@ Ce que chaque avertissement laisse de côté. Tous sont des avertissements : rie
 |---|---|---|
 | `UnknownTable` | une section `[t]` dont le nom n'est pas une table du schéma (nom PostgreSQL, tronqué) | toute la section |
 | `UnknownColumn` | une clé non réservée qui n'est pas une colonne | cette clé |
-| `UnknownType` | une chaîne que `parse_pg_type` ne reconnaît pas (dont `JSONB`), ou une valeur qui n'est pas une chaîne (`age = 5`, une section `[t.columns]`, #131) ; aussi `numbered_pivot` qui n'est pas un booléen (#264) | ce type (la clé `numbered_pivot`) |
+| `UnknownType` | une chaîne que `parse_pg_type` ne reconnaît pas (dont `JSONB`), ou une valeur qui n'est pas une chaîne (`age = 5`, une section `[t.columns]`, #131) ; aussi `numbered_unpivot` qui n'est pas un booléen (#264) | ce type (la clé `numbered_unpivot`) |
 | `UnknownStrategy` | une valeur de `strategy` inconnue, dont `ignore` | la stratégie |
 | `RemovedStrategy` | `strategy = "normalize_dynamic_keys"`, retirée (#200) : la fusion `sibling` automatique fait le même travail ; `strategy = "structured_pivot"`, retirée (#267) : elle ne faisait rien, `suffix_columns` applique la grille (qui s'applique toujours) | la stratégie |
 | `UnknownGroupStrategy` | `[group.g]` avec une autre stratégie que `sibling_merge` (ou `keyed_pivot`, son nom avant #267) | le groupe |
@@ -158,7 +158,7 @@ Ce que chaque avertissement laisse de côté. Tous sont des avertissements : rie
 | `ConflictingOverride` | `strategy` (une valeur qui existe encore) avec `suffix_columns` | `strategy` |
 | `BothGrids` | `suffix_columns` et `prefix_columns` dans la même section (#199) | `prefix_columns` |
 | `ArrayColumnOverride` | un type forcé sur une colonne tableau (#84) | ce type |
-| `RootOverride` | `strategy = "pivot"` sur la table racine, qui n'a pas de ligne parente (#172) | la stratégie |
+| `RootOverride` | `strategy = "unpivot"` sur la table racine, qui n'a pas de ligne parente (#172) | la stratégie |
 | `ColumnGroupsMalformed` | `column_groups` qui n'est pas une table de listes | les groupes de la table |
 | `ColumnGroupMalformed` | un groupe qui n'est pas une liste de noms | ce groupe |
 | `ColumnGroupUnknownColumn` | une colonne absente | ce groupe |
@@ -170,15 +170,15 @@ Ce que chaque avertissement laisse de côté. Tous sont des avertissements : rie
 | `ColumnGroupEmptiesParent` | des groupes qui videraient la table | les groupes de la table |
 | `ColumnGroupTooManyKeys` | groupes automatiques d'une table qui a plus de 2 000 clés au-dessus de `--group-floor` (#238) | les groupes de la table (le split seul la coupe) |
 | `ColumnGroupFusionUnconfirmed` | groupes automatiques (`--group-columns`, case de l'IHM, `"auto"`) d'une table sans signaux de données (pas d'échantillon de la Pass 1, colonnes changées depuis) dont une fusion restait à confirmer (#155) | la fusion (la table est groupée par ses noms seuls) |
-| `FlattenRefused` | `strategy = "flatten"` sur la racine, un tableau d'objets, une table qui n'est pas en `Columns` (Pivot, Jsonb, `AutoSplit`…), ou qui a des tables, des routes ou des colonnes aplaties à elle (#170) | le flatten (la table reste telle quelle) |
-| `NumberedList` | pas un problème, un avis : une liste numérotée confirmée sortie de sa table vers une table de lignes (#264) ; la CLI l'affiche en `numbered-pivots:` | rien |
+| `FlattenRefused` | `strategy = "flatten"` sur la racine, un tableau d'objets, une table qui n'est pas en `Columns` (Unpivot, Jsonb, `AutoSplit`…), ou qui a des tables, des routes ou des colonnes aplaties à elle (#170) | le flatten (la table reste telle quelle) |
+| `NumberedList` | pas un problème, un avis : une liste numérotée confirmée sortie de sa table vers une table de lignes (#264) ; la CLI l'affiche en `numbered-unpivots:` | rien |
 
 Les overrides de stratégie, qui les pose et ce qu'en fait `apply_single_user_override` (chemin IHM et snapshot) :
 
 | `UserOverride` | Posé par | `apply_single_user_override` |
 |---|---|---|
 | `Columns` | TOML `strategy = "columns"` (`toml_override`, si la table est inférée `Columns`) | pose `ui_override` si la table est `Columns`, ne change rien d'autre ; refusé si le TOML a déjà reconstruit les colonnes (`kept_toml_rebuild`) |
-| `Pivot` | TOML et IHM | reconstruit les colonnes (`apply_wide_strategy_columns`), remet la stratégie inférée ; refusé si le TOML les a déjà reconstruites autrement, gardées si c'est le même |
+| `Unpivot` | TOML (`pivot` avant #267, encore lu) et IHM | reconstruit les colonnes (`apply_wide_strategy_columns`), remet la stratégie inférée ; refusé si le TOML les a déjà reconstruites autrement, gardées si c'est le même |
 | `Jsonb` | TOML et IHM | reconstruit les colonnes, même déjà reconstruites par le TOML ; gardées si c'est le même |
 | `Skip` | IHM, et TOML `skip` (217b ; `ignore` reste refusé) | rien : `remove_skipped` (`compute_skip_cascade`, `record_skipped_children`) retire la table, son compagnon `_wide` et ses enfants ; le `skip` du TOML passe par la même fonction, après `flatten` |
 | `Flatten` | personne : le TOML `flatten` passe par `apply_flatten`, qui retire l'enfant | **rien** |
@@ -206,10 +206,10 @@ CLI : run_pipeline
     │     ├─ apply_column_groups (column_groups)
     │     └─ exclude_absorbed_children
     └─ split_with_group_columns → split_with_groups (grouping/auto.rs, partagé avec l'IHM) : les listes
-                            numérotées confirmées (apply_confirmed_lists, par défaut sauf --no-numbered-pivots, #264 ;
-                            jamais une table dont la section a numbered_pivot = false, ou une forme décidée par le
+                            numérotées confirmées (apply_confirmed_lists, par défaut sauf --no-numbered-unpivots, #264 ;
+                            jamais une table dont la section a numbered_unpivot = false, ou une forme décidée par le
                             TOML), puis les grilles de suffixes confirmées (apply_confirmed_grids → grid_decisions, par défaut sauf
-                            --no-suffix-pivots, #243, #249 ; jamais si la grille laisse une table large :
+                            --no-suffix-unpivots, #243, #249 ; jamais si la grille laisse une table large :
                             une SchemaConfig de suffix_columns passée à apply_config, sauf les tables dont la section
                             a suffix_columns, prefix_columns, strategy ou ses propres column_groups), puis les groupes
                             automatiques (par défaut sauf --no-group-columns, tables cochées du snapshot,
@@ -222,7 +222,7 @@ IHM : Pass 1 (AnalysisScreen : run_before_split) ou Load (setup.rs : persistence
     avertissements → SchemaState.config_warnings (bannière de Strategy) ; un TOML qui ne s'applique pas laisse le
     schéma sans lui
   changer de TOML recalcule le schéma depuis la Pass 1 en mémoire (rederive), sans relire le snapshot
-  StrategyScreen : boutons Pivot / Jsonb / Skip / Reset → `strategy` dans le TOML en mémoire (set_table_strategy,
+  StrategyScreen : boutons Unpivot / Jsonb / Skip / Reset → `strategy` dans le TOML en mémoire (set_table_strategy,
     toml_edit, commentaires gardés, toml_dirty) → rederive ; « Save project as » → save_project : le TOML (clé
     snapshot ajoutée si absente) et la Pass 1 seule (AppState::pass1_snapshot) dans ce snapshot ; import refusé tant
     que toml_dirty (#217 U4)
@@ -231,20 +231,20 @@ IHM : Pass 1 (AnalysisScreen : run_before_split) ou Load (setup.rs : persistence
 
 ## 3. Invariants et pièges
 
-- **Les colonnes ne disent pas la stratégie, seul `effective_strategy` le fait.** Un override Pivot ou Jsonb
+- **Les colonnes ne disent pas la stratégie, seul `effective_strategy` le fait.** Un override Unpivot ou Jsonb
   reconstruit les colonnes avec `apply_wide_strategy_columns`, qui écrit aussi `inferred_strategy` ; chaque appelant le
-  remet à la main (quatre endroits). Une table pivotée par override a donc des colonnes « key » et « value » et une stratégie
+  remet à la main (quatre endroits). Une table dépivotée par override a donc des colonnes « key » et « value » et une stratégie
   inférée `Columns`. Les gardes qui lisent `inferred_strategy` (`columns`, `suffix_columns`) la croient encore en
   colonnes : c'est `already_overridden` qui les protège, en passant avant elles.
 - **Un override ne reconstruit qu'une fois les colonnes (#129).** Avant #200, le snapshot de la CLI était écrit
   *après* le TOML et gardait `toml_override` ; il est maintenant écrit avant, mais un snapshot plus ancien le garde
   encore, et `restore_from_snapshot` applique l'IHM avant le TOML. Deux overrides peuvent donc viser la
   même table, et le second partirait des colonnes du premier (avant #129 : `value VARCHAR(2)` devenu `TEXT`, ou
-  `suffix_columns` sur une table pivotée, sans avertissement). Côté TOML, `already_overridden` : le même override est
+  `suffix_columns` sur une table dépivotée, sans avertissement). Côté TOML, `already_overridden` : le même override est
   ignoré sans bruit (snapshot rechargé avec son TOML, usage normal), un autre donne `AlreadyOverridden` (l'IHM gagne,
   comme dans `effective_strategy`). Côté IHM, `kept_toml_rebuild` : sur des colonnes déjà reconstruites par le TOML,
-  Pivot et Columns sont refusés (avertissement sur stderr seulement : l'IHM ne l'affiche pas), Jsonb reconstruit.
-  Depuis #217 U3, l'IHM n'y arrive plus : un clic Pivot remplace la `strategy` de `t` dans le TOML, il n'y a plus de
+  Unpivot et Columns sont refusés (avertissement sur stderr seulement : l'IHM ne l'affiche pas), Jsonb reconstruit.
+  Depuis #217 U3, l'IHM n'y arrive plus : un clic Unpivot remplace la `strategy` de `t` dans le TOML, il n'y a plus de
   second override.
   Autre limite : un snapshot enregistré par l'IHM avant #217 est déjà coupé, et une grille du TOML y est refusée sur
   la table `AutoSplit` (`InvalidOverride`, test `a_grid_of_the_toml_is_refused_on_a_snapshot_already_split`) ; l'IHM
@@ -252,11 +252,11 @@ IHM : Pass 1 (AnalysisScreen : run_before_split) ou Load (setup.rs : persistence
   (`pass1.json`), avant le split : la limite ne touche plus que ces anciens snapshots.
   Vérifié en `--dry-run` sur les quatre enchaînements. **Limites** : `suffix_columns` et
   `flatten` ne posent pas `toml_override`. Rejouer les mêmes `suffix_columns` sur un snapshot ne change rien
-  (`suffix_columns_already_applied`, #163) ; d'autres suffixes donnent `InvalidOverride`. Un `pivot` posé ensuite sur
+  (`suffix_columns_already_applied`, #163) ; d'autres suffixes donnent `InvalidOverride`. Un `unpivot` posé ensuite sur
   la table d'identité n'a pas été revérifié depuis #163. Rejouer `flatten` semble sans effet
   (colonnes dédoublonnées par nom), non testé.
 - **Les deux chemins d'override finissent par `exclude_absorbed_children`** : `apply_overrides_complete` (TOML) et
-  `apply_user_overrides` (IHM). Une table enfant laissée sous un parent Pivot ou Jsonb reçoit ses données *en plus* du
+  `apply_user_overrides` (IHM). Une table enfant laissée sous un parent Unpivot ou Jsonb reçoit ses données *en plus* du
   parent : la Pass 2 descend dans tout enfant présent dans le schéma (`recurse_children`). C'était le cas de l'IHM
   avant #130 (vérifié sur PostgreSQL, `test_ui_jsonb_on_root_does_not_duplicate_children`). L'IHM montre ces tables
   (`absorbed_names`) : badge « merged » dans Strategy, section « Removed with parent » dans Preview.
@@ -269,7 +269,7 @@ IHM : Pass 1 (AnalysisScreen : run_before_split) ou Load (setup.rs : persistence
   l'objet : la fusion est refusée (`GroupMemberUnsupported`, les membres restent des tables séparées) pour un membre
   qui n'est pas un objet du même parent que les autres, dont la stratégie n'est pas `Columns`, ou qui a ses propres
   tables enfants. Fusionné, ce dernier perdait leurs données sans anomalie (vérifié : `home.geo` d'un membre `home`).
-  Un parent qui absorbe ses enfants (`Jsonb`, `Pivot`…) ne reçoit pas de route : le groupe part avec eux dans
+  Un parent qui absorbe ses enfants (`Jsonb`, `Unpivot`…) ne reçoit pas de route : le groupe part avec eux dans
   `exclude_absorbed_children` ; une route le garderait, et la Pass 2 l'écrirait en plus du blob (vérifié en
   `--dry-run`). **Limites**, déduites du code : un groupe nommé comme la clé d'un de ses membres (`[group.home]` pour
   `people.home`) est pris pour une route directe, et ce membre retombe en anomalies ; un Jsonb posé ensuite par l'IHM
@@ -280,7 +280,7 @@ IHM : Pass 1 (AnalysisScreen : run_before_split) ou Load (setup.rs : persistence
   garde sa longueur (avec la marge de 20 % de la Pass 1 : `VARCHAR(4)` devient `VARCHAR(5)`), `TEXT` reste `TEXT`.
   Avant #117 la longueur était oubliée : `unit` sortait en `VARCHAR(1)`, et la Pass 2 mettait à `NULL` toute unité de
   plus d'une lettre (vérifié sur 20 000 lignes OFF : 148 035 unités perdues sur 286 615). Les colonnes tableau PG et
-  `JSONB` restent sur la table d'identité : la Pass 2 n'envoie au pivot que des valeurs simples (ni objets ni tableaux).
+  `JSONB` restent sur la table d'identité : la Pass 2 n'envoie à l'unpivot que des valeurs simples (ni objets ni tableaux).
 - **Ce que `--suggest` écrit dans `suffix_columns`, `declared_suffixes` doit le relire tel quel** (#213). Un tiret bas est
   ajouté devant un suffixe qui commence par une minuscule ou un chiffre (`unit` → `_unit`), après un préfixe qui ne
   finit ni par un tiret bas ni par `-` ; `-kcal`, `Min` (camelCase) et `min-` sont lus tels quels. Une grille à l'envers en
@@ -290,7 +290,7 @@ IHM : Pass 1 (AnalysisScreen : run_before_split) ou Load (setup.rs : persistence
   d'objets donnait une colonne toujours `NULL`, une table `Jsonb` une colonne `data` `NULL`, et les tables filles de
   l'enfant disparaissaient avec leurs données, sans anomalie (vérifié sur PostgreSQL). `flatten_refusal` refuse donc
   (`FlattenRefused`, la table reste) : la racine, un tableau d'objets (dont une clé tantôt objet, tantôt tableau,
-  #169), une stratégie autre que `Columns`, des tables enfants (compagnons `_wide` / `_pivot` compris), des routes ou
+  #169), une stratégie autre que `Columns`, des tables enfants (compagnons `_wide` / `_unpivot` compris), des routes ou
   des colonnes déjà aplaties. Le refus est vérifié dans la boucle différée, après les autres overrides : aplatir
   `t_n` et son enfant `t_n_sub` donne le même résultat dans les deux ordres du TOML (`t_n_sub` dans `t_n`, `t_n`
   refusée). **Limite** : une table refusée a déjà rendu ses groupes de colonnes (`dissolve_column_groups` passe avant),
@@ -300,7 +300,7 @@ IHM : Pass 1 (AnalysisScreen : run_before_split) ou Load (setup.rs : persistence
   `UnknownType`, comme `age = 5`, sans rien changer (#131). Restent ignorés sans avertissement : un `max_depth` hors
   de 0..255 (remplacé par 1), un `suffix_columns` sans chaîne.
 - **Des noms réservés.** `strategy`, `suffix_columns`, `prefix_columns`, `id_column`, `prefix`, `max_depth`,
-  `column_groups` et `numbered_pivot` (#264) sont des clés de la table : une colonne qui porte un de ces noms ne peut pas être typée. Une table nommée `group` ne peut pas
+  `column_groups` et `numbered_unpivot` (#264) sont des clés de la table : une colonne qui porte un de ces noms ne peut pas être typée. Une table nommée `group` ne peut pas
   être configurée : `[group]` est lu comme les groupes de fusion (erreur de lecture du TOML, vérifié). De même
   `snapshot` (217b), lu comme le chemin du snapshot.
 - **`strategy = "ignore"` n'existe pas** : il donne `UnknownStrategy` (vérifié). Skip s'écrit `skip` dans le TOML

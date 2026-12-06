@@ -32,7 +32,7 @@
 //! - fn `truncate_to_pg_limit` — tronque un identifiant à la limite `PostgreSQL` (63 octets).
 //! - fn `floor_char_boundary` — tronque au dernier caractère UTF-8 valide.
 //! - fn `truncate_table_name` — tronque un nom de table en dépiautant les segments de chemin avant repli hash.
-//! - fn `derived_table_name` — nom d'une table dérivée d'une autre (`_key`, `_pivot`…), nettoyé et coupé à 53 octets par le début (#180).
+//! - fn `derived_table_name` — nom d'une table dérivée d'une autre (`_key`, `_unpivot`…), nettoyé et coupé à 53 octets par le début (#180).
 //! - fn `unique_derived_table_name` — idem, avec un hash de la clé brute si le nom est déjà pris (#180).
 //! - fn `group_table_name` — nom de la table 1:1 d'un groupe de colonnes (`{parent}_{groupe}`, 53 octets au plus, hash au-delà).
 //! - fn `short_hash` — hash FNV-1a 64 bits, 7 caractères hex (stable entre versions).
@@ -405,7 +405,7 @@ fn floor_char_boundary(s: &str, max_bytes: usize) -> &str {
     &s[..s.floor_char_boundary(max_bytes)]
 }
 
-/// Name of a table built by appending to another table's name (`{parent}_key`, `{table}_pivot`…), cut like a
+/// Name of a table built by appending to another table's name (`{parent}_key`, `{table}_unpivot`…), cut like a
 /// registry name (#180): sanitized, then leading words dropped until it fits [`PG_TABLE_MAX_IDENT`], so the end that
 /// tells the tables apart stays readable; a hash only when no tail fits.
 /// Two raw names can give the same result (`es` / `ES`, `nutriscore.data` / `nutriscore_data`): a caller that
