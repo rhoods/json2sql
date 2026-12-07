@@ -70,8 +70,12 @@ pub struct ProjectConfig {
     #[serde(default = "groups_by_default")]
     pub group_columns: bool,
     /// Suffix grids the Pass 1 sample confirms, unpivoted before the groups (#243), on by default as in the CLI; a file
-    /// saved before (no key) gets them too. Saved as `suffix_grids` before #267.
-    #[serde(default = "groups_by_default", alias = "suffix_grids")]
+    /// saved before (no key) gets them too. Saved as `suffix_grids` before #267, then `suffix_pivots` (PR #268).
+    #[serde(
+        default = "groups_by_default",
+        alias = "suffix_grids",
+        alias = "suffix_pivots"
+    )]
     pub suffix_unpivots: bool,
     /// Numbered lists the Pass 1 sample confirms, taken out into tables of rows before the grids (#264), on by default
     /// as in the CLI; a file saved before (no key) gets them too.
@@ -580,6 +584,10 @@ mod tests {
         let parsed: ProjectConfig = toml::from_str(&old).expect("deserialize");
         assert!(!parsed.suffix_unpivots);
         assert!(!parsed.numbered_unpivots);
+        // `suffix_pivots` on master for a day (PR #268).
+        let old = old.replace("suffix_grids =", "suffix_pivots =");
+        let parsed: ProjectConfig = toml::from_str(&old).expect("deserialize");
+        assert!(!parsed.suffix_unpivots, "{old}");
     }
 
     #[test]

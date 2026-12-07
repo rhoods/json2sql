@@ -352,10 +352,13 @@ mod tests {
     #[test]
     fn test_no_suffix_grids_is_renamed_no_suffix_unpivots() {
         // #267: the suffix grid is an unpivot like the numbered list; the old name fails and clap points to the new one.
-        let err = Cli::try_parse_from(["json2sql", "--input", "data.json", "--no-suffix-grids"])
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("'--no-suffix-unpivots'"), "{err}");
+        // `--no-suffix-pivots`: its name on master for a day (PR #268).
+        for old in ["--no-suffix-grids", "--no-suffix-pivots"] {
+            let err = Cli::try_parse_from(["json2sql", "--input", "data.json", old])
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("'--no-suffix-unpivots'"), "{old}: {err}");
+        }
     }
 
     #[test]

@@ -276,8 +276,8 @@ pub enum InferredStrategy {
     /// -- 2 rows: ("energy",250,1046,"kcal"), ("fat",12,50,"g")
     /// ```
     ///
-    /// Named `StructuredPivot` before #267: the alias reads the snapshots saved then.
-    #[serde(alias = "StructuredPivot")]
+    /// Named `StructuredPivot` before #267, then `SuffixPivot` (PR #268): the aliases read the snapshots saved then.
+    #[serde(alias = "StructuredPivot", alias = "SuffixPivot")]
     SuffixUnpivot(SuffixSchema),
 
     /// Sibling merge: N child tables with the same schema merged into one, with a key column
@@ -970,6 +970,20 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<UserOverride>(r#""Pivot""#).unwrap(),
             UserOverride::Unpivot
+        );
+        // The suffix unpivot was `SuffixPivot` on master for a day (PR #268).
+        let suffix = InferredStrategy::SuffixUnpivot(SuffixSchema {
+            suffix_cols: Vec::new(),
+            value_type: PgType::Text,
+            side: GridSide::Suffix,
+        });
+        let old =
+            serde_json::to_string(&suffix)
+                .unwrap()
+                .replacen("SuffixUnpivot", "SuffixPivot", 1);
+        assert_eq!(
+            serde_json::from_str::<InferredStrategy>(&old).unwrap(),
+            suffix
         );
     }
 
