@@ -13,22 +13,24 @@ Rappel des colonnes générées :
 - `j2s_<parent>_id` : la ligne parente (clé étrangère) ;
 - `j2s_order` : la position de l'élément dans un tableau d'objets.
 
-**Ce qu'est un pivot.** Dans json2sql, un pivot transforme des clés ou des colonnes en **lignes** : une ligne du JSON
-en donne plusieurs dans la table du pivot. C'est le sens inverse du `PIVOT` de SQL, qui fait des colonnes avec des
-lignes ; le pivot de json2sql correspond à l'`UNPIVOT` de SQL. Il y en a trois, qui diffèrent par ce qui devient un nom
-de colonne (#267) :
+**Ce qu'est un unpivot.** Un unpivot transforme des clés ou des colonnes en **lignes** : une ligne du JSON en donne
+plusieurs dans la table de l'unpivot, comme l'`UNPIVOT` de SQL (le `PIVOT` de SQL fait l'inverse). Il y en a trois, qui
+diffèrent par ce qui devient un nom de colonne (appelés « pivot » avant #267) :
 
-| Pivot | Une ligne par… | Colonnes de la table du pivot |
+| Unpivot | Une ligne par… | Colonnes de la table de l'unpivot |
 |---|---|---|
-| `pivot` (clé/valeur) | clé | `key`, `value` : aucun nom de clé ne devient une colonne |
-| pivot de suffixes (`suffix_pivot`) | base (`energy`, `fat`) | `name`, `value`, une par suffixe (`_100g` → `100g`, `_unit` → `unit`) |
-| pivot numéroté (`numbered_pivot`) | rang rempli (1, 2…) | `j2s_order`, une par base (`strIngredient`, `strMeasure`) |
+| `unpivot` (clé/valeur) | clé | `key`, `value` : aucun nom de clé ne devient une colonne |
+| unpivot de suffixes (`suffix_unpivot`) | base (`energy`, `fat`) | `name`, `value`, une par suffixe (`_100g` → `100g`, `_unit` → `unit`) |
+| unpivot numéroté (`numbered_unpivot`) | rang rempli (1, 2…) | `j2s_order`, une par base (`strIngredient`, `strMeasure`) |
 
-Le pivot de suffixes lit aussi la grille à l'envers, parties en début de clé (`min_temperature` : la colonne `min`,
+Le split et l'unpivot de suffixes mettent leurs lignes dans une table compagnon `{table}_unpivot` (`{table}_pivot` avant
+#267) ; `strategy = "unpivot"` les met dans la table elle-même, et l'unpivot numéroté dans `{table}_{nom}`.
+
+L'unpivot de suffixes lit aussi la grille à l'envers, parties en début de clé (`min_temperature` : la colonne `min`,
 avec `prefix_columns`, voir [plus bas](#grille-de-suffixes-suffix_columns--des-clés-à-suffixes-en-lignes-typées)) :
 même table, même nom.
 
-La **fusion sibling** (`sibling_merge`) n'est pas un pivot : elle réunit des objets frères de même forme dans une
+La **fusion sibling** (`sibling_merge`) n'est pas un unpivot : elle réunit des objets frères de même forme dans une
 seule table, une ligne par objet, au lieu d'une table par clé ; la **fusion par forme** (`sibling_merge_by_shape`) fait
 une table par forme quand ces objets n'ont pas tous les mêmes colonnes.
 
@@ -40,8 +42,8 @@ Ce que json2sql décide seul, d'après la **structure** du JSON (#200) :
   `--disable-strategy sibling`) ou la case « Sibling merge » de Setup > Strategy selection.
 
 Ce que json2sql trouve d'après les **noms** des clés et que les **données** confirment, appliqué par défaut : les
-listes numérotées (`strIngredient1..20`), sorties en une table de lignes (#264 ; `--no-numbered-pivots` les garde en
-colonnes, voir [plus bas](#liste-numérotée--des-colonnes-numérotées-en-lignes)), puis la grille de suffixes d'une table enfant, quand l'échantillon de la Pass 1 la confirme (#243 ; `--no-suffix-pivots` la
+listes numérotées (`strIngredient1..20`), sorties en une table de lignes (#264 ; `--no-numbered-unpivots` les garde en
+colonnes, voir [plus bas](#liste-numérotée--des-colonnes-numérotées-en-lignes)), puis la grille de suffixes d'une table enfant, quand l'échantillon de la Pass 1 la confirme (#243 ; `--no-suffix-unpivots` la
 laisse proposée, voir [plus bas](#grille-de-suffixes-suffix_columns--des-clés-à-suffixes-en-lignes-typées)), puis les
 groupes de colonnes sur les clés qui restent (#238 ; `--no-group-columns` les coupe). `--suggest` écrit ce que les
 noms proposent dans un TOML ; l'utilisateur garde ce qui lui convient et relance avec `--schema-config`. Le reste se
@@ -56,7 +58,7 @@ seul.
 > | Écrit par | l'utilisateur, `--suggest`, l'IHM (Save, Save as…) | la CLI (`--schema-output`), l'IHM (premier Save du projet, `pass1.json`) |
 > | Lu par | la CLI (`--schema-config`), l'IHM (Setup > Schema config) | la CLI (`--schema-input`, ou la clé `snapshot` du TOML), l'IHM (en ouvrant le TOML, ou Load) |
 >
-> Dans l'IHM, le TOML est le projet (#217) : les choix de l'écran Strategy (Pivot, Jsonb, Skip, groupes de colonnes)
+> Dans l'IHM, le TOML est le projet (#217) : les choix de l'écran Strategy (Unpivot, Jsonb, Skip, groupes de colonnes)
 > s'écrivent dans le TOML, et « Save » l'enregistre, avec la Pass 1 la première fois (`pass1.json`, clé `snapshot`). Le TOML
 > s'applique comme dans la CLI : après la Pass 1 ou le chargement du snapshot, **avant** le split des tables larges.
 > Ses avertissements s'affichent en tête de l'écran Strategy.
@@ -105,7 +107,7 @@ CREATE TABLE products_reviews (  -- le tableau "reviews"
 
 ---
 
-## `pivot` : des clés dynamiques en lignes clé/valeur
+## `unpivot` : des clés dynamiques en lignes clé/valeur
 
 Pour un objet dont les clés sont des données (une langue, un pays, une date…) et les valeurs du même type.
 
@@ -116,13 +118,13 @@ Pour un objet dont les clés sont des données (une langue, un pays, une date…
 
 ```bash
 json2sql --input examples/strategies/scores.jsonl --dry-run                                            # sans
-json2sql --input examples/strategies/scores.jsonl --schema-config examples/strategies/pivot.toml --dry-run  # avec
+json2sql --input examples/strategies/scores.jsonl --schema-config examples/strategies/unpivot.toml --dry-run  # avec
 ```
 
 ```toml
-# pivot.toml
+# unpivot.toml
 [scores_scores]
-strategy = "pivot"
+strategy = "unpivot"
 ```
 
 Sans : une colonne par clé rencontrée, une nouvelle langue ajoute une colonne.
@@ -152,9 +154,9 @@ CREATE TABLE scores_scores (
 ```
 
 Sans TOML, le split fait presque la même chose sur une table large et creuse aux valeurs d'un seul type : la table
-garde son nom, vide, et les lignes clé/valeur vont dans un compagnon `scores_scores_pivot` (voir
-[le split](#le-split--les-tables-larges-et-creuses)). `strategy = "pivot"` les met dans la table elle-même, et la table
-absorbe ses tables enfants.
+garde son nom, vide, et les lignes clé/valeur vont dans un compagnon `scores_scores_unpivot` (voir
+[le split](#le-split--les-tables-larges-et-creuses)). `strategy = "unpivot"` les met dans la table elle-même, et la table
+absorbe ses tables enfants. L'ancienne valeur `strategy = "pivot"` est encore lue (#267).
 
 ---
 
@@ -214,19 +216,19 @@ Pass 1 la confirme, avant les groupes de colonnes :
 - ce que la grille laisse dans la table n'en fait pas une table large (au plus `--wide-column-threshold` colonnes) :
   la table d'une grille n'est plus coupée par le split, ses clés rares resteraient toutes en colonnes. Sinon, la
   table garde ses groupes et son split, comme sans la grille (#249) ;
-- une table que le split pivoterait (valeurs d'un seul type, `x_min`, `x_max`, `x_avg` en nombres) reçoit aussi sa
+- une table que le split dépivoterait (valeurs d'un seul type, `x_min`, `x_max`, `x_avg` en nombres) reçoit aussi sa
   grille, vérifiée sur ses clés présentes dans au moins `--group-floor` des lignes (#249) ;
 - une table enfant, jamais la racine (#172), avec un échantillon de la Pass 1 (pas sous un tableau d'objets).
 
-Aucun suffixe connu n'est codé dans l'outil : seuls les noms et les données décident. `--no-suffix-pivots` (ou la case
-« Suffix pivots » de Setup) laisse la grille proposée par `--suggest` ; `suffix_columns = []` dans la section d'une table
+Aucun suffixe connu n'est codé dans l'outil : seuls les noms et les données décident. `--no-suffix-unpivots` (ou la case
+« Suffix unpivots » de Setup) laisse la grille proposée par `--suggest` ; `suffix_columns = []` dans la section d'une table
 la garde en colonnes (« Keep as columns » de l'écran Strategy, #199). Une section du TOML qui a `suffix_columns`,
 `prefix_columns`, `strategy` ou ses propres `column_groups` décide seule. L'exemple ci-dessous est trop petit pour la
 grille automatique (moins de 20 colonnes) : le TOML la demande.
 
 ```bash
-json2sql --input tests/fixtures/suffix_pivot.jsonl --table products --dry-run                                # sans
-json2sql --input tests/fixtures/suffix_pivot.jsonl --table products --schema-config examples/strategies/grille.toml --dry-run  # avec
+json2sql --input tests/fixtures/suffix_unpivot.jsonl --table products --dry-run                                # sans
+json2sql --input tests/fixtures/suffix_unpivot.jsonl --table products --schema-config examples/strategies/grille.toml --dry-run  # avec
 ```
 
 ```toml
@@ -238,7 +240,7 @@ suffix_columns = ["_100g", "_serving"]
 Sans : une colonne par clé dans `products_nutrients` (l'objet a moins de colonnes que le seuil des tables larges ; plus
 large et creux, il passerait par le split).
 
-Avec : la grille part dans une table `products_nutrients_pivot`, avec une ligne par nom et une colonne par suffixe.
+Avec : la grille part dans une table `products_nutrients_unpivot`, avec une ligne par nom et une colonne par suffixe.
 `products_nutrients` garde son nom et tout ce qui n'est pas dans la grille.
 
 ```sql
@@ -248,7 +250,7 @@ CREATE TABLE products_nutrients (
     -- ici, les autres clés de l'objet : textes, tableaux… ; ses objets restent des tables filles
 );
 
-CREATE TABLE products_nutrients_pivot (
+CREATE TABLE products_nutrients_unpivot (
     j2s_id UUID NOT NULL,
     j2s_products_nutrients_id UUID NOT NULL,
     name TEXT,         -- 'calories', 'fat', 'salt'
@@ -283,7 +285,7 @@ colonnes sont au début des clés :
 prefix_columns = ["min_", "max_", "avg_"]
 ```
 
-donne `meteo_pivot (name, min, max, avg)`, une ligne par mesure (`name = 'temperature'`). Un `_` est ajouté à la fin
+donne `meteo_unpivot (name, min, max, avg)`, une ligne par mesure (`name = 'temperature'`). Un `_` est ajouté à la fin
 d'un préfixe qui n'en a pas (`min` devient `min_`) ; un préfixe qui finit par `-` est lu tel quel (`min-`, #213). Une grille
 à l'envers en camelCase (`minTemp`, `maxTemp`…) n'est pas proposée : `min` se relirait `min_`. Avec `suffix_columns` dans la même section, `suffix_columns`
 s'applique et `prefix_columns` est ignoré, avec un avertissement.
@@ -292,7 +294,7 @@ s'applique et `prefix_columns` est ignoré, avec un avertissement.
 large : `--suggest` les propose, le TOML décide. Les noms ne disent pas si des clés sont des champs ou des données.
 Sur OpenFoodFacts, `owner_fields` a des clés en `{champ}_{langue}` (`product_name_fr`, `generic_name_nl`…), mais ses
 valeurs sont des horodatages : la date à laquelle le producteur a rempli chaque champ. Ses clés sont des données, et
-le pivot `(key, value)` est la bonne forme ; une grille rangerait des dates dans une colonne par langue.
+l'unpivot `(key, value)` est la bonne forme ; une grille rangerait des dates dans une colonne par langue.
 
 **La proposer.** `--suggest FICHIER` cherche une grille dans chaque table d'au moins 20 colonnes de données et l'écrit
 **en commentaire** sous la section de la table : `# suffix_columns = ["_100g", "_serving"]`. Enlever le `#` l'applique.
@@ -378,13 +380,13 @@ racine par des objets (pas sous un tableau d'objets). Une colonne remontée d'un
 famille. Une famille dont les nombres sont des valeurs (années, codes) n'est pas transformée ; le rapport de
 `--suggest` la signale.
 
-**Régler.** `--no-numbered-pivots` (ou la case « Numbered pivots » de Setup) garde toutes les familles en colonnes ;
-`numbered_pivot = false` dans la section d'une table du TOML garde les siennes. Une section avec `suffix_columns`,
+**Régler.** `--no-numbered-unpivots` (ou la case « Numbered unpivots » de Setup) garde toutes les familles en colonnes ;
+`numbered_unpivot = false` dans la section d'une table du TOML garde les siennes. Une section avec `suffix_columns`,
 `prefix_columns`, `strategy` ou ses propres `column_groups` garde aussi ses colonnes : elle les nomme. La table de
 lignes, elle, ne se règle pas dans le TOML : comme une table de groupe automatique, elle n'existe qu'après lui, et une
 section à son nom donne l'avertissement « not found » ; l'écran Stratégie de l'IHM la montre en lecture seule. Elle
 n'est ni coupée par le split ni découpée en groupes. L'import écrit une ligne par table de lignes créée
-(`numbered-pivots: numbered list of 'meals' taken out into 'meals_stringredient'…`). Une valeur de `numbered_pivot` qui n'est
+(`numbered-unpivots: numbered list of 'meals' taken out into 'meals_stringredient'…`). Une valeur de `numbered_unpivot` qui n'est
 pas un booléen (`"false"`) est signalée et ignorée.
 
 ## `sibling` : des objets de même forme fusionnés en une table
@@ -455,14 +457,14 @@ règle pour la table racine et pour une table enfant, qu'elle ait des sous-objet
    └─ oui → une colonne par clé
 3. Sinon, le split :
    - table enfant aux valeurs d'un seul type (toutes des nombres, toutes du texte…) : les clés sont des
-     données (devises, langues…), toutes partent en lignes clé/valeur dans un compagnon {table}_pivot ;
+     données (devises, langues…), toutes partent en lignes clé/valeur dans un compagnon {table}_unpivot ;
    - table racine, table fusionnée (sibling, #137), ou types mélangés : les clés présentes dans au moins
      --stable-threshold des lignes restent des colonnes, les autres partent dans un compagnon {table}_wide.
 ```
 
 Aucune clé n'est jetée : même une clé vue une seule fois va dans le compagnon (`--rare-threshold` n'existe plus, #200).
 Les colonnes tableau PostgreSQL et les objets enfants restent sur la table. Une table qui a une stratégie dans le TOML
-(`strategy = "columns"` compris) ou un choix dans l'IHM (Pivot, Jsonb) n'est pas coupée.
+(`strategy = "columns"` compris) ou un choix dans l'IHM (Unpivot, Jsonb) n'est pas coupée.
 
 **Types mélangés : les clés fréquentes en colonnes.**
 
@@ -513,7 +515,7 @@ CREATE TABLE products_wide (
 Le type de `value` est celui qui accepte toutes les valeurs du compagnon ; des types mélangés donnent `TEXT`, où
 `false` devient `'false'`.
 
-**Un seul type : toutes les clés en clé/valeur.** Avec le fichier de l'exemple `pivot` (3 lignes : sous 10 lignes, une
+**Un seul type : toutes les clés en clé/valeur.** Avec le fichier de l'exemple `unpivot` (3 lignes : sous 10 lignes, une
 table n'est jamais jugée stable, d'où le split malgré « 100% stable » dans le journal) :
 
 ```bash
@@ -525,7 +527,7 @@ CREATE TABLE scores_scores (
     j2s_id UUID NOT NULL,
     j2s_scores_id UUID NOT NULL
 );
-CREATE TABLE scores_scores_pivot (
+CREATE TABLE scores_scores_unpivot (
     j2s_id UUID NOT NULL,
     j2s_scores_scores_id UUID NOT NULL,
     key TEXT,          -- 'fr', 'de'…
@@ -551,7 +553,7 @@ strategy = "flatten"
 prefix = "brand_"
 ```
 
-Seul un objet simple s'aplatit : une table en `Columns`, sans tables filles. Un tableau d'objets, une table pivot ou
+Seul un objet simple s'aplatit : une table en `Columns`, sans tables filles. Un tableau d'objets, une table dépivotée ou
 JSONB, ou un objet qui contient d'autres objets ou tableaux d'objets restent des tables, avec un avertissement
 (`cannot be flattened`) : les aplatir perdrait des données.
 

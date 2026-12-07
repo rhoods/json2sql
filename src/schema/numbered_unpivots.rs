@@ -1,7 +1,7 @@
 //! Application of the numbered lists (#264) to the pre-split schema: each list leaves its table for a table of rows.
 //!
 //! A numbered list ([`NumberedList`], detected by [`crate::schema::grouping::numbered`]) is taken out of its table, which
-//! keeps its other columns and lists the new table in `numbered_pivots`. The table of rows is `{table}_{name}` (53 bytes
+//! keeps its other columns and lists the new table in `numbered_unpivots`. The table of rows is `{table}_{name}` (53 bytes
 //! at most, a hash when longer; `_2`, `_3`… when the name is taken), an array-of-objects child of the table: a
 //! `j2s_id`, the foreign key to the table, `j2s_order` (the rank, the number of the name: 1 for `strIngredient1`)
 //! and one column per family, whose type is that of its members widened. Its `rank_keys` say which key of the parent
@@ -12,7 +12,7 @@
 //! nothing: applying the lists again to a saved schema is a no-op.
 //!
 //! Fonctions :
-//! - fn `apply_numbered_pivots` — sort chaque liste de sa table vers une table de lignes, statistiques comprises.
+//! - fn `apply_numbered_unpivots` — sort chaque liste de sa table vers une table de lignes, statistiques comprises.
 //! - fn `apply_one` — sort une liste de sa table, si la table a encore tous ses membres.
 //! - fn `list_table` — la table de lignes d'une liste : colonnes générées, une colonne par famille, clés par rang.
 //! - fn `family_column` — la colonne d'une famille dans la table de lignes : type et échelle élargis de ses membres.
@@ -32,7 +32,7 @@ use crate::schema::type_tracker::{widen_pg_types, PgType};
 
 /// Takes each of `lists` out of its table into a table of rows, inserted right after it, and moves the statistics
 /// of its members to that table. Returns the names of the tables of rows created.
-pub fn apply_numbered_pivots(
+pub fn apply_numbered_unpivots(
     schemas: &mut Vec<TableSchema>,
     stats: &mut Vec<ColumnStats>,
     lists: &[NumberedList],
@@ -66,8 +66,8 @@ fn apply_one(
     parent
         .columns
         .retain(|c| c.is_generated || !members.contains(c.name.as_str()));
-    parent.numbered_pivots.push(name.clone());
-    let offset = parent.column_groups.len() + parent.numbered_pivots.len();
+    parent.numbered_unpivots.push(name.clone());
+    let offset = parent.column_groups.len() + parent.numbered_unpivots.len();
     schemas.insert((at + offset).min(schemas.len()), table);
     Some(name)
 }
@@ -299,12 +299,12 @@ mod tests {
     #[test]
     fn a_list_leaves_its_table_for_a_table_of_rows() {
         let (mut schemas, mut stats, list) = meals();
-        let created = apply_numbered_pivots(&mut schemas, &mut stats, &[list]);
+        let created = apply_numbered_unpivots(&mut schemas, &mut stats, &[list]);
         assert_eq!(created, ["meals_stringredient"]);
         let parent = &schemas[0];
         let kept: Vec<&str> = parent.data_columns().map(|c| c.name.as_str()).collect();
         assert_eq!(kept, ["strmeal"]);
-        assert_eq!(parent.numbered_pivots, ["meals_stringredient"]);
+        assert_eq!(parent.numbered_unpivots, ["meals_stringredient"]);
         let rows = &schemas[1];
         assert_eq!(rows.parent_table.as_deref(), Some("meals"));
         assert_eq!(rows.child_kind, Some(ChildKind::ObjectArray));
@@ -344,7 +344,7 @@ mod tests {
     #[test]
     fn the_members_statistics_become_one_per_column_of_the_table_of_rows() {
         let (mut schemas, mut stats, list) = meals();
-        apply_numbered_pivots(&mut schemas, &mut stats, &[list]);
+        apply_numbered_unpivots(&mut schemas, &mut stats, &[list]);
         let shape: Vec<(&str, &str, u64)> = stats
             .iter()
             .map(|s| {
@@ -368,10 +368,10 @@ mod tests {
     #[test]
     fn applying_again_changes_nothing() {
         let (mut schemas, mut stats, list) = meals();
-        apply_numbered_pivots(&mut schemas, &mut stats, std::slice::from_ref(&list));
+        apply_numbered_unpivots(&mut schemas, &mut stats, std::slice::from_ref(&list));
         let (tables, count) = (schemas.len(), stats.len());
         assert_eq!(
-            apply_numbered_pivots(&mut schemas, &mut stats, &[list]),
+            apply_numbered_unpivots(&mut schemas, &mut stats, &[list]),
             Vec::<String>::new()
         );
         assert_eq!((schemas.len(), stats.len()), (tables, count));
@@ -385,7 +385,7 @@ mod tests {
             vec!["x".to_string()],
             0,
         ));
-        let created = apply_numbered_pivots(&mut schemas, &mut stats, &[list]);
+        let created = apply_numbered_unpivots(&mut schemas, &mut stats, &[list]);
         assert_eq!(created, ["meals_stringredient_2"]);
     }
 }

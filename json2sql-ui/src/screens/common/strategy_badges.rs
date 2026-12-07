@@ -11,9 +11,9 @@ use json2sql::schema::table_schema::{InferredStrategy, UserOverride};
 pub const fn strategy_label(s: &InferredStrategy) -> &'static str {
     match s {
         InferredStrategy::Columns => "COLUMNS",
-        InferredStrategy::Pivot => "PIVOT",
+        InferredStrategy::Unpivot => "UNPIVOT",
         InferredStrategy::Jsonb => "JSONB",
-        InferredStrategy::SuffixPivot(_) => "SUFFIX PIVOT",
+        InferredStrategy::SuffixUnpivot(_) => "SUFFIX UNPIVOT",
         InferredStrategy::SiblingMerge(_) => "SIBLING MERGE",
         InferredStrategy::SiblingMergeByShape(_) => "MERGE BY SHAPE",
         InferredStrategy::AutoSplit { .. } => "AUTO SPLIT",
@@ -27,10 +27,10 @@ pub const fn strategy_badge(s: &InferredStrategy) -> (&'static str, &'static str
     match s {
         InferredStrategy::Columns => ("default", "columns"),
         InferredStrategy::Jsonb => ("jsonb", "jsonb"),
-        InferredStrategy::Pivot => ("pivot", "pivot"),
+        InferredStrategy::Unpivot => ("pivot", "unpivot"),
         InferredStrategy::Ignore => ("skip", "skip"),
         InferredStrategy::Flatten { .. } => ("flatten", "flatten"),
-        InferredStrategy::SuffixPivot(_) => ("pivot", "suffix pivot"),
+        InferredStrategy::SuffixUnpivot(_) => ("pivot", "suffix unpivot"),
         InferredStrategy::SiblingMerge(_) => ("merge", "sibling merge"),
         InferredStrategy::SiblingMergeByShape(_) => ("merge", "merge by shape"),
         InferredStrategy::AutoSplit { .. } => ("split", "auto split"),
@@ -40,7 +40,7 @@ pub const fn strategy_badge(s: &InferredStrategy) -> (&'static str, &'static str
 pub const fn user_override_badge(o: &UserOverride) -> (&'static str, &'static str) {
     match o {
         UserOverride::Columns => ("columns", "columns"),
-        UserOverride::Pivot => ("pivot", "pivot"),
+        UserOverride::Unpivot => ("pivot", "unpivot"),
         UserOverride::Jsonb => ("jsonb", "jsonb"),
         UserOverride::Skip => ("skip", "skip"),
         UserOverride::Flatten { .. } => ("flatten", "flatten"),
@@ -60,17 +60,17 @@ mod tests {
 
     #[test]
     fn strategy_badge_uses_effective_strategy_not_inferred() {
-        // Table with ui_override=Pivot but inferred as Columns
+        // Table with ui_override=Unpivot but inferred as Columns
         let mut t = make_table("tags", None);
-        t.set_ui_override(Some(UserOverride::Pivot));
-        // strategy_badge on effective_strategy() should give Pivot badge, not Columns
+        t.set_ui_override(Some(UserOverride::Unpivot));
+        // strategy_badge on effective_strategy() should give Unpivot badge, not Columns
         let (cls_eff, lbl_eff) = strategy_badge(&t.effective_strategy());
         let (cls_inf, lbl_inf) = strategy_badge(&t.inferred_strategy);
         assert_ne!(
             lbl_eff, lbl_inf,
             "effective badge must differ from inferred badge"
         );
-        assert_eq!(lbl_eff, "pivot", "effective badge must be pivot");
+        assert_eq!(lbl_eff, "unpivot", "effective badge must be unpivot");
         assert_eq!(
             lbl_inf, "columns",
             "inferred badge must still be columns (Columns)"

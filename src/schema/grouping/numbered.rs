@@ -18,7 +18,7 @@
 //! - const `MIN_EVIDENCE_ROWS` — lignes de l'échantillon, en partie remplies, qu'il faut pour juger une famille.
 //! - struct `RankedColumn` — une colonne d'une liste : son nom dans la table de lignes et ses membres par rang.
 //! - struct `NumberedList` — une liste numérotée d'une table : son nom et ses colonnes, appariées par rang.
-//! - fn `numbered_pivots` — les listes numérotées d'une table que confirme son échantillon.
+//! - fn `numbered_unpivots` — les listes numérotées d'une table que confirme son échantillon.
 //! - struct `Family` — une famille numérotée candidate : radicaux et membres par rang.
 //! - fn `candidate_families` — les familles numérotées d'une table dont les rangs se suivent depuis 0 ou 1.
 //! - fn `family_of` — la famille d'un jeu de colonnes, si leurs noms ne diffèrent que par un rang qui se suit.
@@ -73,7 +73,7 @@ struct Family {
 
 /// The numbered lists of `table` that its sample in `samples` confirms; none without a sample.
 #[must_use]
-pub fn numbered_pivots(table: &TableSchema, samples: &[StoredSample]) -> Vec<NumberedList> {
+pub fn numbered_unpivots(table: &TableSchema, samples: &[StoredSample]) -> Vec<NumberedList> {
     let Some(sample) = samples.iter().find(|s| s.table == table.name) else {
         return Vec::new();
     };
@@ -317,7 +317,7 @@ mod tests {
     fn ingredients_and_measures_filled_in_order_make_one_list_of_two_columns() {
         let t = meal_table();
         let sample = sample_of(&t, &recipes(40, |i| 1 + i % 7));
-        let lists = numbered_pivots(&t, &[sample]);
+        let lists = numbered_unpivots(&t, &[sample]);
         assert_eq!(lists.len(), 1, "{lists:?}");
         let list = &lists[0];
         assert_eq!(list.name, "strIngredient");
@@ -353,7 +353,7 @@ mod tests {
                 serde_json::Value::Object(row)
             })
             .collect();
-        assert!(numbered_pivots(&t, &[sample_of(&t, &rows)])
+        assert!(numbered_unpivots(&t, &[sample_of(&t, &rows)])
             .iter()
             .all(|l| l.name != "strIngredient"));
     }
@@ -370,7 +370,7 @@ mod tests {
     fn a_set_always_full_proves_nothing() {
         let t = meal_table();
         let sample = sample_of(&t, &recipes(40, |_| 10));
-        assert_eq!(numbered_pivots(&t, &[sample]), Vec::<NumberedList>::new());
+        assert_eq!(numbered_unpivots(&t, &[sample]), Vec::<NumberedList>::new());
     }
 
     #[test]
@@ -380,13 +380,13 @@ mod tests {
             &t,
             &recipes(40, |i| if i < MIN_EVIDENCE_ROWS - 1 { 3 } else { 10 }),
         );
-        assert_eq!(numbered_pivots(&t, &[sample]), Vec::<NumberedList>::new());
+        assert_eq!(numbered_unpivots(&t, &[sample]), Vec::<NumberedList>::new());
     }
 
     #[test]
     fn no_sample_no_list() {
         assert_eq!(
-            numbered_pivots(&meal_table(), &[]),
+            numbered_unpivots(&meal_table(), &[]),
             Vec::<NumberedList>::new()
         );
     }
@@ -412,7 +412,7 @@ mod tests {
                 serde_json::Value::Object(row)
             })
             .collect();
-        let lists = numbered_pivots(&t, &[sample_of(&t, &rows)]);
+        let lists = numbered_unpivots(&t, &[sample_of(&t, &rows)]);
         let shape: Vec<usize> = lists.iter().map(|l| l.columns.len()).collect();
         assert_eq!(shape, [1, 1], "{lists:?}");
     }

@@ -15,7 +15,7 @@
 //! - fn `not_splittable` — raison pour laquelle une table du schéma effectif ne peut pas être découpée, s'il y en a une.
 //! - fn `skip_cascade_names` — noms des vrais enfants retirés par cascade d'un `Skip` (#47),
 //!   pour affichage (badges, récapitulatif) sans muter les schémas.
-//! - fn `absorbed_names` — noms des tables de la Pass 1 absorbées par un parent (Pivot, Jsonb, flatten, #130) :
+//! - fn `absorbed_names` — noms des tables de la Pass 1 absorbées par un parent (Unpivot, Jsonb, flatten, #130) :
 //!   absentes du schéma dérivé sans être retirées par un `Skip`.
 //! - fn `rederive` — recalcule, hors du rendu, le schéma montré à partir de la Pass 1 gardée en mémoire et du TOML du
 //!   projet (#217 U2).
@@ -79,7 +79,7 @@ pub fn build_effective_schemas(schemas: &[TableSchema]) -> Vec<TableSchema> {
 
 /// The tables the Strategy screen lists: the derived tables (a split table as the import will have it, without the
 /// columns that moved, and its group tables, which the tree shows under it), then the tables of the Pass 1 a choice
-/// of the TOML removes (Skip, cascade, absorbed by a Pivot or Jsonb parent), still listed so that the user can come back
+/// of the TOML removes (Skip, cascade, absorbed by a Unpivot or Jsonb parent), still listed so that the user can come back
 /// on a choice (#217 U3).
 pub fn display_schemas(
     schemas: &[TableSchema],
@@ -301,7 +301,7 @@ pub fn skip_cascade_names(
         .collect()
 }
 
-/// Names of the tables of the Pass 1 (`pass1`) that a parent absorbs (`Pivot`, `Jsonb`, `flatten`, #130): gone from
+/// Names of the tables of the Pass 1 (`pass1`) that a parent absorbs (`Unpivot`, `Jsonb`, `flatten`, #130): gone from
 /// the derived schema without a `Skip` of the TOML (`choices`) removing them. A pure query, like
 /// [`skip_cascade_names`].
 pub fn absorbed_names(

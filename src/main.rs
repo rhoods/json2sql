@@ -113,8 +113,8 @@ async fn main() -> anyhow::Result<()> {
                 skip_constraints: cli.no_constraints,
                 tune_wal: cli.tune_wal,
                 group_columns: !cli.no_group_columns,
-                suffix_pivots: !cli.no_suffix_pivots,
-                numbered_pivots: !cli.no_numbered_pivots,
+                suffix_unpivots: !cli.no_suffix_unpivots,
+                numbered_unpivots: !cli.no_numbered_unpivots,
             };
             let result = match suggest_groups {
                 Some(ref out) => run_suggest_groups(cfg, out, embedding_model.as_deref()),

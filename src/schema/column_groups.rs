@@ -491,7 +491,7 @@ fn split_off(schemas: &mut Vec<TableSchema>, parent_at: usize, name: String, col
     schemas.insert(at, group);
 }
 
-/// The name of the strategy of a table without its details: `Pivot`, `SiblingMerge`...
+/// The name of the strategy of a table without its details: `Unpivot`, `SiblingMerge`...
 pub(super) fn strategy_name(table: &TableSchema) -> String {
     let debug = format!("{:?}", *table.effective_strategy());
     debug
@@ -751,7 +751,7 @@ mod tests {
 
     #[test]
     fn only_columns_and_autosplit_tables_can_be_split() {
-        for strategy in [InferredStrategy::Pivot, InferredStrategy::Jsonb] {
+        for strategy in [InferredStrategy::Unpivot, InferredStrategy::Jsonb] {
             let mut schemas = vec![items()];
             let name = format!("{strategy:?}");
             schemas[0].inferred_strategy = strategy;

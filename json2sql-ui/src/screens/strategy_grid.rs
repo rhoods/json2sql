@@ -1,5 +1,5 @@
 //! La grille de suffixes d'une table dans l'écran Strategy (#199, point 1) : son état (appliquée seule, fixée dans le
-//! TOML, proposée, aucune), les colonnes de sa table `_pivot`, les suffixes écartés, et le choix des suffixes (une case par
+//! TOML, proposée, aucune), les colonnes de sa table `_unpivot`, les suffixes écartés, et le choix des suffixes (une case par
 //! suffixe trouvé ou écarté, un champ pour en ajouter un), écrit dans le TOML du projet (`suffix_columns`).
 //!
 //! Fonctions :
@@ -8,7 +8,7 @@
 //! - fn `not_applied` — pourquoi une grille trouvée n'est pas appliquée : réglage de Setup, pas de signaux, règles de la grille automatique.
 //! - fn `candidates` — les suffixes à cocher : ceux de la grille, puis ceux écartés.
 //! - fn `parse_suffixes` — les suffixes d'une saisie, séparés par des virgules ou des espaces.
-//! - fn `SuffixGridSection` — la section du panneau de droite : état, colonnes `_pivot`, cases des suffixes, ajout d'un suffixe, boutons Apply / Keep as columns / Automatic.
+//! - fn `SuffixGridSection` — la section du panneau de droite : état, colonnes `_unpivot`, cases des suffixes, ajout d'un suffixe, boutons Apply / Keep as columns / Automatic.
 #![allow(clippy::disallowed_methods)] // rsx! expands to unwraps, as in the other screens
 
 use std::collections::HashSet;
@@ -48,7 +48,7 @@ pub fn grid_view(
     let found = decided.map(|(grid, _)| grid);
     let status = match (in_toml, decided) {
         (Some([]), _) => KEPT.to_string(),
-        (Some(_), _) => "Set in the TOML (suffix_columns): one _pivot row per name.".to_string(),
+        (Some(_), _) => "Set in the TOML (suffix_columns): one _unpivot row per name.".to_string(),
         (None, Some((grid, _))) if grid.applies => {
             "Applied automatically: the Pass 1 sample confirms it.".to_string()
         }
@@ -75,7 +75,7 @@ pub fn grid_view(
 /// Why a grid found is not applied: the Setup switch, no data signals, or the rules of the automatic grid.
 fn not_applied(data: &DataStatus, grids_on: bool) -> String {
     match data {
-        _ if !grids_on => "the suffix pivots are off in Setup".to_string(),
+        _ if !grids_on => "the suffix unpivots are off in Setup".to_string(),
         DataStatus::Off(reason) => format!("no data signals ({reason})"),
         DataStatus::On { .. } => {
             "not confirmed by the sample, or it would leave a wide table".to_string()
@@ -107,7 +107,7 @@ pub fn parse_suffixes(text: &str) -> Vec<String> {
 }
 
 /// The suffix grid of `table` in the right panel of the Strategy screen (#199): its state, the columns of its
-/// `_pivot`, the suffixes left out, and the suffixes to type, written in the TOML of the project.
+/// `_unpivot`, the suffixes left out, and the suffixes to type, written in the TOML of the project.
 #[component]
 #[allow(clippy::too_many_lines)] // one rsx! tree: state, columns, field and three buttons
 pub fn SuffixGridSection(state: Signal<AppState>, table: String) -> Element {
@@ -118,14 +118,14 @@ pub fn SuffixGridSection(state: Signal<AppState>, table: String) -> Element {
             .schemas
             .iter()
             .find(|t| {
-                matches!(t.inferred_strategy, InferredStrategy::SuffixPivot(_))
+                matches!(t.inferred_strategy, InferredStrategy::SuffixUnpivot(_))
                     && t.parent_table.as_deref() == Some(table.as_str())
             })
             .map(|t| t.data_columns().map(|c| c.name.clone()).collect());
         (
             crate::state::toml_grid(&s.project.toml_doc, &table),
             s.schema.grids.get(&table).cloned(),
-            s.project.suffix_pivots,
+            s.project.suffix_unpivots,
             pivot,
         )
     };
@@ -169,7 +169,7 @@ pub fn SuffixGridSection(state: Signal<AppState>, table: String) -> Element {
             p { style: "font-size:var(--fs-xs);color:var(--fg-3);margin:4px 0 8px;line-height:1.5;", "{view.status}" }
             if let Some(columns) = pivot.as_ref() {
                 div { style: "font-size:var(--fs-xs);color:var(--fg-4);line-height:1.4;margin-bottom:6px;",
-                    span { style: "font-family:'JetBrains Mono',monospace;color:var(--fg-2);", "{table}_pivot" }
+                    span { style: "font-family:'JetBrains Mono',monospace;color:var(--fg-2);", "{table}_unpivot" }
                     " : {columns.join(\", \")}"
                 }
             }
@@ -187,7 +187,7 @@ pub fn SuffixGridSection(state: Signal<AppState>, table: String) -> Element {
                     label {
                         key: "{suffix}",
                         style: "display:flex;align-items:center;gap:4px;cursor:pointer;font-size:var(--fs-xs);",
-                        title: if was_left_out { "never filled together with the others: left out of the grid, in the key/value table" } else { "a column of the _pivot table" },
+                        title: if was_left_out { "never filled together with the others: left out of the grid, in the key/value table" } else { "a column of the _unpivot table" },
                         input {
                             r#type: "checkbox",
                             checked: on,

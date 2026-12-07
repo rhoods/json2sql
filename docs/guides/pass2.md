@@ -82,7 +82,7 @@ symbols:
   - PgType
   - insert_sibling_merge_object
   - insert_sibling_merge_array_of_objects
-  - insert_suffix_pivot_object
+  - insert_suffix_unpivot_object
   - dispatch_child_routes
   - write_keyed_route_row
   - route_independent_child
@@ -155,7 +155,7 @@ se partager, et les PK/FK ne sont posées qu'à la fin.
   car `j2s_order` est NOT NULL (#169). Un tableau, lui, passe par `insert_array`, depuis `recurse_children`,
   `dispatch_child_routes` et `route_independent_child` : sous une table de routage `SiblingMergeByShape`, une clé
   qui a sa propre table y va, objet ou tableau ; seules les autres sont réparties entre les groupes (#193). Une table
-  `Pivot` ou `SiblingMerge` atteinte autrement serait écrite comme une table `Columns` : ses colonnes ne
+  `Unpivot` ou `SiblingMerge` atteinte autrement serait écrite comme une table `Columns` : ses colonnes ne
   correspondraient pas à l'objet, et les enfants qu'elle absorbe seraient perdus. La racine n'y passe pas : elle ne
   prend jamais une stratégie qui écrit une ligne par clé (elle n'a pas de ligne parente à laquelle relier ces
   lignes), la Pass 1 et les overrides la refusent.

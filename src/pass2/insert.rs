@@ -1,6 +1,6 @@
 //! Écriture de lignes complètes en base — logique d'insertion par type de table.
 //!
-//! Ce module sait *quoi* écrire : une ligne root, une ligne wide (pivot, autosplit…),
+//! Ce module sait *quoi* écrire : une ligne root, une ligne wide (unpivot, autosplit…),
 //! un objet enfant. Il sélectionne la stratégie via `insert_child_object` qui aiguille
 //! (*dispatch*) selon le `InferredStrategy` de la table cible.
 //!
@@ -15,7 +15,7 @@
 //! - fn `write_root_jsonb` — cas spécial racine en stratégie Jsonb : écrit le blob JSON puis recurse ; octet nul →
 //!   `NULL` + anomalie, comme `push_jsonb_col` (#192).
 //! - fn `insert_child_object` — dispatch un objet vers la fonction d'insertion selon son `InferredStrategy`
-//!   (Pivot, Jsonb, `SuffixPivot`, `SiblingMerge`, ou insertion standard récursive) ;
+//!   (Unpivot, Jsonb, `SuffixUnpivot`, `SiblingMerge`, ou insertion standard récursive) ;
 //!   seul aiguillage pour un objet enfant, un élément de tableau et une cible de routage (#172) ; un objet seul dans
 //!   une table `ObjectArray` y est un tableau d'un élément, `j2s_order` 0 (#169).
 //! - fn `recurse_children` — parcourt les champs de l'objet, route chaque enfant (objet/array) vers
@@ -32,7 +32,7 @@
 //! - fn `written_as_column` — vrai pour une clé écrite en colonne de la table, d'un de ses groupes ou d'une de ses listes numérotées (#264).
 //! - fn `write_autosplit_rows` — écrit les paires clé/valeur de fréquence moyenne en lignes EAV
 //!   dans la table wide compagnon (stratégie `AutoSplit`), ou la grille de suffixes en lignes par
-//!   base quand le compagnon est un `SuffixPivot` (#163).
+//!   base quand le compagnon est un `SuffixUnpivot` (#163).
 //! - fn `rare_keys` — les clés rares d'une table de groupe coupée par fréquence, et son compagnon `_wide` (#238).
 //! - fn `write_companion_rows` — les scalaires d'un objet qui ne sont pas des colonnes, en lignes EAV du compagnon `_wide`
 //!   (table `AutoSplit`, ou table fusionnée coupée, #137).
@@ -60,7 +60,7 @@ use crate::schema::PATH_SEP;
 
 use super::traversal::{
     insert_array, insert_jsonb_object, insert_pivot_object, insert_sibling_merge_object,
-    insert_suffix_pivot_object, keeps_scalars_in_array_column, push_coerced, push_coerced_as,
+    insert_suffix_unpivot_object, keeps_scalars_in_array_column, push_coerced, push_coerced_as,
     push_text, record_missing_table, route_multi_collapse_children, write_keyed_route_row,
     write_row,
 };
@@ -255,7 +255,7 @@ pub(super) fn write_ranked_rows<S: RowSink, A: AnomalyCollect>(
     obj: &serde_json::Map<String, Value>,
     row_id: Uuid,
 ) -> Result<()> {
-    for name in &schema.numbered_pivots {
+    for name in &schema.numbered_unpivots {
         let Some(list) = path_map.get(name.as_str()) else {
             continue;
         };
@@ -417,7 +417,7 @@ pub(super) fn insert_child_object<S: RowSink, A: AnomalyCollect>(
     let order = order.or_else(|| child_schema.has_order_column().then_some(0));
     let (sinks, anomalies) = (&mut *ctx.sinks, &mut *ctx.anomalies);
     match &*child_schema.effective_strategy() {
-        InferredStrategy::Pivot => {
+        InferredStrategy::Unpivot => {
             insert_pivot_object(sinks, anomalies, child_schema, nested, parent_id, order)
         }
         InferredStrategy::Jsonb => insert_jsonb_object(
@@ -429,7 +429,7 @@ pub(super) fn insert_child_object<S: RowSink, A: AnomalyCollect>(
             parent_id,
             order,
         ),
-        InferredStrategy::SuffixPivot(suffix_schema) => insert_suffix_pivot_object(
+        InferredStrategy::SuffixUnpivot(suffix_schema) => insert_suffix_unpivot_object(
             sinks,
             anomalies,
             child_schema,
@@ -500,7 +500,7 @@ fn write_wide_row<S: RowSink, A: AnomalyCollect>(
 }
 
 /// Write the keys of an `AutoSplit` table that are not columns as EAV rows in its companion wide table,
-/// or the keys of the grid as one row per base when the companion is a `SuffixPivot` (#163). Stable keys were
+/// or the keys of the grid as one row per base when the companion is a `SuffixUnpivot` (#163). Stable keys were
 /// already written as schema columns; objects and arrays are not companion values (#69). An EAV companion takes
 /// every other scalar, even one Pass 1 never saw (an older snapshot, a newer file): nothing is lost (#200).
 fn write_autosplit_rows<S: RowSink, A: AnomalyCollect>(
@@ -523,11 +523,11 @@ fn write_autosplit_rows<S: RowSink, A: AnomalyCollect>(
     let Some(companion) = path_map.get(wide_table_name.as_str()) else {
         return Ok(());
     };
-    if let InferredStrategy::SuffixPivot(ss) = &*companion.effective_strategy() {
+    if let InferredStrategy::SuffixUnpivot(ss) = &*companion.effective_strategy() {
         let grid = obj
             .iter()
             .filter(|(k, v)| medium_keys.contains(k.as_str()) && is_scalar(v));
-        return insert_suffix_pivot_object(
+        return insert_suffix_unpivot_object(
             ctx.sinks,
             ctx.anomalies,
             companion,
@@ -584,7 +584,7 @@ fn written_as_column(
             .filter_map(|g| path_map.get(g.as_str()))
             .any(in_group)
         || schema
-            .numbered_pivots
+            .numbered_unpivots
             .iter()
             .filter_map(|l| path_map.get(l.as_str()))
             .any(in_list)
@@ -824,7 +824,7 @@ mod tests {
     }
 
     /// `t` (`brand` TEXT) whose suffix grid `fat`, `fat_100g`, `fat_prepared_100g`, `salt_100g`
-    /// goes to the structured companion `t_pivot` (#163).
+    /// goes to the structured companion `t_unpivot` (#163).
     fn structured_split_table() -> HashMap<String, TableSchema> {
         use crate::schema::table_schema::{SuffixColumn, SuffixSchema};
         let mut parent = TableSchema::new("t".to_string(), vec!["t".to_string()], 0);
@@ -845,9 +845,9 @@ mod tests {
             value_type: PgType::Integer,
             side: crate::schema::table_schema::GridSide::Suffix,
         };
-        let companion = crate::schema::wide_strategies::suffix_pivot_companion(
+        let companion = crate::schema::wide_strategies::suffix_unpivot_companion(
             &parent,
-            "t_pivot".to_string(),
+            "t_unpivot".to_string(),
             suffix_schema,
             true,
         );
@@ -858,11 +858,11 @@ mod tests {
                 .into_iter()
                 .collect::<std::collections::HashSet<_>>()
                 .into(),
-            wide_table_name: "t_pivot".to_string(),
+            wide_table_name: "t_unpivot".to_string(),
         };
         HashMap::from([
             ("t".to_string(), parent),
-            ("t_pivot".to_string(), companion),
+            ("t_unpivot".to_string(), companion),
         ])
     }
 
@@ -879,7 +879,7 @@ mod tests {
         assert_eq!(rows["t"], [[id.clone(), "acme".to_string()]]);
         // salt_100g holds an object: not a grid value, no pivot row (#69). This schema has no table for it either,
         // so the object is lost: one anomaly on the identity table (#167).
-        let pivot: Vec<&[String]> = rows["t_pivot"].iter().map(|r| &r[1..]).collect();
+        let pivot: Vec<&[String]> = rows["t_unpivot"].iter().map(|r| &r[1..]).collect();
         assert_eq!(
             pivot,
             [[id.clone(), "fat".into(), "1".into(), "2".into(), "3".into()]]
@@ -909,7 +909,7 @@ mod tests {
         wide.columns.push(ColumnSchema::parent_fk("t"));
         wide.columns.push(column("key", "key", PgType::Text));
         wide.columns.push(column("value", "value", PgType::Text));
-        wide.inferred_strategy = InferredStrategy::Pivot;
+        wide.inferred_strategy = InferredStrategy::Unpivot;
         HashMap::from([("t".to_string(), parent), ("t_wide".to_string(), wide)])
     }
 
@@ -979,7 +979,7 @@ mod tests {
     #[test]
     fn a_companion_skipped_alone_drops_its_keys_without_error() {
         let mut path_map = structured_split_table();
-        path_map.remove("t_pivot");
+        path_map.remove("t_unpivot");
         let mut recorder = Recorder::default();
         let rows = write(&path_map, r#"{"brand": "acme", "fat": 1}"#, &mut recorder);
         assert_eq!(rows["t"].len(), 1);
@@ -1001,7 +1001,7 @@ mod tests {
             .columns
             .push(ColumnSchema::generated("j2s_id", PgType::Uuid));
         parent.columns.push(column("a", "a", PgType::Text));
-        parent.numbered_pivots.push("t_ing".to_string());
+        parent.numbered_unpivots.push("t_ing".to_string());
         let mut list = TableSchema::new("t_ing".to_string(), vec!["t_ing".to_string()], 1);
         list.parent_table = Some("t".to_string());
         list.child_kind = Some(ChildKind::ObjectArray);

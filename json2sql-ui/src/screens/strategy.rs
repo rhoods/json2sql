@@ -106,7 +106,7 @@ enum Locked {
     Group,
     /// A table the split makes from its parent (`_wide` companion).
     Split,
-    /// The table of rows of a numbered list (#264), set from Setup (Numbered pivots) or `numbered_pivot` in its parent's
+    /// The table of rows of a numbered list (#264), set from Setup (Numbered unpivots) or `numbered_unpivot` in its parent's
     /// section.
     Numbered,
 }
@@ -123,7 +123,7 @@ fn locked(table: &str, pass1: &[TableSchema], derived: &[TableSchema]) -> Option
         Some(Locked::Group)
     } else if derived
         .iter()
-        .any(|t| t.numbered_pivots.iter().any(|l| l == table))
+        .any(|t| t.numbered_unpivots.iter().any(|l| l == table))
     {
         Some(Locked::Numbered)
     } else {
@@ -300,7 +300,7 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
         let pass1 = &s.schema.pass1_schemas;
         (
             display_schemas(&originals, pass1, &overrides_snap),
-            // Children absorbed by a Pivot/Jsonb parent: not imported, badged "merged" (#130).
+            // Children absorbed by a Unpivot/Jsonb parent: not imported, badged "merged" (#130).
             crate::screens::absorbed_names(pass1, &originals, &overrides_snap),
             // Real children that a Skip of the TOML elsewhere removes by cascade (#47), on the Pass 1, which keeps
             // them all.
@@ -932,19 +932,19 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
                                                 }
                                                 span { class: "badge jsonb", "jsonb" }
                                             }
-                                            // Pivot
+                                            // Unpivot
                                             button {
                                                 class: "strat-btn",
                                                 onclick: move |_| {
                                                     let names = state.read().schema.selected_originals();
-                                                    choose(state, &names, Some("pivot"));
+                                                    choose(state, &names, Some("unpivot"));
                                                 },
                                                 span { class: "radio" }
                                                 span { class: "nm",
-                                                    "Pivot — one row per key"
+                                                    "Unpivot — one row per key"
                                                     span { class: "dsc", "key/value rows, as the split makes them; mixed types become TEXT" }
                                                 }
-                                                span { class: "badge pivot", "pivot" }
+                                                span { class: "badge pivot", "unpivot" }
                                             }
                                             // Skip
                                             button {
@@ -1018,7 +1018,7 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
                                     p { style: "font-size:var(--fs-sm);color:var(--fg-3);line-height:1.6;",
                                         "Numbered list of "
                                         span { style: "font-family:'JetBrains Mono',monospace;color:var(--fg-2);", "{group_parent}" }
-                                        ": its numbered columns, one row per filled rank. Turn it off in Setup (Numbered pivots) or with numbered_pivot = false in the section of that table."
+                                        ": its numbered columns, one row per filled rank. Turn it off in Setup (Numbered unpivots) or with numbered_unpivot = false in the section of that table."
                                     }
                                 } else if is_split_row {
                                     // ── Companion of a split (#217): read-only ──
@@ -1058,19 +1058,19 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
                                             }
                                             span { class: "badge jsonb", "jsonb" }
                                         }
-                                        // Pivot
+                                        // Unpivot
                                         button {
-                                            class: if matches!(current_override, Some(UserOverride::Pivot)) { "strat-btn on" } else { "strat-btn" },
+                                            class: if matches!(current_override, Some(UserOverride::Unpivot)) { "strat-btn on" } else { "strat-btn" },
                                             onclick: {
                                                 let name = sel_name.clone();
-                                                move |_| choose(state, std::slice::from_ref(&name), Some("pivot"))
+                                                move |_| choose(state, std::slice::from_ref(&name), Some("unpivot"))
                                             },
                                             span { class: "radio" }
                                             span { class: "nm",
-                                                "Pivot — one row per key"
+                                                "Unpivot — one row per key"
                                                 span { class: "dsc", "key/value rows, as the split makes them; mixed types become TEXT" }
                                             }
-                                            span { class: "badge pivot", "pivot" }
+                                            span { class: "badge pivot", "unpivot" }
                                         }
                                         // Skip
                                         button {
@@ -1149,7 +1149,7 @@ pub fn StrategyScreen(mut state: Signal<AppState>) -> Element {
 
                                     // Auto-detected notice
                                     if current_override.is_none() && matches!(inferred_strategy,
-                                        InferredStrategy::SuffixPivot(_) | InferredStrategy::SiblingMerge(_) | InferredStrategy::AutoSplit { .. }
+                                        InferredStrategy::SuffixUnpivot(_) | InferredStrategy::SiblingMerge(_) | InferredStrategy::AutoSplit { .. }
                                     ) {
                                         p { style: "font-size:var(--fs-xs);color:var(--fg-4);margin-top:12px;font-style:italic;line-height:1.5;",
                                             "Auto-detected strategy — configurable via CLI only. Override above if needed."
@@ -1277,7 +1277,7 @@ mod tests {
         let pass1 = vec![make_schema("p", None), make_schema("p_tags", Some("p"))];
         let mut p = make_schema("p", None);
         p.column_groups.push("p_kiwi".to_string());
-        p.numbered_pivots.push("p_ing".to_string());
+        p.numbered_unpivots.push("p_ing".to_string());
         let derived = vec![
             p,
             make_schema("p_kiwi", Some("p")),

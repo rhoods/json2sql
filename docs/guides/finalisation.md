@@ -188,7 +188,7 @@ split_wide_tables(schemas, stats: ColumnStats de la Pass 1, RegistryConfig)
    │           la grille confirmée passe avant, dans split_with_groups, #243) ; may_split
    │           saute la table d'une liste numérotée (rank_keys non vide, #264) : la Pass 2 n'écrit
    │           que ses colonnes ;
-   │           compagnons _wide / _pivot ajoutés à la fin, dans l'ordre des tables
+   │           compagnons _wide / _unpivot ajoutés à la fin, dans l'ordre des tables
    └─ phase 4  apply_column_limit_guard (si apply_pg_guard), puis exclude_absorbed_children
 → Vec<OverflowWarning>
 
@@ -226,7 +226,7 @@ Les overrides TOML, appliqués entre les deux temps, passent aussi par `exclude_
   l'annonce par un `WARNING` (et un `debug_assert` en test, #180). Sur OFF, avant #180, `nutriscore.<année>.data`
   écrivait ainsi dans la table du champ racine `nutriscore_data`. Les noms synthétiques se rendent donc uniques à leur
   création : `unique_cluster_suffix` (phase 2, et la passe keyed-pivot), `pick_unique_suffix` (`make_subgroup`),
-  `unique_derived_table_name` (tables fusionnées de `cascade.rs`), `unique_companion_name` (phase 3, compagnons `_pivot` et `_wide`). Unique aussi
+  `unique_derived_table_name` (tables fusionnées de `cascade.rs`), `unique_companion_name` (phase 3, compagnons `_unpivot` et `_wide`). Unique aussi
   contre les tables créées plus tôt dans la même vague (#136) : deux parents longs qui ne diffèrent que par les
   premiers mots que `derived_table_name` retire tirent le même nom de table pivot. La vague 0 choisit les noms de
   tous ses parents avant d'en créer une seule : `rename_shared_pivots` donne ensuite un hash du nom brut au doublon,
@@ -235,7 +235,7 @@ Les overrides TOML, appliqués entre les deux temps, passent aussi par `exclude_
   test, 9 lignes perdues, et 27 lignes écrites dans la table de l'autre parent, dont la FK était refusée.
 - **Les noms synthétiques passent par `derived_table_name`** (#180). `NamingRegistry` limite un nom de table à
   53 octets (`PG_TABLE_MAX_IDENT`), pour que `pk_…`, `fk_…_parent` et `j2s_…_id` tiennent dans les 63 de PostgreSQL.
-  Un nom construit en ajoutant un suffixe (`{parent}_key`, `_num_2`, `_cluster_N`, `{table}_pivot`, table fusionnée
+  Un nom construit en ajoutant un suffixe (`{parent}_key`, `_num_2`, `_cluster_N`, `{table}_unpivot`, table fusionnée
   `{parent}_{clé}`) est nettoyé, puis ses premiers mots sont retirés jusqu'à ce qu'il tienne : la fin, qui distingue
   les tables, reste lisible ; un hash seulement en dernier recours. Seul le nom change : `path`, `path_segment` et
   `absorbed_path_segments` restent bruts, la Pass 2 route avec. Le nettoyage confond des clés différentes (`es` /
@@ -267,8 +267,8 @@ Les overrides TOML, appliqués entre les deux temps, passent aussi par `exclude_
 - **Une nouvelle forme de clé devient `"key"` en silence.** Le nom de la colonne clé est choisi par un `match` sur
   `KeyShape` avec un cas par défaut `_ => "key"`, recopié trois fois (deux dans `wave0.rs`, un dans
   `keyed_pivot.rs`).
-- **`inferred_strategy` est écrit après la finalisation.** `apply_wide_strategy_columns` l'écrit pour `Pivot`, `Jsonb`
-  et `SuffixPivot`, et le split comme la garde l'appellent (la doc du champ le dit depuis #138).
+- **`inferred_strategy` est écrit après la finalisation.** `apply_wide_strategy_columns` l'écrit pour `Unpivot`, `Jsonb`
+  et `SuffixUnpivot`, et le split comme la garde l'appellent (la doc du champ le dit depuis #138).
   Les overrides qui l'appellent sauvegardent puis restaurent la valeur (voir la fiche des stratégies).
 - **La garde retire les tables enfants.** `apply_column_limit_guard` passe la table en `Jsonb`, qui absorbe ses
   enfants, et `exclude_absorbed_children` les retire juste après (sa doc le dit depuis #138). Un test de `registry.rs`

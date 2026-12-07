@@ -175,7 +175,7 @@ Trois couches de SchemaState (#217 U2) :
   ProjectState.toml_doc        le TOML du projet en mémoire (vide sans TOML)
   schemas, stats               dérivés : derive (copie de la Pass 1 → TOML → split_wide_tables), lancé hors du
                                rendu par rederive (spawn_blocking) et posé par SchemaState::set_derived
-  └─ StrategyScreen : boutons Pivot / Jsonb / Skip / Reset → choose (set_table_strategy dans ProjectState.toml_doc,
+  └─ StrategyScreen : boutons Unpivot / Jsonb / Skip / Reset → choose (set_table_strategy dans ProjectState.toml_doc,
        puis rederive, #217 U3) ; badges : toml_strategies ; cases des groupes → choose_groups (set_table_groups :
        "auto", {} avec la case de Setup) ;
        liste : display_schemas (dérivé, groupes, puis tables de la Pass 1 que le TOML retire) → build_table_rows
@@ -232,7 +232,7 @@ positions trop grandes). Toute nouvelle liste affichée doit dire quelle liste e
 - L'interrupteur de stratégie de `SetupScreen` est écrit à la main (`Sibling`, seule stratégie désactivable depuis
   #200), sans lire `StrategyName::OPTIONAL`. Une nouvelle stratégie désactivable n'apparaît pas dans l'IHM, sans
   erreur.
-- Les boutons d'override de `StrategyScreen` (Default, Jsonb, Pivot, Skip) sont écrits un par un, une fois pour
+- Les boutons d'override de `StrategyScreen` (Default, Jsonb, Unpivot, Skip) sont écrits un par un, une fois pour
   la table choisie et une fois pour la sélection multiple. Un nouveau `UserOverride` n'y apparaît pas.
 - Les décisions en `matches!` valent « faux » pour une variante inconnue : `RowFlags::compute` (badges « ROUTE »
   et « JSONB ⚠ »), la notice « Auto-detected strategy — configurable via CLI only » de `StrategyScreen` (qui ne

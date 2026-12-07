@@ -43,7 +43,7 @@ Séquence de `run_pipeline()` :
 3. Affiche les avertissements (noms tronqués, collisions de colonnes, dépassement de profondeur)
 4. Sauvegarde le snapshot (`--schema-output`), **avant** le TOML et le split (#200) : un snapshot garde toutes les clés de ses tables larges, ne contient jamais de groupes automatiques ni de surcharges du TOML, et se relance avec un autre TOML sans refaire la Pass 1
 5. Applique les surcharges TOML (`--schema-config` : types, stratégies, groupes de fusion, groupes de colonnes, grilles `suffix_columns`), puis ré-exclut les tables enfants absorbées
-6. Les listes numérotées que l'échantillon de la Pass 1 confirme (par défaut, sauf `--no-numbered-pivots`, #264 : une famille d'au moins 8 colonnes dont les rangs se suivent depuis 0 ou 1 et se remplissent dans l'ordre), sorties de leur table vers une table de lignes, statistiques des membres sommées (`schema::grouping::auto::apply_confirmed_lists`, `schema::numbered_pivots`) ; puis les grilles de suffixes que l'échantillon de la Pass 1 confirme (par défaut, sauf `--no-suffix-pivots`, #243 : au moins deux suffixes remplis ensemble, trois bases qui en portent deux, 30 % des clés ; jamais à la racine ni sur une table dont le TOML décide la forme), appliquées comme un `suffix_columns` du TOML ; puis les groupes de colonnes automatiques (par défaut, sauf `--no-group-columns` ; ou les tables cochées dans un snapshot de l'IHM, #91, #238) : proposés sur la vue des groupes (`registry::group_view` : chaque table que le split couperait garde ses clés au-dessus de `--group-floor`), appliqués au schéma d'avant le split, sauf les tables dont le TOML a une clé `column_groups`, puis ré-indexe les statistiques (`schema::grouping::auto::split_with_groups`)
+6. Les listes numérotées que l'échantillon de la Pass 1 confirme (par défaut, sauf `--no-numbered-unpivots`, #264 : une famille d'au moins 8 colonnes dont les rangs se suivent depuis 0 ou 1 et se remplissent dans l'ordre), sorties de leur table vers une table de lignes, statistiques des membres sommées (`schema::grouping::auto::apply_confirmed_lists`, `schema::numbered_unpivots`) ; puis les grilles de suffixes que l'échantillon de la Pass 1 confirme (par défaut, sauf `--no-suffix-unpivots`, #243 : au moins deux suffixes remplis ensemble, trois bases qui en portent deux, 30 % des clés ; jamais à la racine ni sur une table dont le TOML décide la forme), appliquées comme un `suffix_columns` du TOML ; puis les groupes de colonnes automatiques (par défaut, sauf `--no-group-columns` ; ou les tables cochées dans un snapshot de l'IHM, #91, #238) : proposés sur la vue des groupes (`registry::group_view` : chaque table que le split couperait garde ses clés au-dessus de `--group-floor`), appliqués au schéma d'avant le split, sauf les tables dont le TOML a une clé `column_groups`, puis ré-indexe les statistiques (`schema::grouping::auto::split_with_groups`)
 7. Le split des tables larges (`split_wide_tables` → `SchemaFinalizer::split`) : coupe les tables larges et creuses que le TOML n'a pas réglées, d'après les statistiques de la Pass 1 (`ColumnStats`, gardées dans le snapshot) ; une table de groupe et le reste d'une table groupée par fréquence seulement, chacune avec son `_wide` ; puis la garde des 1600 colonnes
 8. Génère le rapport de schéma (optionnel)
 9. En mode `--dry-run` : affiche le DDL SQL et sort
@@ -221,7 +221,7 @@ Les écritures propres à chaque stratégie (`InferredStrategy`), appelées par 
 
 - `insert_pivot_object()` : une ligne `(key, value)` par champ
 - `insert_jsonb_object()` : l'objet entier sérialisé en JSONB, puis ses tables enfants ; un octet nul dans une chaîne ou une clé, que jsonb refuse, rend le blob `NULL` avec une anomalie (#192, comme `write_root_jsonb()` pour la racine)
-- `insert_suffix_pivot_object()` : une ligne par base de la grille de suffixes `(name, value, suffixe1…)`
+- `insert_suffix_unpivot_object()` : une ligne par base de la grille de suffixes `(name, value, suffixe1…)`
 - `insert_sibling_merge_object()` / `insert_sibling_merge_array_of_objects()` : tables sœurs fusionnées, une ligne par clé (et par élément quand les sœurs sont des tableaux d'objets)
 - `route_multi_collapse_children()` : `SiblingMergeByShape`, répartit les clés entre les tables pivot de chaque groupe
 - `dispatch_child_routes()` / `route_independent_child()` : envoient un sous-objet ou un tableau vers sa table cible (après une fusion de tables sœurs ; sous une table de routage `SiblingMergeByShape` pour le second, #193)
@@ -303,7 +303,7 @@ Un essai `UNLOGGED` puis `SET LOGGED` a été retiré : la réécriture dans le 
   - `AutoSplit` : les clés qui ne sont pas des colonnes vont dans la table compagnon `_wide` (EAV, `write_autosplit_rows` puis `write_companion_rows`), même les plus rares — voir [schema-inference.md](schema-inference.md) ;
   - enfin `recurse_children()` parcourt les champs objet et tableau.
 
-**Un seul aiguillage par stratégie** (#172) : `insert_child_object()` choisit l'écriture de `traversal.rs` selon `effective_strategy()` (sinon `insert_object()`). Un objet enfant (`recurse_children()`), un élément de tableau d'objets (`insert_array()`, avec l'index de l'élément pour `j2s_order` ; un objet seul dans une table `ObjectArray` prend 0, #169) et une cible de routage (`dispatch_child_routes()`, `route_independent_child()`) y passent tous. La racine n'y passe pas : elle ne prend jamais une stratégie qui écrit une ligne par clé (`Pivot`, `SiblingMerge`), faute de ligne parente à laquelle relier ces lignes ; la détection et les overrides (IHM et TOML) la refusent. Exception : une route que la post-passe keyed-pivot a réécrite (clé `fr` → table dont le chemin finit par `key`, #173), ou la route d'un membre de groupe TOML vers la table du groupe (clé `home`, #171), écrit directement une ligne dont la clé est la clé routée (`write_keyed_route_row()`), depuis `dispatch_child_routes()` comme depuis `recurse_children()`.
+**Un seul aiguillage par stratégie** (#172) : `insert_child_object()` choisit l'écriture de `traversal.rs` selon `effective_strategy()` (sinon `insert_object()`). Un objet enfant (`recurse_children()`), un élément de tableau d'objets (`insert_array()`, avec l'index de l'élément pour `j2s_order` ; un objet seul dans une table `ObjectArray` prend 0, #169) et une cible de routage (`dispatch_child_routes()`, `route_independent_child()`) y passent tous. La racine n'y passe pas : elle ne prend jamais une stratégie qui écrit une ligne par clé (`Unpivot`, `SiblingMerge`), faute de ligne parente à laquelle relier ces lignes ; la détection et les overrides (IHM et TOML) la refusent. Exception : une route que la post-passe keyed-pivot a réécrite (clé `fr` → table dont le chemin finit par `key`, #173), ou la route d'un membre de groupe TOML vers la table du groupe (clé `home`, #171), écrit directement une ligne dont la clé est la clé routée (`write_keyed_route_row()`), depuis `dispatch_child_routes()` comme depuis `recurse_children()`.
 
 **Groupes de colonnes** (#78, dans `insert.rs`) : pour une table `Columns` ou `AutoSplit` (une table `SiblingMerge` passe par `write_side_rows`, #238) qui a des tables de groupe (une ligne de groupe est aussi écrite quand seule une de ses clés rares est là, puis ses clés rares vont dans son `_wide` : `rare_keys`, #238), `insert_object()` écrit après la ligne de la table (`write_row_of`) une ligne par groupe (`write_group_rows`) : même `j2s_id` et même clé étrangère que la ligne d'origine, seulement si une colonne du groupe a une valeur (ni `null`, ni `""`, ni `[]`, ni `{}`). Les tables enfants ordinaires restent rattachées à la ligne d'origine.
 
@@ -323,20 +323,20 @@ Définit les types de données fondamentaux du schéma :
 
 - **`InferredStrategy`** : stratégie de stockage d'une table, choisie par la cascade, le split et le TOML
   - `Columns` : colonnes normales (défaut)
-  - `Pivot` : EAV générique ; le split la pose sur l'identité d'une table enfant aux valeurs d'un seul type (compagnon `_pivot`), le TOML et l'IHM sur la table elle-même
+  - `Unpivot` (`Pivot` avant #267) : EAV générique ; le split la pose sur l'identité d'une table enfant aux valeurs d'un seul type (compagnon `_unpivot`), le TOML et l'IHM sur la table elle-même
   - `Jsonb` : objet JSONB, sur demande seulement (TOML, IHM) ou par la garde des 1600 colonnes ; jamais choisi par le split (#200)
-  - `SuffixPivot(SuffixSchema)` : grille de suffixes, posée par `suffix_columns` du TOML (#200), ou avant les groupes quand l'échantillon la confirme (#243)
+  - `SuffixUnpivot(SuffixSchema)` : grille de suffixes, posée par `suffix_columns` du TOML (#200), ou avant les groupes quand l'échantillon la confirme (#243)
   - `SiblingMerge(SiblingSchema)` : fusion de tables sœurs en une table, une ligne par clé ; `wide_table_name` nomme le compagnon `_wide` que le split lui donne quand elle est large (#137)
   - `SiblingMergeByShape(Vec<SiblingGroup>)` : fusion de tables sœurs en une table pivot par forme de clé
   - `AutoSplit { stable_threshold, medium_keys, wide_table_name }` (`medium_keys` partagé en `Arc` : copier un schéma ne recopie pas les 190 000 clés de la racine d'OpenFoodFacts) : tri par fréquence (split de la racine, ou d'une table enfant aux types mélangés) ; aussi l'identité d'une grille `suffix_columns`
   - `Flatten { prefix, max_depth }` : surcharge (TOML)
   - `Ignore` : table retirée de l'import (tables absorbées par une fusion de tables sœurs, `Skip`)
-- **`UserOverride`** : choix de l'IHM (`Columns`, `Pivot`, `Jsonb`, `Skip`, `Flatten`), prioritaire sur `InferredStrategy` ; `TableSchema::effective_strategy` donne la stratégie retenue
+- **`UserOverride`** : choix de l'IHM (`Columns`, `Unpivot`, `Jsonb`, `Skip`, `Flatten`), prioritaire sur `InferredStrategy` ; `TableSchema::effective_strategy` donne la stratégie retenue
 - **`ColumnSchema`** : définition d'une colonne (nom PG, nom original, type, nullable, is_generated)
 - **`TableSchema`** : définition complète d'une table (nom, chemin JSON, colonnes, parent, profondeur, stratégie) ; `merged_from` liste les tables du Pass 1 dont une table fusionnée reprend les lignes, et dont le split lit les statistiques additionnées (#137)
 - **`ChildKind`** : `Object`, `ObjectArray`
 - **`KeyShape`** : forme des clés détectées (Numeric, IsoLang, Slug, Mixed) ; ne choisit plus le nom de la colonne clé ni le choix « ces clés sont-elles des données ? » (#200)
-- **`SuffixSchema`** / **`SiblingSchema`** : métadonnées pour SuffixPivot et SiblingMerge. `SiblingSchema` contient le nom de la colonne clé (`key_col_name` : toujours `key`, `j2s_key` si un champ s'appelle déjà `key`, y compris pour un groupe TOML `[group.*]` depuis #210), la forme des clés (`KeyShape`) et le flag `array_children` (ObjectArray vs Object) ; il n'y a pas de colonne JSONB brute
+- **`SuffixSchema`** / **`SiblingSchema`** : métadonnées pour SuffixUnpivot et SiblingMerge. `SiblingSchema` contient le nom de la colonne clé (`key_col_name` : toujours `key`, `j2s_key` si un champ s'appelle déjà `key`, y compris pour un groupe TOML `[group.*]` depuis #210), la forme des clés (`KeyShape`) et le flag `array_children` (ObjectArray vs Object) ; il n'y a pas de colonne JSONB brute
 
 ### `type_tracker.rs`
 
@@ -361,10 +361,10 @@ Transformations post-stream sur `Vec<TableSchema>` — après que l'observation 
 
 - **`SchemaFinalizer`** : configuration (`wide_column_threshold`, `sibling_threshold`, `sibling_jaccard`…)
 - **`run()`** : phases 1 et 2 — construit les `TableSchema`, délègue la détection de sœurs à `cascading::finalize_cascading()` (sauf `--no-sibling-merge`), trie topologiquement ; sans le split
-- **`split()`** : phases 3 et 4, appelées après le TOML (#200) — coupe les tables larges et creuses d'après les `ColumnStats` de la Pass 1 (`wide_strategy.rs` : racine par fréquence ; enfant en `Pivot` si un seul type, sinon par fréquence ; aucune clé jetée), puis la garde des 1600 colonnes et l'exclusion des enfants absorbés. Une table que le TOML ou l'IHM a réglée, ou que la cascade a fusionnée, n'est pas coupée
+- **`split()`** : phases 3 et 4, appelées après le TOML (#200) — coupe les tables larges et creuses d'après les `ColumnStats` de la Pass 1 (`wide_strategy.rs` : racine par fréquence ; enfant en `Unpivot` si un seul type, sinon par fréquence ; aucune clé jetée), puis la garde des 1600 colonnes et l'exclusion des enfants absorbés. Une table que le TOML ou l'IHM a réglée, ou que la cascade a fusionnée, n'est pas coupée
 - **`build_base_schemas()`** : phase 1, une `TableSchema` par `TableEntry` (en parallèle, via `build_entry_schema_base()`), avec résolution des types et sans stratégie large
 - **`apply_column_limit_guard()`** : détecte les tables dépassant `PG_MAX_COLUMNS` (1 600) et applique Jsonb
-- **`exclude_absorbed_children()`** : supprime les tables enfants absorbées par une stratégie wide (Flatten, Pivot, Jsonb…)
+- **`exclude_absorbed_children()`** : supprime les tables enfants absorbées par une stratégie wide (Flatten, Unpivot, Jsonb…)
 - **`OverflowWarning`** : type retourné quand une table est forcée en Jsonb par le garde-fou
 
 ### `cascading/`
@@ -388,11 +388,11 @@ Enum `StrategyName` des heuristiques désactivables, une option `--no-…` chacu
 
 Application des stratégies de stockage wide sur les `TableSchema`.
 
-- **`apply_wide_strategy_columns()`** : restructure les colonnes d'une table selon une `InferredStrategy` (Pivot, Jsonb, SuffixPivot…)
-- **`apply_suffix_pivot_columns()`** : colonnes pour SuffixPivot — `(name TEXT, value <type>, <suffix_col>...)` ; le TOML passe par `apply_suffix_pivot_split` (finalizer), qui garde l'identité et crée le compagnon `_pivot`
+- **`apply_wide_strategy_columns()`** : restructure les colonnes d'une table selon une `InferredStrategy` (Unpivot, Jsonb, SuffixUnpivot…)
+- **`apply_suffix_unpivot_columns()`** : colonnes pour SuffixUnpivot — `(name TEXT, value <type>, <suffix_col>...)` ; le TOML passe par `apply_suffix_unpivot_split` (finalizer), qui garde l'identité et crée le compagnon `_unpivot`
 - **`apply_flatten()`** : inline les colonnes scalaires d'un enfant dans le parent avec un préfixe ; le TOML ne l'appelle que pour un objet en `Columns` sans tables, routes ni colonnes aplaties à lui (`flatten_refusal` dans `config.rs`, avertissement `FlattenRefused`, #170)
 - **`build_union_columns()`** : union des colonnes de plusieurs tables sœurs (plus large type par colonne)
-- **`classify_key_shape()`** / **`suggest_wide_strategy()`** : forme des clés (sert encore à la cascade) ; homogénéité des types des valeurs, qui décide du split d'une table enfant (un seul type → `Pivot`, sinon `AutoSplit`)
+- **`classify_key_shape()`** / **`suggest_wide_strategy()`** : forme des clés (sert encore à la cascade) ; homogénéité des types des valeurs, qui décide du split d'une table enfant (un seul type → `Unpivot`, sinon `AutoSplit`)
 
 ### `inspector.rs`
 
@@ -402,7 +402,7 @@ Application des stratégies de stockage wide sur les `TableSchema`.
 
 Façade publique (~200 lignes de code prod) qui délègue à `SchemaObserver` (observation), `SchemaFinalizer` (finalisation) et `inspector` (statistiques).
 
-- **`SchemaRegistry`** : agrège observer + finalizer et garde le `RegistryConfig` (#112). Expose `observe_root()`, `observe_row()`, `merge()`, `finalize()`, `finalize_before_split()`, `split_view()` (`sample_view` : la vue des groupes, une table pivotée y étant échantillonnée sur ses clés au-dessus du plancher, #152), `collect_stats()`, `anomaly_iter()`, `truncated_names()`, `column_collisions()` ; `split_wide_tables()` coupe les tables larges après le TOML et les groupes
+- **`SchemaRegistry`** : agrège observer + finalizer et garde le `RegistryConfig` (#112). Expose `observe_root()`, `observe_row()`, `merge()`, `finalize()`, `finalize_before_split()`, `split_view()` (`sample_view` : la vue des groupes, une table dépivotée y étant échantillonnée sur ses clés au-dessus du plancher, #152), `collect_stats()`, `anomaly_iter()`, `truncated_names()`, `column_collisions()` ; `split_wide_tables()` coupe les tables larges après le TOML et les groupes
 - Conservé pour la compatibilité de l'API publique — ne contient plus de logique métier
 
 ### `naming.rs`
@@ -410,7 +410,7 @@ Façade publique (~200 lignes de code prod) qui délègue à `SchemaObserver` (o
 Sanitisation et déduplication des noms d'identifiants PostgreSQL.
 
 - **`NamingRegistry`** : mappe les chemins JSON vers des noms de tables PG uniques, de 53 octets au plus (`PG_TABLE_MAX_IDENT`) : un nom trop long perd d'abord les premiers segments de son chemin, un hash 7 hex (FNV) n'arrive qu'en dernier recours ou en cas de collision.
-- **`derived_table_name()`** / **`group_table_name()`** : nom d'une table dérivée d'une autre (`_pivot`, `_key`, table fusionnée de la cascade…) ou d'une table de groupe de colonnes, en 53 octets aussi
+- **`derived_table_name()`** / **`group_table_name()`** : nom d'une table dérivée d'une autre (`_unpivot`, `_key`, table fusionnée de la cascade…) ou d'une table de groupe de colonnes, en 53 octets aussi
 - **`ColumnNameRegistry`** : détecte les collisions de noms de colonnes (plusieurs clés JSON → même identifiant SQL)
 - **`sanitize_identifier()`** : minuscules, non-alphanumériques → `_`, déduplication des `_`
 - **`truncate_to_pg_limit()`** : tronque à 63 octets en préservant un hash d'unicité ; sert aux noms de colonnes et aux noms de contraintes `pk_…` / `fk_…_parent` (#179)
@@ -419,7 +419,7 @@ Sanitisation et déduplication des noms d'identifiants PostgreSQL.
 
 Parsing et application des surcharges manuelles depuis un fichier TOML.
 
-- **`SchemaConfig`** : structure parsée depuis le TOML. `tables` : une section par table (`table_name` → clés de la section : `strategy`, `suffix_columns`, `column_groups`, `numbered_pivot`, types de colonnes…, gardées en `toml::Value`) ; `group` : les groupes de fusion manuels
+- **`SchemaConfig`** : structure parsée depuis le TOML. `tables` : une section par table (`table_name` → clés de la section : `strategy`, `suffix_columns`, `column_groups`, `numbered_unpivot`, types de colonnes…, gardées en `toml::Value`) ; `group` : les groupes de fusion manuels
 - **`GroupConfig`** : un groupe de fusion (`strategy`, `members`)
 - **`apply_overrides()`** : applique les surcharges sur la liste de `TableSchema` de la Pass 1, avant le split (#200)
 - **`parse_pg_type()`** : parse les chaînes de type (`INTEGER`, `BIGINT`, `VARCHAR(255)`, etc.)
@@ -455,7 +455,7 @@ Tests d'intégration Rust qui testent des cas end-to-end sur une vraie base Post
 | Fichier | Couverture |
 |---|---|
 | `integration_schema.rs` | Inférence de schéma : tables, colonnes, types, normalisation |
-| `integration_strategies.rs` | Stratégies wide : AutoSplit, Pivot, Jsonb, SuffixPivot, SiblingMerge |
+| `integration_strategies.rs` | Stratégies wide : AutoSplit, Unpivot, Jsonb, SuffixUnpivot, SiblingMerge |
 | `strategy_examples.rs` | DDL de `--dry-run` (sans base) des exemples de #200 : split, `sibling`, grilles de suffixes proposées par `--suggest` ou appliquées quand l'échantillon les confirme (#243) |
 | `integration_overrides.rs` | Surcharges TOML : types forcés, stratégies manuelles |
 | `integration_anomalies.rs` | Pipeline d'anomalies : détection, rapport, max-anomaly-rate |

@@ -73,8 +73,8 @@ fn config(
         skip_constraints: false,
         tune_wal: false,
         group_columns: false,
-        suffix_pivots: false,
-        numbered_pivots: false,
+        suffix_unpivots: false,
+        numbered_unpivots: false,
     };
     (cfg, file)
 }
@@ -282,8 +282,8 @@ async fn test_group_columns_writes_the_groups_its_names_find() {
         let (grouped_cfg, _keep) = config(&url, &schema, PLAIN, None);
         run_pipeline(PipelineConfig {
             group_columns: true,
-            suffix_pivots: true,
-            numbered_pivots: true,
+            suffix_unpivots: true,
+            numbered_unpivots: true,
             ..grouped_cfg
         })
         .await

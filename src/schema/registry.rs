@@ -21,7 +21,7 @@
 //! - fn `SchemaRegistry::split_view` — `sample_view` au seuil du registre, celle qu'échantillonne la Pass 1 (#200, #238, #152).
 //! - fn `SchemaRegistry::finalizer` — le `SchemaFinalizer` aux seuils du registre.
 //! - fn `group_view` — le schéma coupé comme si les clés stables étaient celles au-dessus du plancher des groupes : ce que voient les groupes automatiques (#238).
-//! - fn `sample_view` — les tables qu'échantillonne la Pass 1 : `group_view`, une table pivotée y étant sa table d'avant le split réduite au plancher (#152).
+//! - fn `sample_view` — les tables qu'échantillonne la Pass 1 : `group_view`, une table dépivotée y étant sa table d'avant le split réduite au plancher (#152).
 //! - fn `floor_cut` — une table réduite à ses colonnes présentes dans au moins le plancher de ses lignes.
 //! - fn `split_wide_tables` — split des tables larges et guard 1600-colonnes, après les surcharges et les groupes (#200).
 //! - fn `SchemaRegistry::collect_stats` — délègue à `inspector::collect_stats`, après `drop_null_shadows` (#83).
@@ -126,15 +126,15 @@ pub fn group_view(
     let mut view = schemas.to_vec();
     let mut finalizer = SchemaFinalizer::new(config, false);
     finalizer.quiet = true;
-    // the strategies as the real split decides them (a Pivot stays a Pivot), the keys kept down to the floor
+    // the strategies as the real split decides them (a Unpivot stays a Unpivot), the keys kept down to the floor
     finalizer.keep_threshold = Some(config.group_floor);
     finalizer.split(&mut view, stats);
     view
 }
 
-/// The tables the Pass 1 samples (#152): [`group_view`], where a table the split pivots (no data column left, its
+/// The tables the Pass 1 samples (#152): [`group_view`], where a table the split unpivots (no data column left, its
 /// values of one type) is its pre-split table cut to its keys above `group_floor`, so that `--suggest` checks its suffix
-/// grid on data (#199) without reading the file again. A cut with more keys than the grouping reads stays a pivot.
+/// grid on data (#199) without reading the file again. A cut with more keys than the grouping reads stays an unpivot.
 #[must_use]
 pub fn sample_view(
     schemas: &[crate::schema::table_schema::TableSchema],

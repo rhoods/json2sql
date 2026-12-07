@@ -13,9 +13,9 @@
 //! | Strategy | Kind | When used | Output shape |
 //! |---|---|---|---|
 //! | `Columns` | inferred | default | one column per JSON key |
-//! | `Pivot` | inferred / user | homogeneous values, dynamic keys | `(key TEXT, value T)` EAV |
+//! | `Unpivot` | inferred / user | homogeneous values, dynamic keys | `(key TEXT, value T)` EAV |
 //! | `Jsonb` | inferred / user | heterogeneous / irregular structure | single `JSONB` column |
-//! | `SuffixPivot` | inferred (grid confirmed by the sample, #243) / user (TOML `suffix_columns`) | keys share a base + typed suffixes | one row per base (`StructuredPivot` before #267) |
+//! | `SuffixUnpivot` | inferred (grid confirmed by the sample, #243) / user (TOML `suffix_columns`) | keys share a base + typed suffixes | one row per base (`StructuredPivot` before #267) |
 //! | `SiblingMerge` | inferred / user (TOML `[group.*]`) | N sibling tables, same schema | merged table with key column (`SiblingCollapse` before #267) |
 //! | `SiblingMergeByShape` | inferred | siblings of several shapes (numeric and text keys, or disjoint columns) | one merged table per shape (`SiblingCollapseMulti` before #267) |
 //! | `AutoSplit` | inferred | root table with bi-modal key frequency | main table + `_wide` companion |
@@ -26,10 +26,10 @@
 //! See each variant's doc comment for a concrete JSON → SQL example.
 //!
 //! Fonctions :
-//! - struct `SuffixColumn` — une colonne de suffixe dans une table `SuffixPivot`.
+//! - struct `SuffixColumn` — une colonne de suffixe dans une table `SuffixUnpivot`.
 //! - enum `GridSide` — le bout des clés où sont les parties d'une grille : suffixe ou préfixe (#199).
 //! - fn `GridSide::base_of` — la base d'une clé qui a une partie à ce bout.
-//! - struct `SuffixSchema` — décomposition de suffixes (ou de préfixes) pour une table `SuffixPivot`.
+//! - struct `SuffixSchema` — décomposition de suffixes (ou de préfixes) pour une table `SuffixUnpivot`.
 //! - enum `KeyShape` — forme des clés sibling (Numeric/`IsoLang`/Slug/Mixed), nomme la colonne clé.
 //! - struct `SiblingSchema` — métadonnées d'une table `SiblingMerge`.
 //! - struct `SiblingGroup` — un sous-groupe de forme de clé au sein d'un parent `SiblingMergeByShape`.
@@ -73,7 +73,7 @@ use std::sync::Arc;
 use super::naming::PG_TABLE_MAX_IDENT;
 use super::type_tracker::PgType;
 
-/// One suffix column in a `SuffixPivot` table.
+/// One suffix column in a `SuffixUnpivot` table.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SuffixColumn {
     /// The raw suffix string as it appears in JSON keys, e.g. "_100g"
@@ -109,7 +109,7 @@ impl GridSide {
     }
 }
 
-/// Describes the suffix decomposition detected for a `SuffixPivot` table.
+/// Describes the suffix decomposition detected for a `SuffixUnpivot` table.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SuffixSchema {
     /// Detected suffix columns, sorted by suffix string; prefixes when `side` is `Prefix`
@@ -160,7 +160,7 @@ pub struct SiblingGroup {
     pub pivot_table: String,
     /// If true, this group handles numeric-keyed children; false = non-numeric.
     pub key_is_numeric: bool,
-    /// Pivot column metadata (key column name, key shape, etc.).
+    /// Unpivot column metadata (key column name, key shape, etc.).
     pub sibling_schema: SiblingSchema,
     /// Names of the original child tables absorbed into this group.
     /// Used by `exclude_absorbed_children` to remove them from the schema.
@@ -206,7 +206,7 @@ pub enum InferredStrategy {
     #[default]
     Columns,
 
-    /// EAV pivot: rotates dynamic keys into rows — `(key TEXT, value <type>)` instead of one column per key.
+    /// EAV unpivot: rotates dynamic keys into rows — `(key TEXT, value <type>)` instead of one column per key.
     ///
     /// Trigger: a child table with more than `wide_column_threshold` scalar columns (default **15**, CLI flag
     /// `--wide-column-threshold`), sparse, whose values all share one `PostgreSQL` type category (detected by
@@ -215,8 +215,8 @@ pub enum InferredStrategy {
     /// JSON input (3 products, each with the same nutrient keys):
     /// `[{"name":"Nutella","nutrients":{"energy":250,"fat":12,"salt":0.3}}, ...]`
     ///
-    /// Without pivot, Pass 1 would produce one column per nutrient key (hundreds for real datasets).
-    /// With Pivot, the columns are rotated into rows:
+    /// Without unpivot, Pass 1 would produce one column per nutrient key (hundreds for real datasets).
+    /// With Unpivot, the columns are rotated into rows:
     ///
     /// ```text
     /// CREATE TABLE products_nutrients (
@@ -227,7 +227,9 @@ pub enum InferredStrategy {
     /// -- 3 rows per product (one per nutrient key):
     /// -- ("energy",250), ("fat",12), ("salt",0.3)
     /// ```
-    Pivot,
+    /// Named `Pivot` before #267: the alias reads the snapshots saved then.
+    #[serde(alias = "Pivot")]
+    Unpivot,
 
     /// Store the entire object as a single `JSONB` column.
     ///
@@ -249,7 +251,7 @@ pub enum InferredStrategy {
     /// ```
     Jsonb,
 
-    /// Structured pivot: keys share a `{base}_{suffix}` pattern; suffixes become typed columns.
+    /// Suffix unpivot: keys share a `{base}_{suffix}` pattern; suffixes become typed columns.
     ///
     /// Trigger: the TOML `suffix_columns` of the table, never the detection, which only proposes
     /// a grid when `SUFFIX_MIN_COVERAGE` (30%) of the keys follow a `{base}` / `{base}_{suffix}`
@@ -274,9 +276,9 @@ pub enum InferredStrategy {
     /// -- 2 rows: ("energy",250,1046,"kcal"), ("fat",12,50,"g")
     /// ```
     ///
-    /// Named `StructuredPivot` before #267: the alias reads the snapshots saved then.
-    #[serde(alias = "StructuredPivot")]
-    SuffixPivot(SuffixSchema),
+    /// Named `StructuredPivot` before #267, then `SuffixPivot` (PR #268): the aliases read the snapshots saved then.
+    #[serde(alias = "StructuredPivot", alias = "SuffixPivot")]
+    SuffixUnpivot(SuffixSchema),
 
     /// Sibling merge: N child tables with the same schema merged into one, with a key column
     /// identifying the origin. The original data columns are **preserved** (not rotated into EAV).
@@ -440,8 +442,10 @@ pub enum InferredStrategy {
 pub enum UserOverride {
     /// Force standard column layout — equivalent to [`InferredStrategy::Columns`].
     Columns,
-    /// Force EAV pivot layout — equivalent to [`InferredStrategy::Pivot`].
-    Pivot,
+    /// Force EAV unpivot layout — equivalent to [`InferredStrategy::Unpivot`].
+    /// Named `Pivot` before #267: the alias reads the snapshots saved then.
+    #[serde(alias = "Pivot")]
+    Unpivot,
     /// Force JSONB storage — equivalent to [`InferredStrategy::Jsonb`].
     Jsonb,
     /// Remove the table from the schema and skip it in Pass 2.
@@ -458,7 +462,7 @@ impl From<&UserOverride> for InferredStrategy {
     fn from(ov: &UserOverride) -> Self {
         match ov {
             UserOverride::Columns => Self::Columns,
-            UserOverride::Pivot => Self::Pivot,
+            UserOverride::Unpivot => Self::Unpivot,
             UserOverride::Jsonb => Self::Jsonb,
             UserOverride::Skip => Self::Ignore,
             UserOverride::Flatten { prefix, max_depth } => Self::Flatten {
@@ -603,7 +607,7 @@ pub struct TableSchema {
     /// Depth in the hierarchy (root = 0)
     pub depth: usize,
     /// How wide-table keys are materialized — set by `finalize()`, then by the split
-    /// and the 1600-column guard (`apply_wide_strategy_columns` writes `Pivot`, `Jsonb` and `SuffixPivot`); the
+    /// and the 1600-column guard (`apply_wide_strategy_columns` writes `Unpivot`, `Jsonb` and `SuffixUnpivot`); the
     /// overrides that call it put the previous value back.
     #[serde(alias = "wide_strategy", default)]
     pub inferred_strategy: InferredStrategy,
@@ -640,7 +644,7 @@ pub struct TableSchema {
     /// Names of the tables of rows that hold the numbered lists taken out of this table (#264): each lists this table
     /// as `parent_table`. Empty for a table without one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub numbered_pivots: Vec<String>,
+    pub numbered_unpivots: Vec<String>,
     /// For the table of a numbered list (#264): the JSON keys of its rows, one entry per rank, read in the object of
     /// `parent_table`. Empty for any other table.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -673,7 +677,7 @@ impl TableSchema {
             child_routes: HashMap::new(),
             row_count: 0,
             column_groups: Vec::new(),
-            numbered_pivots: Vec::new(),
+            numbered_unpivots: Vec::new(),
             rank_keys: Vec::new(),
             skipped_children: Vec::new(),
             merged_from: Vec::new(),
@@ -828,16 +832,16 @@ impl InferredStrategy {
     }
 
     /// Returns true if child tables should be excluded from the schema because their
-    /// data is absorbed into this table's wide column (Pivot / Jsonb / etc.).
+    /// data is absorbed into this table's wide column (Unpivot / Jsonb / etc.).
     /// `AutoSplit` does NOT absorb children — they remain as separate tables.
     /// Flatten absorbs its child tables.
     #[must_use]
     pub const fn absorbs_children(&self) -> bool {
         matches!(
             self,
-            Self::Pivot
+            Self::Unpivot
                 | Self::Jsonb
-                | Self::SuffixPivot(_)
+                | Self::SuffixUnpivot(_)
                 | Self::SiblingMerge(_)
                 | Self::Flatten { .. }
         )
@@ -929,8 +933,8 @@ mod tests {
 
     #[test]
     fn strategies_renamed_by_267_read_back_from_their_old_names() {
-        // Snapshots saved before #267 name the suffix pivot `StructuredPivot`...
-        let suffix = InferredStrategy::SuffixPivot(SuffixSchema {
+        // Snapshots saved before #267 name the suffix unpivot `StructuredPivot`...
+        let suffix = InferredStrategy::SuffixUnpivot(SuffixSchema {
             suffix_cols: Vec::new(),
             value_type: PgType::Text,
             side: GridSide::Suffix,
@@ -938,7 +942,7 @@ mod tests {
         let old =
             serde_json::to_string(&suffix)
                 .unwrap()
-                .replacen("SuffixPivot", "StructuredPivot", 1);
+                .replacen("SuffixUnpivot", "StructuredPivot", 1);
         assert!(old.contains("StructuredPivot"), "test setup: {old}");
         assert_eq!(
             serde_json::from_str::<InferredStrategy>(&old).unwrap(),
@@ -957,6 +961,33 @@ mod tests {
     }
 
     #[test]
+    fn the_unpivot_reads_back_from_its_old_name_pivot() {
+        // Named `Pivot` in both enums before #267.
+        assert_eq!(
+            serde_json::from_str::<InferredStrategy>(r#""Pivot""#).unwrap(),
+            InferredStrategy::Unpivot
+        );
+        assert_eq!(
+            serde_json::from_str::<UserOverride>(r#""Pivot""#).unwrap(),
+            UserOverride::Unpivot
+        );
+        // The suffix unpivot was `SuffixPivot` on master for a day (PR #268).
+        let suffix = InferredStrategy::SuffixUnpivot(SuffixSchema {
+            suffix_cols: Vec::new(),
+            value_type: PgType::Text,
+            side: GridSide::Suffix,
+        });
+        let old =
+            serde_json::to_string(&suffix)
+                .unwrap()
+                .replacen("SuffixUnpivot", "SuffixPivot", 1);
+        assert_eq!(
+            serde_json::from_str::<InferredStrategy>(&old).unwrap(),
+            suffix
+        );
+    }
+
+    #[test]
     fn user_override_skip_deserializes_from_ignore() {
         let v: UserOverride = serde_json::from_str(r#""Ignore""#).unwrap();
         assert_eq!(v, UserOverride::Skip);
@@ -965,7 +996,7 @@ mod tests {
     #[test]
     fn user_override_round_trip() {
         let variants = [
-            UserOverride::Pivot,
+            UserOverride::Unpivot,
             UserOverride::Jsonb,
             UserOverride::Skip,
             UserOverride::Flatten {
@@ -981,10 +1012,10 @@ mod tests {
     }
 
     #[test]
-    fn from_user_override_pivot() {
+    fn from_user_override_unpivot() {
         assert_eq!(
-            InferredStrategy::from(&UserOverride::Pivot),
-            InferredStrategy::Pivot
+            InferredStrategy::from(&UserOverride::Unpivot),
+            InferredStrategy::Unpivot
         );
     }
 
@@ -1022,8 +1053,8 @@ mod tests {
     #[test]
     fn effective_strategy_returns_inferred_when_no_override() {
         let mut s = make_schema("t");
-        s.inferred_strategy = InferredStrategy::Pivot;
-        assert_eq!(*s.effective_strategy(), InferredStrategy::Pivot);
+        s.inferred_strategy = InferredStrategy::Unpivot;
+        assert_eq!(*s.effective_strategy(), InferredStrategy::Unpivot);
     }
 
     #[test]
@@ -1039,8 +1070,8 @@ mod tests {
         let mut s = make_schema("t");
         s.inferred_strategy = InferredStrategy::Columns;
         s.toml_override = Some(UserOverride::Jsonb);
-        s.ui_override = Some(UserOverride::Pivot);
-        assert_eq!(*s.effective_strategy(), InferredStrategy::Pivot);
+        s.ui_override = Some(UserOverride::Unpivot);
+        assert_eq!(*s.effective_strategy(), InferredStrategy::Unpivot);
     }
 
     #[test]
@@ -1069,11 +1100,11 @@ mod tests {
     fn table_schema_override_fields_roundtrip() {
         let mut s = make_schema("t");
         s.toml_override = Some(UserOverride::Jsonb);
-        s.ui_override = Some(UserOverride::Pivot);
+        s.ui_override = Some(UserOverride::Unpivot);
         let json = serde_json::to_string(&s).unwrap();
         let back: TableSchema = serde_json::from_str(&json).unwrap();
         assert_eq!(back.toml_override, Some(UserOverride::Jsonb));
-        assert_eq!(back.ui_override, Some(UserOverride::Pivot));
+        assert_eq!(back.ui_override, Some(UserOverride::Unpivot));
     }
 
     #[test]
@@ -1081,8 +1112,8 @@ mod tests {
         let mut s = make_schema("t");
         s.inferred_strategy = InferredStrategy::Columns;
         s.set_toml_override(Some(UserOverride::Jsonb));
-        s.set_ui_override(Some(UserOverride::Pivot));
-        assert_eq!(*s.effective_strategy(), InferredStrategy::Pivot);
+        s.set_ui_override(Some(UserOverride::Unpivot));
+        assert_eq!(*s.effective_strategy(), InferredStrategy::Unpivot);
 
         s.set_ui_override(None);
 
@@ -1094,8 +1125,8 @@ mod tests {
         let mut s = make_schema("t");
         s.inferred_strategy = InferredStrategy::Columns;
         s.set_toml_override(Some(UserOverride::Jsonb));
-        s.set_ui_override(Some(UserOverride::Pivot));
-        assert_eq!(*s.effective_strategy(), InferredStrategy::Pivot);
+        s.set_ui_override(Some(UserOverride::Unpivot));
+        assert_eq!(*s.effective_strategy(), InferredStrategy::Unpivot);
     }
 
     #[test]
@@ -1104,9 +1135,9 @@ mod tests {
         assert_eq!(s.ui_override(), None);
         assert_eq!(s.toml_override(), None);
         s.set_toml_override(Some(UserOverride::Jsonb));
-        s.set_ui_override(Some(UserOverride::Pivot));
+        s.set_ui_override(Some(UserOverride::Unpivot));
         assert_eq!(s.toml_override(), Some(&UserOverride::Jsonb));
-        assert_eq!(s.ui_override(), Some(&UserOverride::Pivot));
+        assert_eq!(s.ui_override(), Some(&UserOverride::Unpivot));
     }
 
     /// Exhaustively walks every combination and every order of `set_ui_override()`/
@@ -1116,7 +1147,7 @@ mod tests {
     fn effective_strategy_never_diverges_across_setter_sequences() {
         let overrides = [
             None,
-            Some(UserOverride::Pivot),
+            Some(UserOverride::Unpivot),
             Some(UserOverride::Jsonb),
             Some(UserOverride::Columns),
         ];
@@ -1170,7 +1201,7 @@ mod tests {
     #[test]
     fn effective_strategy_borrows_when_no_override() {
         let mut s = make_schema("t");
-        s.inferred_strategy = InferredStrategy::Pivot;
+        s.inferred_strategy = InferredStrategy::Unpivot;
         assert!(matches!(
             s.effective_strategy(),
             std::borrow::Cow::Borrowed(_)

@@ -1,4 +1,4 @@
-//! Detects suffix structure in wide-table key sets for the `SuffixPivot` strategy.
+//! Detects suffix structure in wide-table key sets for the `SuffixUnpivot` strategy.
 #![allow(clippy::cast_precision_loss)]
 //!
 //! Given keys like `energy`, `energy_100g`, `energy_unit`, identifies common suffixes
@@ -252,7 +252,7 @@ fn dedupe_col_names(cols: &mut [SuffixColumn]) {
 /// Column name of a suffix or a prefix: the part without its `_` or `-` (`_unit`, `min_`, `-kcal`), as an identifier;
 /// a camelCase part is lower-cased (`Min` → `min`, #213). A part that
 /// starts with a digit keeps a leading `_` (`_100g`, not the opaque `c_100g`). `name` would clash
-/// with the pivot's own column: `norm_name`. `value` stays: the bare keys then take `bare_value` (#199).
+/// with the unpivot's own column: `norm_name`. `value` stays: the bare keys then take `bare_value` (#199).
 fn suffix_col_name(suffix: &str) -> String {
     let bare = suffix.trim_matches(|c| c == '_' || c == '-');
     let s = sanitize_identifier(bare);

@@ -1413,7 +1413,7 @@ fn test_every_child_route_key_is_a_json_key() {
 // ---------------------------------------------------------------------------
 // Invariant : un nom de table tient en 53 octets, ne contient que [a-z0-9_] et
 // est unique ; une colonne FK tient en 63 (#180). La racine longue d'OFF pousse
-// les noms dérivés par la cascade (`_key`, `_num_2`, `_cluster_N`, `_pivot`…)
+// les noms dérivés par la cascade (`_key`, `_num_2`, `_cluster_N`, `_unpivot`…)
 // au-delà de la limite si rien ne les coupe.
 // ---------------------------------------------------------------------------
 #[test]

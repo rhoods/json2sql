@@ -12,14 +12,14 @@
 //! - fn `stable_ratio` — part des colonnes scalaires présentes dans assez de lignes.
 //! - fn `apply_wide_strategy` — garde une table large et stable en Columns ; coupe la racine par fréquence
 //!   (`AutoSplit`) et passe une table enfant à `apply_non_autosplit_strategy` (#200).
-//! - fn `apply_non_autosplit_strategy` — split d'une table enfant : identité/compagnon (Pivot) si ses valeurs sont
+//! - fn `apply_non_autosplit_strategy` — split d'une table enfant : identité/compagnon (Unpivot) si ses valeurs sont
 //!   d'un seul type, sinon `AutoSplit` par fréquence. Plus de grille de suffixes automatique (#200, T8).
-//! - fn `apply_suffix_pivot_split` — la grille de suffixes du TOML (`suffix_columns`) part dans un compagnon
-//!   `_pivot` structuré ; le reste (scalaires hors grille, tableaux, enfants) reste sur l'identité (#163).
+//! - fn `apply_suffix_unpivot_split` — la grille de suffixes du TOML (`suffix_columns`) part dans un compagnon
+//!   `_unpivot` structuré ; le reste (scalaires hors grille, tableaux, enfants) reste sur l'identité (#163).
 //! - fn `apply_pivot_split` — split identité/compagnon à rétention zéro (toutes les clés
-//!   migrent vers le compagnon `_pivot`), déclenché quand `apply_non_autosplit_strategy`
-//!   choisirait Pivot — que la table soit `Object`- ou `ObjectArray`-parent.
-//! - fn `unique_companion_name` — nom du compagnon `_pivot` ou `_wide`, unique contre toutes les tables déjà
+//!   migrent vers le compagnon `_unpivot`), déclenché quand `apply_non_autosplit_strategy`
+//!   choisirait Unpivot — que la table soit `Object`- ou `ObjectArray`-parent.
+//! - fn `unique_companion_name` — nom du compagnon `_unpivot` ou `_wide`, unique contre toutes les tables déjà
 //!   connues (repli `_{suffixe}_eav` sur auto-collision, `_{suffixe}_2`/`_3`/... sur collision externe).
 //! - fn `apply_autosplit_strategy` — partition par fréquence : clés fréquentes en colonnes, les autres dans le
 //!   compagnon EAV `_wide` ; pas de compagnon (la table reste Columns) quand toutes les clés sont fréquentes.
@@ -37,10 +37,10 @@ use super::super::stats::{observed_keys_by_table, ColumnStats, ObservedKeys};
 use super::super::table_schema::SuffixSchema;
 use super::super::table_schema::{ChildKind, ColumnSchema, InferredStrategy, TableSchema};
 use super::super::type_tracker::{widen_pg_types, PgType};
-use super::super::wide_strategies::{suffix_pivot_companion, suggest_wide_strategy};
+use super::super::wide_strategies::{suffix_unpivot_companion, suggest_wide_strategy};
 use super::SchemaFinalizer;
 
-/// Phase 3: apply per-table wide strategies (Pivot, `AutoSplit`)
+/// Phase 3: apply per-table wide strategies (Unpivot, `AutoSplit`)
 /// to all remaining tables after fusion is complete. The keys of a table are read in the Pass 1
 /// `stats`, which a snapshot keeps (#200); those of a table the cascade merged are the sums of its
 /// `merged_from` tables (#137).
@@ -52,7 +52,7 @@ pub(super) fn apply_wide_table_strategies(
     let observed = candidate_keys(schemas, stats);
     let mut extra_schemas: Vec<TableSchema> = Vec::new();
     // Toutes les tables déjà nommées à ce stade — sert à garantir l'unicité des noms de
-    // compagnon `_pivot` synthétiques (mis à jour au fil des créations pour couvrir aussi
+    // compagnon `_unpivot` synthétiques (mis à jour au fil des créations pour couvrir aussi
     // les collisions entre deux compagnons créés dans le même passage).
     let mut existing_names: std::collections::HashSet<String> =
         schemas.iter().map(|s| s.name.clone()).collect();
@@ -247,7 +247,7 @@ fn stable_ratio(
 /// Apply a wide-table strategy to `schema` if its scalar column count exceeds the threshold.
 ///
 /// Eligible for every table: the root and its Object and `ObjectArray` children; `by_frequency` for a table of column
-/// groups or what is left of one (#238). Returns the companion table of the split (`_wide` or `_pivot`), if any.
+/// groups or what is left of one (#238). Returns the companion table of the split (`_wide` or `_unpivot`), if any.
 fn apply_wide_strategy(
     schema: &mut TableSchema,
     observed: &ObservedKeys,
@@ -287,7 +287,7 @@ fn apply_wide_strategy(
     apply_non_autosplit_strategy(schema, observed, config, &stats, existing_names)
 }
 
-/// Chooses the split of a wide child table: the identity/companion split (Pivot) when its values are
+/// Chooses the split of a wide child table: the identity/companion split (Unpivot) when its values are
 /// all of one type (its keys are data: currencies, languages…), `AutoSplit` by frequency otherwise.
 /// A suffix grid found in the names is only proposed (`--suggest`), never applied here (#200).
 fn apply_non_autosplit_strategy(
@@ -297,20 +297,20 @@ fn apply_non_autosplit_strategy(
     stats: &WideStats,
     existing_names: &std::collections::HashSet<String>,
 ) -> Option<TableSchema> {
-    if suggest_wide_strategy(observed) == InferredStrategy::Pivot {
-        stats.log(&schema.name, "Pivot (split identité/compagnon)");
+    if suggest_wide_strategy(observed) == InferredStrategy::Unpivot {
+        stats.log(&schema.name, "Unpivot (split identité/compagnon)");
         return Some(apply_pivot_split(schema, observed, config, existing_names));
     }
     apply_autosplit_strategy(schema, observed, config, stats, existing_names)
 }
 
-/// Move the keys of the suffix grid of `schema` to a structured companion `_pivot` table (one
+/// Move the keys of the suffix grid of `schema` to a structured companion `_unpivot` table (one
 /// row per base) and return it. `schema` keeps its name and every other column (scalars outside
 /// the grid, PG arrays) and becomes the identity table: `AutoSplit` with the grid keys as
 /// `medium_keys`, so its real children are still written through `recurse_children` (#163).
 /// Applied by the TOML `suffix_columns` override; `stable_threshold` is recorded on the `AutoSplit`
 /// strategy.
-pub fn apply_suffix_pivot_split(
+pub fn apply_suffix_unpivot_split(
     schema: &mut TableSchema,
     suffix_schema: SuffixSchema,
     grid_keys: std::collections::HashSet<String>,
@@ -320,7 +320,7 @@ pub fn apply_suffix_pivot_split(
     schema
         .columns
         .retain(|c| c.is_generated || !grid_keys.contains(&c.original_name));
-    let companion_name = unique_companion_name(&schema.name, "pivot", existing_names);
+    let companion_name = unique_companion_name(&schema.name, "unpivot", existing_names);
     // A key ending with no suffix is a bare base: it fills `value`.
     let has_bare_keys = grid_keys.iter().any(|k| {
         !suffix_schema
@@ -329,7 +329,7 @@ pub fn apply_suffix_pivot_split(
             .any(|sc| suffix_schema.side.base_of(k, &sc.suffix).is_some())
     });
     let companion =
-        suffix_pivot_companion(schema, companion_name.clone(), suffix_schema, has_bare_keys);
+        suffix_unpivot_companion(schema, companion_name.clone(), suffix_schema, has_bare_keys);
     schema.inferred_strategy = InferredStrategy::AutoSplit {
         stable_threshold,
         medium_keys: grid_keys.into(),
@@ -338,8 +338,8 @@ pub fn apply_suffix_pivot_split(
     companion
 }
 
-/// Split a table that would otherwise be flat-Pivoted into an identity table (zero data
-/// columns, unconditional retention, keeps the original name) and a companion `_pivot` EAV
+/// Split a table that would otherwise be flat-unpivoted into an identity table (zero data
+/// columns, unconditional retention, keeps the original name) and a companion `_unpivot` EAV
 /// table holding every key — no frequency-based retention or dropping, unlike P5 `AutoSplit`.
 ///
 /// Applies uniformly whether `schema` is `Object`- or `ObjectArray`-parent: a single rule
@@ -359,12 +359,12 @@ fn apply_pivot_split(
         .map(|c| c.original_name.clone())
         .collect();
     schema.columns.retain(|c| c.is_generated || is_pg_array(c));
-    let wide_name = unique_companion_name(&schema.name, "pivot", existing_names);
+    let wide_name = unique_companion_name(&schema.name, "unpivot", existing_names);
     let value_type = infer_medium_value_type(observed, &all_keys);
     build_wide_pivot_schema(schema, wide_name, value_type, all_keys, config)
 }
 
-/// Companion name of a split, `{base}_{suffix}` (`_pivot` or `_wide`), falling back to
+/// Companion name of a split, `{base}_{suffix}` (`_unpivot` or `_wide`), falling back to
 /// `{base}_{suffix}_eav` on self-collision (schema already named `..._{suffix}`) and to an incremental
 /// `_{suffix}_2`, `_{suffix}_3`, ... on collision with any other already-known table name.
 fn unique_companion_name(
@@ -488,7 +488,7 @@ fn build_wide_pivot_schema(
     wide_schema
         .columns
         .push(ColumnSchema::data("value", value_type, false));
-    wide_schema.inferred_strategy = InferredStrategy::Pivot;
+    wide_schema.inferred_strategy = InferredStrategy::Unpivot;
     // A merged table keeps its strategy, which writes its rows, and names its companion (#137).
     if let InferredStrategy::SiblingMerge(sibling) = &mut schema.inferred_strategy {
         sibling.wide_table_name = Some(wide_name);
@@ -503,7 +503,7 @@ fn build_wide_pivot_schema(
 }
 
 /// A wide table with this fraction or more of stable columns is kept as-is (Columns strategy).
-/// Below this, the table is split or pivoted.
+/// Below this, the table is split or unpivoted.
 const WIDE_TABLE_HIGH_STABLE_RATIO: f64 = 0.5;
 
 #[cfg(test)]

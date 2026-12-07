@@ -120,7 +120,7 @@ larges** (#200). `run` et `run_parallel` coupent ensuite les tables larges (`spl
 `run_before_split` / `run_parallel_before_split` et ne coupent qu'après le TOML (et, en CLI, le snapshot). Les échantillons sont pris
 sur la vue des groupes (`SchemaRegistry::split_view`, `sample_view`) : chaque table que le split couperait garde ses
 clés au-dessus du plancher `group_floor`, celles que les groupes automatiques peuvent prendre avant le split (#238).
-Une table que le split pivote (valeurs d'un seul type) y est sa table d'avant le split, réduite à ses clés au-dessus
+Une table que le split dépivote (valeurs d'un seul type) y est sa table d'avant le split, réduite à ses clés au-dessus
 du plancher (`floor_cut`, 2 000 au plus) : `--suggest` y vérifie la grille de suffixes sur les données sans relire le
 fichier (#152).
 

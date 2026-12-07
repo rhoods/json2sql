@@ -143,7 +143,7 @@ pub struct Cli {
 
     /// Tables with more scalar columns than this threshold, and sparse, are split: frequent keys stay columns,
     /// the others go to a key/value companion table (all of them when the values are of one type). Override per
-    /// table via --schema-config (`strategy = "columns"|"pivot"|"jsonb"`). Set to 0 to disable automatic
+    /// table via --schema-config (`strategy = "columns"|"unpivot"|"jsonb"`). Set to 0 to disable automatic
     /// wide-table detection.
     #[arg(long, default_value_t = RegistryConfig::DEFAULT_WIDE_COLUMN_THRESHOLD, value_name = "N")]
     pub wide_column_threshold: usize,
@@ -161,7 +161,7 @@ pub struct Cli {
 
     /// Fraction of rows a key must appear in to count as stable: it stays a column when the split cuts a
     /// wide table, root or child. Every other key goes to the key/value companion table (`_wide` or
-    /// `_pivot`): none is dropped.
+    /// `_unpivot`): none is dropped.
     #[arg(long, default_value_t = RegistryConfig::DEFAULT_STABLE_THRESHOLD, value_name = "F")]
     pub stable_threshold: f64,
 
@@ -222,22 +222,22 @@ pub struct Cli {
     pub no_group_columns: bool,
 
     /// Do not apply the suffix grids by themselves (#243): they stay proposed by --suggest, as before. By default, the
-    /// grid of a child table (`x`, `x_100g`, `x_unit`…: one `_pivot` row per base) is applied before the column groups
+    /// grid of a child table (`x`, `x_100g`, `x_unit`…: one `_unpivot` row per base) is applied before the column groups
     /// when the Pass 1 sample confirms it: at least two suffixes filled together, carried by at least three bases, and
     /// at least 30 % of the table's keys; and what it leaves makes no wide table (at most --wide-column-threshold
-    /// columns). A table the split would pivot (values of one type) gets its grid too (#249). A `suffix_columns`,
+    /// columns). A table the split would unpivot (values of one type) gets its grid too (#249). A `suffix_columns`,
     /// `prefix_columns`, `strategy` or `column_groups` key in the --schema-config section of a table wins.
     #[arg(long, default_value_t = false)]
-    pub no_suffix_pivots: bool,
+    pub no_suffix_unpivots: bool,
 
     /// Do not turn the numbered lists into tables of rows (#264). By default, a family of at least 8 columns whose
     /// names differ only by a rank following on from 0 or 1 (`strIngredient1..20`) leaves its table for a table of
     /// rows, one per filled rank (`j2s_order` = the rank), when the Pass 1 sample confirms that the filled ranks come
     /// first. Families filled together rank by rank (`strMeasure1..20`) share the table. Numbers that are values
-    /// (`POP1950..POP2050`) stay columns. `numbered_pivot = false`, or a `suffix_columns`, `prefix_columns`, `strategy`
+    /// (`POP1950..POP2050`) stay columns. `numbered_unpivot = false`, or a `suffix_columns`, `prefix_columns`, `strategy`
     /// or `column_groups` key, in the --schema-config section of a table keeps its columns.
     #[arg(long, default_value_t = false)]
-    pub no_numbered_pivots: bool,
+    pub no_numbered_unpivots: bool,
 
     /// With --suggest: folder of a static embedding model (`Model2Vec`, `WordPiece` tokenizer, for example
     /// `potion-base-8M`) used to suggest the two nearest groups for each column left in a table. Never downloaded.
@@ -350,12 +350,24 @@ mod tests {
     }
 
     #[test]
-    fn test_no_suffix_grids_is_renamed_no_suffix_pivots() {
-        // #267: the suffix grid is a pivot like the numbered list; the old name fails and clap points to the new one.
-        let err = Cli::try_parse_from(["json2sql", "--input", "data.json", "--no-suffix-grids"])
+    fn test_no_suffix_grids_is_renamed_no_suffix_unpivots() {
+        // #267: the suffix grid is an unpivot like the numbered list; the old name fails and clap points to the new one.
+        // `--no-suffix-pivots`: its name on master for a day (PR #268).
+        for old in ["--no-suffix-grids", "--no-suffix-pivots"] {
+            let err = Cli::try_parse_from(["json2sql", "--input", "data.json", old])
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("'--no-suffix-unpivots'"), "{old}: {err}");
+        }
+    }
+
+    #[test]
+    fn test_no_numbered_pivots_is_renamed_no_numbered_unpivots() {
+        // #267: the old name fails and clap points to the new one.
+        let err = Cli::try_parse_from(["json2sql", "--input", "data.json", "--no-numbered-pivots"])
             .unwrap_err()
             .to_string();
-        assert!(err.contains("'--no-suffix-pivots'"), "{err}");
+        assert!(err.contains("'--no-numbered-unpivots'"), "{err}");
     }
 
     #[test]
@@ -425,12 +437,16 @@ mod tests {
         assert!(cli(&["--group-columns"]).is_ok());
         assert!(cli(&["--no-group-columns"]).unwrap().no_group_columns);
         assert!(cli(&["--group-columns", "--no-group-columns"]).is_err());
-        // #243: the suffix pivots too, unless --no-suffix-pivots
-        assert!(!cli(&[]).unwrap().no_suffix_pivots);
-        assert!(cli(&["--no-suffix-pivots"]).unwrap().no_suffix_pivots);
-        // #264: the numbered lists too, unless --no-numbered-pivots
-        assert!(!cli(&[]).unwrap().no_numbered_pivots);
-        assert!(cli(&["--no-numbered-pivots"]).unwrap().no_numbered_pivots);
+        // #243: the suffix unpivots too, unless --no-suffix-unpivots
+        assert!(!cli(&[]).unwrap().no_suffix_unpivots);
+        assert!(cli(&["--no-suffix-unpivots"]).unwrap().no_suffix_unpivots);
+        // #264: the numbered lists too, unless --no-numbered-unpivots
+        assert!(!cli(&[]).unwrap().no_numbered_unpivots);
+        assert!(
+            cli(&["--no-numbered-unpivots"])
+                .unwrap()
+                .no_numbered_unpivots
+        );
     }
 
     #[test]

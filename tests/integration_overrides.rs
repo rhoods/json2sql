@@ -152,7 +152,7 @@ async fn test_override_bad() {
 }
 
 // ---------------------------------------------------------------------------
-// [issue #45, tâche 8] Override manuel --schema-config forçant Pivot : le chemin
+// [issue #45, tâche 8] Override manuel --schema-config forçant Unpivot : le chemin
 // plat existant (insert_pivot_object) doit rester inchangé — pas de split
 // identité/compagnon (celui-ci ne s'applique qu'au pipeline automatique, cf.
 // tâche 4 : apply_wide_strategy n'est jamais invoquée pour un override manuel,
@@ -160,7 +160,7 @@ async fn test_override_bad() {
 //
 // Fixture : people_address (Object child de people, 2 colonnes street/city,
 // Columns par défaut car sous le seuil wide) — override_pivot.toml force
-// strategy = "pivot" dessus.
+// strategy = "pivot" dessus : l'ancien nom de `unpivot`, encore lu (#267).
 // ---------------------------------------------------------------------------
 #[tokio::test]
 async fn test_override_strategy_pivot_flat_path_unchanged() {
@@ -197,7 +197,7 @@ async fn test_override_strategy_pivot_flat_path_unchanged() {
             InferredStrategy::Columns,
             "inferred_strategy inchangé"
         );
-        assert_eq!(*address.effective_strategy(), InferredStrategy::Pivot);
+        assert_eq!(*address.effective_strategy(), InferredStrategy::Unpivot);
         // Chemin plat : (key, value) sur LA MÊME table, pas de split identité/compagnon.
         assert_eq!(
             address.data_columns().count(),
@@ -205,8 +205,10 @@ async fn test_override_strategy_pivot_flat_path_unchanged() {
             "(key, value) — table plate, pas de split"
         );
         assert!(
-            !p1.schemas.iter().any(|s| s.name == "people_address_pivot"),
-            "aucun compagnon _pivot ne doit être créé pour un override manuel"
+            !p1.schemas
+                .iter()
+                .any(|s| s.name == "people_address_unpivot"),
+            "aucun compagnon _unpivot ne doit être créé pour un override manuel"
         );
 
         let schemas = p1.schemas.clone();
@@ -394,8 +396,8 @@ async fn test_toml_suffix_columns_keep_every_unit() {
         let pivot = p1
             .schemas
             .iter()
-            .find(|s| s.name == "products_nutriments_pivot")
-            .expect("suffix_columns gives products_nutriments its _pivot companion");
+            .find(|s| s.name == "products_nutriments_unpivot")
+            .expect("suffix_columns gives products_nutriments its _unpivot companion");
         let unit = &pivot.find_by_original("_unit").unwrap().pg_type;
         assert!(
             matches!(unit, PgType::Text) || matches!(unit, PgType::VarChar(n) if *n >= 4),
@@ -427,7 +429,7 @@ async fn test_toml_suffix_columns_keep_every_unit() {
             .query(
                 &format!(
                     "SELECT p.id::bigint, v.name, v.unit \
-                     FROM \"{schema}\".\"products_nutriments_pivot\" v \
+                     FROM \"{schema}\".\"products_nutriments_unpivot\" v \
                      JOIN \"{schema}\".\"products_nutriments\" n \
                        ON v.j2s_products_nutriments_id = n.j2s_id \
                      JOIN \"{schema}\".\"products\" p ON n.j2s_products_id = p.j2s_id"
@@ -493,7 +495,7 @@ async fn test_toml_prefix_columns_give_one_row_per_measure() {
             .query(
                 &format!(
                     "SELECT o.id::bigint, v.name, v.min, v.max \
-                     FROM \"{schema}\".\"obs_meteo_pivot\" v \
+                     FROM \"{schema}\".\"obs_meteo_unpivot\" v \
                      JOIN \"{schema}\".\"obs_meteo\" m ON v.j2s_obs_meteo_id = m.j2s_id \
                      JOIN \"{schema}\".\"obs\" o ON m.j2s_obs_id = o.j2s_id"
                 ),

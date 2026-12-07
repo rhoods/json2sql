@@ -85,7 +85,7 @@ pub struct PipelineConfig {
     pub text_threshold: u32,
     /// Warn when nesting depth exceeds this value. `None` = disabled.
     pub depth_limit: Option<usize>,
-    /// Wide-table column threshold for automatic `Pivot`/`Jsonb` strategy assignment.
+    /// Wide-table column threshold for automatic `Unpivot`/`Jsonb` strategy assignment.
     pub wide_column_threshold: usize,
     /// Minimum sibling count required for automatic `SiblingMerge` merging.
     pub sibling_threshold: usize,
@@ -130,10 +130,10 @@ pub struct PipelineConfig {
     pub group_columns: bool,
     /// Apply the suffix grids the Pass 1 sample confirms before the column groups (#243); off, `--suggest` only
     /// proposes them.
-    pub suffix_pivots: bool,
+    pub suffix_unpivots: bool,
     /// Take the numbered lists the Pass 1 sample confirms (`strIngredient1..20`) out of their tables into tables of
     /// rows, before the grids and the groups (#264).
-    pub numbered_pivots: bool,
+    pub numbered_unpivots: bool,
 }
 
 /// Run the full json2sql import pipeline.
@@ -195,8 +195,8 @@ pub fn suggest_groups(mut cfg: PipelineConfig, model: Option<&Path>) -> Result<S
         config.as_ref(),
         &pass1_config(&cfg).registry,
         crate::schema::grouping::auto::AutoSteps {
-            suffix_pivots: cfg.suffix_pivots,
-            numbered_pivots: cfg.numbered_pivots,
+            suffix_unpivots: cfg.suffix_unpivots,
+            numbered_unpivots: cfg.numbered_unpivots,
         },
         embedder.as_ref(),
     )
@@ -626,8 +626,8 @@ fn split_with_group_columns(pass1: &mut Pass1Result, cfg: &PipelineConfig) -> Re
         &pass1_config(cfg).registry,
         (cfg.group_columns, &pass1.group_columns),
         crate::schema::grouping::auto::AutoSteps {
-            suffix_pivots: cfg.suffix_pivots,
-            numbered_pivots: cfg.numbered_pivots,
+            suffix_unpivots: cfg.suffix_unpivots,
+            numbered_unpivots: cfg.numbered_unpivots,
         },
     );
     pass1.overflow_warnings.extend(overflow);
@@ -636,7 +636,7 @@ fn split_with_group_columns(pass1: &mut Pass1Result, cfg: &PipelineConfig) -> Re
         let message = message.strip_prefix("schema-config: ").unwrap_or(&message);
         // a numbered list taken out is a notice, not a problem (#264)
         let label = if matches!(w, crate::schema::config::ConfigWarning::NumberedList { .. }) {
-            "numbered-pivots"
+            "numbered-unpivots"
         } else {
             "WARNING: group-columns"
         };
@@ -871,8 +871,8 @@ mod tests {
             skip_constraints: false,
             tune_wal: false,
             group_columns: false,
-            suffix_pivots: false,
-            numbered_pivots: false,
+            suffix_unpivots: false,
+            numbered_unpivots: false,
         }
     }
 

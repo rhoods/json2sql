@@ -610,7 +610,7 @@ fn test_scalar_array_single_child_not_merged() {
 // ── disabled_strategies gating ────────────────────────────────────────────
 
 #[test]
-fn test_disable_sibling_no_keyed_pivot() {
+fn test_disable_sibling_no_keyed_unpivot() {
     let obj = json!({ "langs": {
         "fr": { "name": "foo", "val": 1 },
         "en": { "name": "bar", "val": 2 },
@@ -697,17 +697,18 @@ fn test_no_disabled_strategies_no_regression() {
     });
     reg.observe_root("item", make_root(&obj));
     let schemas = reg.finalize();
-    // empty disabled set → default Pivot behavior unchanged, i.e. still the identity/companion
-    // split introduced by issue #45 (not the pre-#45 flat Pivot layout).
+    // empty disabled set → default Unpivot behavior unchanged, i.e. still the identity/companion
+    // split introduced by issue #45 (not the pre-#45 flat Unpivot layout).
     let nutrients = schemas.iter().find(|s| s.name == "item_nutrients").unwrap();
     assert!(
         matches!(
             &nutrients.inferred_strategy,
             InferredStrategy::AutoSplit { .. }
         ),
-        "empty disabled set → default Pivot behavior (split) unchanged"
+        "empty disabled set → default Unpivot behavior (split) unchanged"
     );
-    assert!(schemas.iter().any(
-        |s| s.name == "item_nutrients_pivot" && s.inferred_strategy == InferredStrategy::Pivot
-    ));
+    assert!(schemas
+        .iter()
+        .any(|s| s.name == "item_nutrients_unpivot"
+            && s.inferred_strategy == InferredStrategy::Unpivot));
 }

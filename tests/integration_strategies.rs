@@ -5,14 +5,14 @@ use json2sql::schema::registry::RegistryConfig;
 use json2sql::schema::table_schema::{InferredStrategy, SiblingSchema, SuffixColumn, SuffixSchema};
 use json2sql::schema::type_tracker::PgType;
 use json2sql::schema::wide_strategies::{
-    apply_flatten, apply_suffix_pivot_columns, apply_wide_strategy_columns,
+    apply_flatten, apply_suffix_unpivot_columns, apply_wide_strategy_columns,
 };
 use json2sql::{db, pass1, pass2};
 
 // ---------------------------------------------------------------------------
-// InferredStrategy::Pivot (EAV) sur une table enfant.
+// InferredStrategy::Unpivot (EAV) sur une table enfant.
 // Fixture : 3 produits avec un objet enfant `nutrients` à clés dynamiques
-// homogènes (entiers). Après apply_wide_strategy_columns(Pivot) :
+// homogènes (entiers). Après apply_wide_strategy_columns(Unpivot) :
 //   - products_nutrients a exactement 2 colonnes de données : key TEXT, value <int>
 //   - Widget  → 4 paires EAV (calories, fat, protein, carbs)
 //   - Gadget  → 4 paires EAV
@@ -35,7 +35,7 @@ async fn test_pivot_strategy() {
                 .iter_mut()
                 .find(|s| s.name == "products_nutrients")
                 .expect("products_nutrients not found"),
-            InferredStrategy::Pivot,
+            InferredStrategy::Unpivot,
         );
 
         let nutrients_schema = schemas
@@ -46,7 +46,7 @@ async fn test_pivot_strategy() {
         assert_eq!(
             data_cols.len(),
             2,
-            "Pivot: exactement 2 colonnes de données (key, value)"
+            "Unpivot: exactement 2 colonnes de données (key, value)"
         );
         assert!(
             data_cols.iter().any(|c| c.name == "key"),
@@ -413,9 +413,9 @@ async fn test_null_patterns() {
 }
 
 // ---------------------------------------------------------------------------
-// InferredStrategy::SuffixPivot sur une table enfant.
+// InferredStrategy::SuffixUnpivot sur une table enfant.
 // Fixture : 3 produits avec `nutrients` contenant des clés à suffixes communs
-// (_100g, _serving). Après apply_suffix_pivot_columns :
+// (_100g, _serving). Après apply_suffix_unpivot_columns :
 //   - products_nutrients a : name TEXT, value INT, per_100g INT, per_serving INT
 //   - Widget  → 3 lignes (calories, fat, salt) — per_serving rempli pour les trois
 //   - Gadget  → 2 lignes (calories, fat) — per_serving NULL
@@ -423,9 +423,9 @@ async fn test_null_patterns() {
 //   Total : 6 lignes
 // ---------------------------------------------------------------------------
 #[tokio::test]
-async fn test_suffix_pivot_strategy() {
+async fn test_suffix_unpivot_strategy() {
     common::with_schema_url(|client, schema, url| async move {
-        let path = common::fixture("suffix_pivot.jsonl");
+        let path = common::fixture("suffix_unpivot.jsonl");
         let p1 = pass1::runner::run(&path, &common::pass1_config("products"), None).unwrap();
 
         assert!(
@@ -451,7 +451,7 @@ async fn test_suffix_pivot_strategy() {
         };
 
         let mut schemas = p1.schemas;
-        apply_suffix_pivot_columns(
+        apply_suffix_unpivot_columns(
             schemas
                 .iter_mut()
                 .find(|s| s.name == "products_nutrients")
@@ -467,7 +467,7 @@ async fn test_suffix_pivot_strategy() {
         assert_eq!(
             data_cols.len(),
             4,
-            "SuffixPivot: 4 colonnes de données (name, value, per_100g, per_serving)"
+            "SuffixUnpivot: 4 colonnes de données (name, value, per_100g, per_serving)"
         );
         assert!(
             data_cols.iter().any(|c| c.name == "name"),
@@ -487,7 +487,7 @@ async fn test_suffix_pivot_strategy() {
         );
         assert!(matches!(
             nutrients_schema.inferred_strategy,
-            InferredStrategy::SuffixPivot(_)
+            InferredStrategy::SuffixUnpivot(_)
         ));
 
         let fk_col_name = nutrients_schema
@@ -1263,14 +1263,14 @@ async fn test_jsonb_strategy_root_table() {
 
 // ---------------------------------------------------------------------------
 // #200, T8 — la grille de suffixes n'est plus appliquée sans le TOML : la table, large et d'un seul type de valeur,
-// passe par le split identité/compagnon (Pivot) ; `structured_pivot` n'est pas une stratégie désactivable.
+// passe par le split identité/compagnon (Unpivot) ; `structured_pivot` n'est pas une stratégie désactivable.
 // ---------------------------------------------------------------------------
 #[test]
 fn test_suffix_grid_is_not_applied_without_the_toml_integration() {
     use json2sql::schema::strategies::StrategyName;
     use json2sql::schema::table_schema::InferredStrategy;
 
-    let path = common::fixture("suffix_pivot.jsonl");
+    let path = common::fixture("suffix_unpivot.jsonl");
     let config = pass1::runner::Pass1Config {
         registry: RegistryConfig {
             wide_column_threshold: 4,
@@ -1282,21 +1282,21 @@ fn test_suffix_grid_is_not_applied_without_the_toml_integration() {
     assert!(
         !p1.schemas
             .iter()
-            .any(|s| matches!(s.inferred_strategy, InferredStrategy::SuffixPivot(_))),
-        "no SuffixPivot without suffix_columns"
+            .any(|s| matches!(s.inferred_strategy, InferredStrategy::SuffixUnpivot(_))),
+        "no SuffixUnpivot without suffix_columns"
     );
     assert!(
         p1.schemas
             .iter()
-            .any(|s| s.inferred_strategy == InferredStrategy::Pivot),
-        "InferredStrategy::Pivot attendu (valeurs toutes numériques)"
+            .any(|s| s.inferred_strategy == InferredStrategy::Unpivot),
+        "InferredStrategy::Unpivot attendu (valeurs toutes numériques)"
     );
     assert!(StrategyName::try_from("structured_pivot").is_err());
 }
 
 // ---------------------------------------------------------------------------
 // [issue #45, tâche 2 — RED] Split identité/compagnon systématique quand
-// apply_non_autosplit_strategy choisit Pivot sur une table Object-parent
+// apply_non_autosplit_strategy choisit Unpivot sur une table Object-parent
 // SANS enfant réel.
 //
 // Fixture : racine `produits` (id, name — stables, reste en Columns), enfant
@@ -1311,7 +1311,7 @@ fn test_suffix_grid_is_not_applied_without_the_toml_integration() {
 //     (j2s_id, FK vers produits) — rétention inconditionnelle à zéro colonne
 //     de donnée, même les clés stables (calcium/iron) migrent vers le
 //     compagnon.
-//   - `produits_nutriments_pivot` (compagnon) : (key, value) EAV, FK vers
+//   - `produits_nutriments_unpivot` (compagnon) : (key, value) EAV, FK vers
 //     l'identité — TOUTES les clés y arrivent, y compris les rares (aucune
 //     ne doit être droppée silencieusement).
 //
@@ -1357,7 +1357,7 @@ async fn test_pivot_identity_companion_split_no_real_child() {
             "produits doit garder id + name"
         );
 
-        // 3 tables attendues : produits, produits_nutriments (identité), produits_nutriments_pivot (compagnon).
+        // 3 tables attendues : produits, produits_nutriments (identité), produits_nutriments_unpivot (compagnon).
         assert_eq!(
             p1.schemas.len(),
             3,
@@ -1373,8 +1373,8 @@ async fn test_pivot_identity_companion_split_no_real_child() {
         let companion = p1
             .schemas
             .iter()
-            .find(|s| s.name == "produits_nutriments_pivot")
-            .expect("produits_nutriments_pivot (compagnon) manquant");
+            .find(|s| s.name == "produits_nutriments_unpivot")
+            .expect("produits_nutriments_unpivot (compagnon) manquant");
 
         // Identité : rétention inconditionnelle à zéro colonne de donnée — même calcium/iron migrent.
         assert_eq!(
@@ -1411,7 +1411,7 @@ async fn test_pivot_identity_companion_split_no_real_child() {
                     ]),
                     "medium_keys doit contenir les 5 clés — aucune rétention, aucun drop"
                 );
-                assert_eq!(wide_table_name, "produits_nutriments_pivot");
+                assert_eq!(wide_table_name, "produits_nutriments_unpivot");
             }
             other => panic!("identité doit porter InferredStrategy::AutoSplit, trouvé : {other:?}"),
         }
@@ -1457,7 +1457,9 @@ async fn test_pivot_identity_companion_split_no_real_child() {
         );
         // calcium×10 + iron×10 + selenium×1 + iodine×1 + zinc×1 = 23
         assert_eq!(
-            *p2.rows_per_table.get("produits_nutriments_pivot").unwrap(),
+            *p2.rows_per_table
+                .get("produits_nutriments_unpivot")
+                .unwrap(),
             23
         );
 
@@ -1467,26 +1469,25 @@ async fn test_pivot_identity_companion_split_no_real_child() {
             10
         );
         assert_eq!(
-            common::row_count(&client, &schema, "produits_nutriments_pivot").await,
+            common::row_count(&client, &schema, "produits_nutriments_unpivot").await,
             23
         );
 
         // La clé rare "selenium" (P1) n'est pas droppée et sa valeur traverse intacte.
-        let selenium_value: i64 =
-            client
-                .query_one(
-                    &format!(
-                "SELECT CAST(c.value AS bigint) FROM \"{s}\".\"produits_nutriments_pivot\" c \
+        let selenium_value: i64 = client
+            .query_one(
+                &format!(
+                "SELECT CAST(c.value AS bigint) FROM \"{s}\".\"produits_nutriments_unpivot\" c \
                  JOIN \"{s}\".\"produits_nutriments\" i ON c.{cfk} = i.j2s_id \
                  JOIN \"{s}\".\"produits\" p ON i.{ifk} = p.j2s_id \
                  WHERE p.name = 'P1' AND c.key = 'selenium'",
                 s = schema, cfk = companion_fk.name, ifk = identity_fk.name,
             ),
-                    &[],
-                )
-                .await
-                .unwrap()
-                .get(0);
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
         assert_eq!(
             selenium_value, 1,
             "selenium (clé rare) doit atteindre le compagnon avec sa valeur intacte"
@@ -1496,7 +1497,7 @@ async fn test_pivot_identity_companion_split_no_real_child() {
         let p4_selenium: i64 = client
             .query_one(
                 &format!(
-                    "SELECT COUNT(*) FROM \"{s}\".\"produits_nutriments_pivot\" c \
+                    "SELECT COUNT(*) FROM \"{s}\".\"produits_nutriments_unpivot\" c \
                  JOIN \"{s}\".\"produits_nutriments\" i ON c.{cfk} = i.j2s_id \
                  JOIN \"{s}\".\"produits\" p ON i.{ifk} = p.j2s_id \
                  WHERE p.name = 'P4' AND c.key = 'selenium'",
@@ -1520,7 +1521,7 @@ async fn test_pivot_identity_companion_split_no_real_child() {
 // Fixture : racine `produits`, chacun avec un array `avis` d'un seul objet
 // review portant UNE clé numérique distincte par produit (score_a..score_f,
 // 6 produits) — 6 clés au total, type homogène (entier) → `suggest_wide_strategy`
-// choisirait Pivot une fois la table éligible (freq=1/6 par clé — au-dessus du
+// choisirait Unpivot une fois la table éligible (freq=1/6 par clé — au-dessus du
 // `stable_threshold` par défaut 0.10, mais `row_count`(6) < 10 évite le garde-fou
 // "high stable ratio → Columns" de `wide_strategy.rs:98`, qui exige row_count>=10).
 //
@@ -1531,7 +1532,7 @@ async fn test_pivot_identity_companion_split_no_real_child() {
 //
 // Portée volontairement limitée au niveau schéma (pas de pass2/DB), et à la
 // seule éligibilité (pas Columns) sans figer la stratégie exacte : la tâche 4
-// fera basculer ce cas précis (ObjectArray-parent → Pivot suggéré) sur le
+// fera basculer ce cas précis (ObjectArray-parent → Unpivot suggéré) sur le
 // split identité/compagnon (AutoSplit), et le chemin d'écriture correspondant
 // n'existe pas avant les tâches 9-10 (insert_array route encore vers
 // insert_object) — écrire un test pass2/DB ici serait donc prématuré.
@@ -1565,15 +1566,15 @@ fn test_object_array_eligible_for_wide_strategy() {
         "produits_avis (ObjectArray, 6 colonnes > seuil 2) doit maintenant être éligible \
          au wide-table strategy — plus jamais bloqué en Columns"
     );
-    // Pas d'assertion sur la stratégie exacte (Pivot aujourd'hui) : dès la tâche 4, ce cas
-    // (ObjectArray-parent → apply_non_autosplit_strategy choisirait Pivot) bascule sur le split
+    // Pas d'assertion sur la stratégie exacte (Unpivot aujourd'hui) : dès la tâche 4, ce cas
+    // (ObjectArray-parent → apply_non_autosplit_strategy choisirait Unpivot) bascule sur le split
     // identité/compagnon, donc sur InferredStrategy::AutoSplit. Seule la portée de la tâche 3
-    // (éligibilité) est garantie ici — figer Pivot ferait de ce test un faux rouge à la tâche 4.
+    // (éligibilité) est garantie ici — figer Unpivot ferait de ce test un faux rouge à la tâche 4.
 }
 
 // ---------------------------------------------------------------------------
 // [issue #45, tâche 6] Repro empirique nutriments/historique — le cas réel qui a
-// déclenché le chantier : une table Object-parent (`nutriments`) choisie Pivot ET
+// déclenché le chantier : une table Object-parent (`nutriments`) choisie Unpivot ET
 // possédant un vrai enfant ObjectArray (`historique`, ex: historique de mesures).
 //
 // Avant #45 : `historique` était exclue du schéma final et ses données coercées en
@@ -1665,7 +1666,9 @@ async fn test_pivot_split_with_real_object_array_child() {
         assert_eq!(*p2.rows_per_table.get("produits").unwrap(), 10);
         assert_eq!(*p2.rows_per_table.get("produits_nutriments").unwrap(), 10);
         assert_eq!(
-            *p2.rows_per_table.get("produits_nutriments_pivot").unwrap(),
+            *p2.rows_per_table
+                .get("produits_nutriments_unpivot")
+                .unwrap(),
             23
         );
         // P2 a 2 entrées, les 9 autres en ont 1 chacune = 11.
@@ -1727,7 +1730,7 @@ async fn test_pivot_split_with_real_object_array_child() {
 }
 
 // ---------------------------------------------------------------------------
-// [issue #45, tâche 7] `ObjectArray`+`Pivot` avec un vrai enfant propre (petit-enfant).
+// [issue #45, tâche 7] `ObjectArray`+`Unpivot` avec un vrai enfant propre (petit-enfant).
 //
 // Contrairement à la tâche 6 (table `Object`-parent avec un vrai enfant), ici c'est
 // la table pivotée elle-même qui est `ObjectArray`-parent (relation 1:n avec SA
@@ -1738,7 +1741,7 @@ async fn test_pivot_split_with_real_object_array_child() {
 // relation de la table pivotée avec SA PROPRE mère.
 //
 // Fixture : 6 produits, chacun avec un seul élément `avis` (clé de score dynamique
-// distincte par produit → Pivot une fois éligible, cf. tâche 3) et un vrai enfant
+// distincte par produit → Unpivot une fois éligible, cf. tâche 3) et un vrai enfant
 // `commentaires` (1 à 2 entrées texte/auteur).
 // ---------------------------------------------------------------------------
 #[tokio::test]
@@ -1751,7 +1754,7 @@ async fn test_pivot_split_object_array_parent_with_real_grandchild() {
             num_workers: None,
         }, None).unwrap();
 
-        // 4 tables : produits, identité (avis), compagnon (avis_pivot), commentaires (petit-enfant).
+        // 4 tables : produits, identité (avis), compagnon (avis_unpivot), commentaires (petit-enfant).
         assert_eq!(p1.schemas.len(), 4,
             "4 tables attendues (produits + identité + compagnon + commentaires) — trouvé : {:?}",
             p1.schemas.iter().map(|s| &s.name).collect::<Vec<_>>());
@@ -1762,8 +1765,8 @@ async fn test_pivot_split_object_array_parent_with_real_grandchild() {
             "identité doit porter AutoSplit");
         assert_eq!(identity.data_columns().count(), 0, "identité : 0 colonne de donnée");
 
-        let companion = p1.schemas.iter().find(|s| s.name == "produits_avis_pivot")
-            .expect("produits_avis_pivot (compagnon) manquant");
+        let companion = p1.schemas.iter().find(|s| s.name == "produits_avis_unpivot")
+            .expect("produits_avis_unpivot (compagnon) manquant");
         assert_eq!(companion.data_columns().count(), 2, "compagnon : (key, value)");
 
         let commentaires = p1.schemas.iter().find(|s| s.name == "produits_avis_commentaires")
@@ -1785,7 +1788,7 @@ async fn test_pivot_split_object_array_parent_with_real_grandchild() {
         assert_eq!(p2.anomaly_collector.total_anomalies(), 0);
         assert_eq!(*p2.rows_per_table.get("produits").unwrap(), 6);
         assert_eq!(*p2.rows_per_table.get("produits_avis").unwrap(), 6, "1 avis par produit");
-        assert_eq!(*p2.rows_per_table.get("produits_avis_pivot").unwrap(), 6, "1 clé de score par avis");
+        assert_eq!(*p2.rows_per_table.get("produits_avis_unpivot").unwrap(), 6, "1 clé de score par avis");
         // P2 a 2 commentaires, les 5 autres en ont 1 chacun = 7.
         assert_eq!(*p2.rows_per_table.get("produits_avis_commentaires").unwrap(), 7);
 
@@ -2209,8 +2212,8 @@ async fn test_column_groups_come_before_the_split() {
 // #243 — une grille de suffixes que l'échantillon confirme passe avant les groupes
 // Fixture : `nut` a 7 bases (`ca`, `fe`…) avec `x`, `x_100g`, `x_unit`, chacune absente d'une ligne sur cinq, et
 // `energy_computed` : 22 colonnes, assez pour les groupes.
-// Attendu : une seule table `t_nut_pivot` (une ligne par base présente), `energy_computed` reste dans `t_nut` ; sans
-// grilles, pas de `_pivot` ; un `suffix_columns` du TOML sur la même table ne donne pas deux `_pivot` ; FK validées.
+// Attendu : une seule table `t_nut_unpivot` (une ligne par base présente), `energy_computed` reste dans `t_nut` ; sans
+// grilles, pas de `_unpivot` ; un `suffix_columns` du TOML sur la même table ne donne pas deux `_unpivot` ; FK validées.
 // ---------------------------------------------------------------------------
 #[tokio::test]
 async fn test_confirmed_suffix_grid_comes_before_the_groups() {
@@ -2237,7 +2240,7 @@ async fn test_confirmed_suffix_grid_comes_before_the_groups() {
                 &p1_config.registry,
                 (true, &[]),
                 json2sql::schema::grouping::auto::AutoSteps {
-                    suffix_pivots: grids,
+                    suffix_unpivots: grids,
                     ..Default::default()
                 },
             );
@@ -2248,18 +2251,18 @@ async fn test_confirmed_suffix_grid_comes_before_the_groups() {
             schemas.iter().map(|s| s.name.clone()).collect::<Vec<_>>()
         };
         let schemas = derive(true, None);
-        assert_eq!(names(&schemas), ["t", "t_nut", "t_nut_pivot"]);
+        assert_eq!(names(&schemas), ["t", "t_nut", "t_nut_unpivot"]);
         let nut = schemas.iter().find(|s| s.name == "t_nut").unwrap();
         let cols: Vec<&str> = nut
             .data_columns()
             .map(|c| c.original_name.as_str())
             .collect();
         assert_eq!(cols, ["energy_computed"]);
-        assert!(!names(&derive(false, None)).contains(&"t_nut_pivot".to_string()));
+        assert!(!names(&derive(false, None)).contains(&"t_nut_unpivot".to_string()));
         let toml = "[t_nut]\nsuffix_columns = [\"_100g\", \"_unit\"]\n";
         assert_eq!(
             names(&derive(true, Some(toml))),
-            ["t", "t_nut", "t_nut_pivot"]
+            ["t", "t_nut", "t_nut_unpivot"]
         );
 
         db::ddl::create_tables_no_constraints(&client, &schemas, &schema, false, None)
@@ -2284,7 +2287,7 @@ async fn test_confirmed_suffix_grid_comes_before_the_groups() {
         assert_eq!(common::row_count(&client, &schema, "t_nut").await, 200);
         // 7 bases, each in 4 rows out of 5
         assert_eq!(
-            common::row_count(&client, &schema, "t_nut_pivot").await,
+            common::row_count(&client, &schema, "t_nut_unpivot").await,
             1120
         );
     })
@@ -2294,7 +2297,7 @@ async fn test_confirmed_suffix_grid_comes_before_the_groups() {
 // ---------------------------------------------------------------------------
 // #213 — une grille en camelCase (`tempMin`, `tempMax`, `tempAvg`…) se détecte et s'importe
 // Fixture : `w` a 7 bases × `Min`, `Max`, `Avg`, et `stationName` : 22 colonnes, aucune grille sur `_`.
-// Attendu : `t_w_pivot (name, avg, max, min)`, une ligne par base et par objet ; `stationName` reste dans `t_w`.
+// Attendu : `t_w_unpivot (name, avg, max, min)`, une ligne par base et par objet ; `stationName` reste dans `t_w`.
 // ---------------------------------------------------------------------------
 #[tokio::test]
 async fn test_camel_case_suffix_grid_is_imported() {
@@ -2335,7 +2338,7 @@ async fn test_camel_case_suffix_grid_is_imported() {
             [
                 expect("t", &["id"]),
                 expect("t_w", &["stationname"]),
-                expect("t_w_pivot", &["name", "avg", "max", "min"]),
+                expect("t_w_unpivot", &["name", "avg", "max", "min"]),
             ]
         );
 
@@ -2355,10 +2358,10 @@ async fn test_camel_case_suffix_grid_is_imported() {
         .unwrap();
         assert_eq!(p2.anomaly_collector.total_anomalies(), 0);
         assert!(p2.constraint_warnings.is_empty(), "{:?}", p2.constraint_warnings);
-        assert_eq!(common::row_count(&client, &schema, "t_w_pivot").await, 1400);
+        assert_eq!(common::row_count(&client, &schema, "t_w_unpivot").await, 1400);
         let row = client
             .query_one(
-                &format!("SELECT min, max, avg FROM \"{schema}\".\"t_w_pivot\" p JOIN \"{schema}\".\"t_w\" w ON p.j2s_t_w_id = w.j2s_id JOIN \"{schema}\".\"t\" t ON w.j2s_t_id = t.j2s_id WHERE t.id = 3 AND p.name = 'wind'"),
+                &format!("SELECT min, max, avg FROM \"{schema}\".\"t_w_unpivot\" p JOIN \"{schema}\".\"t_w\" w ON p.j2s_t_w_id = w.j2s_id JOIN \"{schema}\".\"t\" t ON w.j2s_t_id = t.j2s_id WHERE t.id = 3 AND p.name = 'wind'"),
                 &[],
             )
             .await

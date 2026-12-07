@@ -89,7 +89,7 @@ symbols:
   - StrategyScreen
   - SetupScreen
   - apply_pivot_split
-  - apply_suffix_pivot_split
+  - apply_suffix_unpivot_split
   - is_pg_array
 ---
 
@@ -116,9 +116,9 @@ Les stratégies existantes, par origine :
 | `InferredStrategy` | Détectée automatiquement | Réglable par l'utilisateur | Désactivable (option `--no-…`) |
 |---|---|---|---|
 | `Columns` | par défaut | TOML `columns` | — |
-| `Pivot` | phase 3 (`suggest_wide_strategy`, valeurs d'un seul type) | TOML `pivot`, IHM | non (partie du split, #200) |
+| `Unpivot` | phase 3 (`suggest_wide_strategy`, valeurs d'un seul type) | TOML `unpivot` (`pivot` avant #267), IHM | non (partie du split, #200) |
 | `Jsonb` | phase 4 seulement (plus de 1 600 colonnes) | TOML `jsonb`, IHM | — |
-| `SuffixPivot` | avant les groupes, quand l'échantillon confirme la grille et qu'elle ne laisse pas une table large (`grouping::auto::grid_decisions`, #243, #249), tables que le split pivoterait comprises ; sinon proposée par `--suggest` (#200) | TOML `suffix_columns`, ou `prefix_columns` pour des parties en début de clé (`SuffixSchema.side`, #199) | non : son réglage est `--no-suffix-pivots` (#243) |
+| `SuffixUnpivot` | avant les groupes, quand l'échantillon confirme la grille et qu'elle ne laisse pas une table large (`grouping::auto::grid_decisions`, #243, #249), tables que le split pivoterait comprises ; sinon proposée par `--suggest` (#200) | TOML `suffix_columns`, ou `prefix_columns` pour des parties en début de clé (`SuffixSchema.side`, #199) | non : son réglage est `--no-suffix-unpivots` (#243) |
 | `SiblingMerge` | phase 2 (`finalize_cascading`) | TOML `[group.*]` (`strategy = "sibling_merge"`) | `--no-sibling-merge` |
 | `SiblingMergeByShape` | phase 2 | — | `--no-sibling-merge` |
 | `AutoSplit` | phase 3 (racine large ; enfant large aux types mélangés ; une table `SiblingMerge` large garde sa stratégie et reçoit le compagnon `_wide` dans `SiblingSchema`, #137) | — | non (le split est obligatoire) |
@@ -147,7 +147,7 @@ Pass 1 (observation)
 └─ SchemaFinalizer::run
    ├─ phase 1  schémas de base, table par table
    ├─ phase 2  finalize_cascading           → SiblingMerge(Multi)               [sibling]
-   ├─ phase 3  apply_wide_table_strategies  → Pivot, AutoSplit (après le TOML, #200), _wide d'une table fusionnée (#137)
+   ├─ phase 3  apply_wide_table_strategies  → Unpivot, AutoSplit (après le TOML, #200), _wide d'une table fusionnée (#137)
    └─ phase 4  apply_column_limit_guard (→ Jsonb), puis exclude_absorbed_children
 Overrides : TOML (apply_overrides_complete), IHM (apply_user_overrides)
    → TableSchema::effective_strategy : IHM > TOML > inférée
@@ -168,7 +168,7 @@ Pass 2 : insert_object → recurse_children → insert_child_object
   override (les overrides le restaurent, voir B). `TableSchema::effective_strategy` donne la stratégie appliquée
   (IHM > TOML > inférée) : c'est elle que lisent la Pass 2 et les décisions de schéma (absorption, groupes de colonnes).
   `PreviewScreen` lit `inferred_strategy` exprès, pour montrer l'écart entre l'inférence et le choix de l'utilisateur.
-- **Absorption.** Si la stratégie stocke elle-même les données des tables enfants (comme `Pivot` ou `Jsonb`),
+- **Absorption.** Si la stratégie stocke elle-même les données des tables enfants (comme `Unpivot` ou `Jsonb`),
   `InferredStrategy::absorbs_children` doit le dire ; sinon `exclude_absorbed_children` garde les tables enfants dans le
   schéma, et le DDL les crée.
 - **Snapshot.** `InferredStrategy` et `UserOverride` sont sérialisés tels quels (serde). Une nouvelle variante rend le
@@ -225,7 +225,7 @@ Le compilateur ne voit pas le reste :
   `wide_strategies.rs`.
 - [ ] Si la stratégie remplace les colonnes de données : garder les colonnes PG array et les vraies tables filles sur
   une table d'identité, en ne déplaçant que les colonnes concernées dans un compagnon (comme `apply_pivot_split` et
-  `apply_suffix_pivot_split`). Sinon les tableaux et les tables filles disparaissent sans message (#48, #85, #163).
+  `apply_suffix_unpivot_split`). Sinon les tableaux et les tables filles disparaissent sans message (#48, #85, #163).
 - [ ] Décrire l'heuristique dans `schema-inference.md`.
 
 ### B. Choix de l'utilisateur
@@ -235,11 +235,11 @@ Le compilateur ne voit pas le reste :
 - [ ] TOML : un cas pour la valeur TOML dans le `match` d'`apply_strategy_override`, et la valeur dans les listes de `conflicting_strategy_override` et
   de `rebuilds_columns`. Ce sont trois listes de chaînes à garder alignées.
 - [ ] Si l'override réutilise `apply_wide_strategy_columns` : cette fonction écrit aussi `inferred_strategy`. Les cas
-  `pivot` et `jsonb` (`apply_strategy_override`, `apply_single_user_override`) sauvegardent la valeur avant l'appel et
+  `unpivot` et `jsonb` (`apply_strategy_override`, `apply_single_user_override`) sauvegardent la valeur avant l'appel et
   la restaurent après ; faire de même.
 - [ ] Si l'application touche d'autres tables que la table visée (comme `flatten`) : passer par le mécanisme différé
   d'`apply_overrides` (`DeferredFlatten`).
-- [ ] Si la stratégie reconstruit les colonnes : `apply_user_overrides` dissout les groupes de colonnes pour `Pivot` et
+- [ ] Si la stratégie reconstruit les colonnes : `apply_user_overrides` dissout les groupes de colonnes pour `Unpivot` et
   `Jsonb` (`dissolve_column_groups`). Ajouter la variante si besoin.
 - [ ] IHM : les boutons de `StrategyScreen`, écrits à la main override par override (actions en masse comprises), et
   la liste `matches!` de la mention « Auto-detected strategy — configurable via CLI only ».
