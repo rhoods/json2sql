@@ -1,0 +1,2 @@
+tests/corpus/* text eol=lf
+tests/corpus/*.xz binary
