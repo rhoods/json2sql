@@ -14,14 +14,20 @@ cd "$dir"
 
 OWID_URL=https://raw.githubusercontent.com/owid/covid-19-data/dc00e7296b17ab5548092c9e388b6fac6751f095/public/data/owid-covid-data.csv
 GHARCHIVE_URL=https://data.gharchive.org/2025-01-15-15.json.gz
+# macOS n'a pas sha256sum, mais shasum.
+sha=(sha256sum)
+command -v sha256sum >/dev/null || sha=(shasum -a 256)
 
-if ! sha256sum --quiet -c "$root/tests/corpus/SHA256SUMS" >/dev/null 2>&1; then
+if ! "${sha[@]}" --quiet -c "$root/tests/corpus/SHA256SUMS" >/dev/null 2>&1; then
   xz -dc "$root/tests/corpus/off.jsonl.xz" > off.jsonl
 
   # CSV → JSONL : nombres lus comme nombres, cellule vide → clé absente, une ligne sur 100 (tous les pays y sont).
-  curl -fsSL "$OWID_URL" | python3 -I -c '
-import csv, json, sys
-for i, row in enumerate(csv.DictReader(sys.stdin)):
+  # UTF-8 imposé (python -I ignore PYTHONUTF8) ; une valeur non finie (nan, inf) fait échouer json.dumps.
+  curl -fsSL --retry 3 --retry-all-errors "$OWID_URL" | python3 -I -c '
+import csv, io, json, sys
+src = io.TextIOWrapper(sys.stdin.buffer, encoding="utf-8", newline="")
+dst = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", newline="\n")
+for i, row in enumerate(csv.DictReader(src)):
     if i % 100:
         continue
     out = {}
@@ -35,13 +41,17 @@ for i, row in enumerate(csv.DictReader(sys.stdin)):
                 out[k] = float(v)
             except ValueError:
                 out[k] = v
-    print(json.dumps(out, ensure_ascii=False))
+    dst.write(json.dumps(out, ensure_ascii=False, allow_nan=False) + "\n")
+dst.flush()
 ' > owid.jsonl
 
   # Seul le début de l'archive est lu : head ferme le tuyau, curl et gzip s'arrêtent sur SIGPIPE (attendu).
-  (curl -fsSL "$GHARCHIVE_URL" 2>/dev/null | gzip -dc 2>/dev/null | head -n 2000 > gharchive.jsonl) || true
+  (curl -fsSL --retry 3 --retry-all-errors "$GHARCHIVE_URL" 2>/dev/null | gzip -dc 2>/dev/null |
+    head -n 2000 > gharchive.jsonl) || true
+  lines=$(wc -l < gharchive.jsonl)
+  [ "$lines" -eq 2000 ] || { echo "corpus : GH Archive, $lines lignes reçues sur 2000 (téléchargement raté)" >&2; exit 1; }
 
-  sha256sum --quiet -c "$root/tests/corpus/SHA256SUMS" ||
+  "${sha[@]}" --quiet -c "$root/tests/corpus/SHA256SUMS" ||
     { echo "corpus : somme fausse, source changée ou téléchargement raté" >&2; exit 1; }
 fi
 echo "corpus prêt : $dir"

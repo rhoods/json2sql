@@ -69,26 +69,36 @@ fn check_or_bless(name: &str, actual: &str) {
     if expected == actual {
         return;
     }
-    let diff: Vec<String> = diff_lines(&expected, actual).into_iter().take(40).collect();
     panic!(
         "{name} a changé (J2S_CORPUS_BLESS=1 pour accepter, puis relire le diff) :\n{}",
-        diff.join("\n")
+        first_difference(&expected, actual)
     );
 }
 
-/// Les lignes présentes d'un seul côté, préfixées `-` (attendu) ou `+` (obtenu), dans l'ordre de chaque fichier.
-fn diff_lines(expected: &str, actual: &str) -> Vec<String> {
-    let exp: std::collections::HashSet<&str> = expected.lines().collect();
-    let act: std::collections::HashSet<&str> = actual.lines().collect();
-    let removed = expected
-        .lines()
-        .filter(|l| !act.contains(l))
-        .map(|l| format!("- {l}"));
-    let added = actual
-        .lines()
-        .filter(|l| !exp.contains(l))
-        .map(|l| format!("+ {l}"));
-    removed.chain(added).collect()
+/// Où les deux textes divergent : le numéro de la première ligne qui diffère, puis 10 lignes de chaque côté
+/// (`-` attendu, `+` obtenu). Ligne à ligne : une colonne déplacée ou un ordre changé se voient aussi.
+fn first_difference(expected: &str, actual: &str) -> String {
+    let (exp, act): (Vec<&str>, Vec<&str>) = (expected.lines().collect(), actual.lines().collect());
+    let i = exp.iter().zip(&act).take_while(|(e, a)| e == a).count();
+    let side = |lines: &[&str], sign: char| {
+        let shown: Vec<String> = lines
+            .iter()
+            .skip(i)
+            .take(10)
+            .map(|l| format!("{sign} {l}"))
+            .collect();
+        if shown.is_empty() {
+            format!("{sign} (fin du fichier)")
+        } else {
+            shown.join("\n")
+        }
+    };
+    format!(
+        "ligne {} :\n{}\n{}",
+        i + 1,
+        side(&exp, '-'),
+        side(&act, '+')
+    )
 }
 
 #[test]
@@ -127,42 +137,82 @@ async fn corpus_counts() {
     for jeu in JEUX {
         let input = input(&dir, jeu);
         common::with_schema_url(|client, schema, url| async move {
-            let anomalies = tempfile::tempdir().unwrap();
-            json2sql(&[
-                "--input".as_ref(),
-                input.as_os_str(),
-                "--table".as_ref(),
-                jeu.as_ref(),
-                "--db-url".as_ref(),
-                url.as_ref(),
-                "--schema".as_ref(),
-                schema.as_ref(),
-                "--anomaly-dir".as_ref(),
-                anomalies.path().as_os_str(),
-            ]);
-            let tables = client
-                .query(
-                    "SELECT table_name::text FROM information_schema.tables WHERE table_schema = $1 ORDER BY 1",
-                    &[&schema],
-                )
-                .await
-                .unwrap();
-            let mut counts = String::new();
-            for row in tables {
-                let table: String = row.get(0);
-                let rows = common::row_count(&client, &schema, &table).await;
-                let anomalies = anomaly_count(anomalies.path(), &table);
-                counts.push_str(&format!("{table} {rows} {anomalies}\n"));
-            }
+            let counts = import_counts(&client, &schema, &url, &input, jeu).await;
             check_or_bless(&format!("{jeu}.counts"), &counts);
         })
         .await;
     }
 }
 
-/// Lignes de `<table>_anomalies.ndjson` sous le dossier d'anomalies (un sous-dossier par import).
+/// Le compte des anomalies lit vraiment les fichiers du collecteur : sur une fixture qui en produit, il n'est pas
+/// nul (le corpus n'en a aucune aujourd'hui, il ne le prouverait pas). Sans base : [SKIP], comme les autres tests.
+#[tokio::test]
+async fn counts_see_the_anomalies() {
+    let input = common::fixture("anomalies.jsonl");
+    common::with_schema_url(|client, schema, url| async move {
+        let counts = import_counts(&client, &schema, &url, &input, "t").await;
+        let total: usize = counts
+            .lines()
+            .map(|l| l.rsplit(' ').next().unwrap().parse::<usize>().unwrap())
+            .sum();
+        assert!(total > 0, "aucune anomalie comptée :\n{counts}");
+    })
+    .await;
+}
+
+/// Importe `input` (table racine `table`) dans `schema` avec la CLI, puis rend une ligne par table, triée par
+/// octets (indépendant de la collation de la base) : `table lignes anomalies`.
+async fn import_counts(
+    client: &tokio_postgres::Client,
+    schema: &str,
+    url: &str,
+    input: &Path,
+    table: &str,
+) -> String {
+    let anomalies = tempfile::tempdir().unwrap();
+    json2sql(&[
+        "--input".as_ref(),
+        input.as_os_str(),
+        "--table".as_ref(),
+        table.as_ref(),
+        "--db-url".as_ref(),
+        url.as_ref(),
+        "--schema".as_ref(),
+        schema.as_ref(),
+        "--anomaly-dir".as_ref(),
+        anomalies.path().as_os_str(),
+    ]);
+    let tables = client
+        .query(
+            "SELECT table_name::text FROM information_schema.tables WHERE table_schema = $1 ORDER BY table_name::text COLLATE \"C\"",
+            &[&schema],
+        )
+        .await
+        .unwrap();
+    let mut counts = String::new();
+    for row in tables {
+        let name: String = row.get(0);
+        let rows = common::row_count(client, schema, &name).await;
+        let n = anomaly_count(anomalies.path(), &name);
+        counts.push_str(&format!("{name} {rows} {n}\n"));
+    }
+    counts
+}
+
+/// Lignes de `<table>_anomalies.ndjson` sous le dossier d'anomalies (un sous-dossier par import). Le nom du
+/// fichier suit `sanitize_table_name` (`src/anomaly/collector.rs`) : tout caractère hors `[A-Za-z0-9_]` devient `_`.
 fn anomaly_count(dir: &Path, table: &str) -> usize {
-    let name = format!("{table}_anomalies.ndjson");
+    let safe: String = table
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let name = format!("{safe}_anomalies.ndjson");
     std::fs::read_dir(dir)
         .unwrap()
         .map(|run| run.unwrap().path().join(&name))

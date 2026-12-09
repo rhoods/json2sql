@@ -224,17 +224,18 @@ jobs:
       - name: Cache corpus
         uses: actions/cache@v4
         with:
-          path: target/corpus
+          path: ${{ runner.temp }}/corpus
           key: corpus-${{ hashFiles('tests/corpus/SHA256SUMS') }}
 
       - name: Corpus (downloads, SHA-256 checks)
-        run: scripts/corpus.sh
+        # Hors de target : le cache cargo du job ne l'enregistre pas une seconde fois.
+        run: scripts/corpus.sh "${{ runner.temp }}/corpus"
 
       - name: Integration tests (TEST_DATABASE_URL)
         run: cargo test --no-fail-fast --tests -- --nocapture
         env:
           TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
-          J2S_CORPUS_DIR: ${{ github.workspace }}/target/corpus
+          J2S_CORPUS_DIR: ${{ runner.temp }}/corpus
 
   # ── Integration tests — Windows (action-setup-postgres) ──────────────────────
   integration-windows:
