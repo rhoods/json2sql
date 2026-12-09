@@ -11,7 +11,7 @@
 //! - fn `to_toml` — sections `column_groups` de toutes les tables : groupes actifs, fusions à confirmer en commentaire.
 //! - fn `table_toml` — section TOML d'une table : sa grille de suffixes, puis ses groupes.
 //! - fn `suffixes_toml` — la grille de suffixes d'une table, en `suffix_columns` commenté (#200, T8).
-//! - fn `grid_line` — la ligne du rapport pour la grille d'une table : appliquée avant les groupes, ou à confirmer (#243).
+//! - fn `grid_line` — la ligne du rapport pour la grille d'une table : appliquée avant les groupes, confirmée mais refusée avec son motif (#269), ou à confirmer (#243).
 //! - fn `suffixes_markdown` — la grille de suffixes d'une table et ses suffixes alternatifs dans le rapport (#199).
 //! - fn `group_toml` — lignes TOML d'un groupe, avec son commentaire de preuves.
 //! - fn `key` — clé TOML : nue si possible, entre guillemets sinon.
@@ -89,10 +89,15 @@ fn suffixes_toml(proposal: &TableProposal) -> String {
         return String::new();
     }
     let list: Vec<String> = parts.iter().map(|s| quoted(s)).collect();
-    let why = if grid.applies {
-        "applied by itself, the sample confirms it (#243); uncomment to keep it with --no-suffix-unpivots"
-    } else {
-        "to confirm, the names alone form it"
+    let why = match grid.refused {
+        _ if grid.applies => {
+            "applied by itself, the sample confirms it (#243); uncomment to keep it with --no-suffix-unpivots".to_string()
+        }
+        Some(refused) => format!(
+            "confirmed by the sample, not applied ({}); uncomment to apply it",
+            refused.reason()
+        ),
+        None => "to confirm, the names alone form it".to_string(),
     };
     format!(
         "[{}]\n# suffix grid: {why}; its keys then leave the groups below\n# {toml_key} = [{}]\n\n",
@@ -108,6 +113,11 @@ fn grid_line(grid: &CheckedGrid, names_only: &str) -> Option<String> {
     if grid.applies {
         Some(format!(
             "Suffix grid applied before the groups, the sample confirms it: {aspects} (`--no-suffix-unpivots` keeps it proposed)."
+        ))
+    } else if let Some(refused) = grid.refused {
+        Some(format!(
+            "Suffix grid confirmed by the sample, not applied ({}): {aspects} (`suffix_columns`, commented in the TOML).",
+            refused.reason()
         ))
     } else {
         (!grid.aspects.is_empty()).then(|| {

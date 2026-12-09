@@ -480,6 +480,17 @@ fn f_dense_name_suffix_grid_is_applied_when_the_sample_confirms_it() {
     assert_eq!(dry_run("nutri", &rows, &[], None).shape(), grid);
     let off = dry_run("nutri", &rows, &["--no-suffix-unpivots"], None);
     assert_eq!(off.shape()["nutri_score"].len(), 21);
+    // #269, point 3 : la grille reste proposée parce que l'option la coupe, pas parce que les noms seuls la forment
+    let (proposed, report) = suggest_with("nutri", &rows, &["--no-suffix-unpivots"]);
+    assert!(
+        proposed
+            .contains("# suffix grid: confirmed by the sample, not applied (--no-suffix-unpivots)"),
+        "{proposed}"
+    );
+    assert!(
+        report.contains("Suffix grid confirmed by the sample, not applied (--no-suffix-unpivots)"),
+        "{report}"
+    );
 
     let toml = "[nutri_score]\nsuffix_columns = [\"_points\", \"_value\"]\n";
     let forced = dry_run("nutri", &rows, &["--no-suffix-unpivots"], Some(toml));
@@ -525,6 +536,11 @@ fn suggest_toml(table: &str, rows: &[Value]) -> String {
 
 /// Le fichier de propositions et le rapport (la sortie standard) de `json2sql --suggest` sur `rows`.
 fn suggest(table: &str, rows: &[Value]) -> (String, String) {
+    suggest_with(table, rows, &[])
+}
+
+/// Comme [`suggest`], avec des options de plus (`--no-suffix-unpivots`…).
+fn suggest_with(table: &str, rows: &[Value], args: &[&str]) -> (String, String) {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("input.jsonl");
     let lines: String = rows.iter().map(|row| format!("{row}\n")).collect();
@@ -535,6 +551,7 @@ fn suggest(table: &str, rows: &[Value]) -> (String, String) {
         .arg(&input)
         .args(["--table", table, "--suggest"])
         .arg(&toml)
+        .args(args)
         .output()
         .unwrap();
     assert!(
@@ -934,4 +951,13 @@ fn a_grid_that_leaves_a_wide_table_is_not_applied_by_itself() {
         shape.contains_key("t_obj_wide") && shape.contains_key("t_obj_ca"),
         "{shape:?}"
     );
+    // #269, point 3 : --suggest dit le vrai motif (l'échantillon confirme la grille, la table restante serait large)
+    let (proposed, report) = suggest("t", &rows);
+    let why = "confirmed by the sample, not applied (it would leave 60 columns, more than --wide-column-threshold (15))";
+    assert!(
+        proposed.contains(&format!("# suffix grid: {why}")),
+        "{proposed}"
+    );
+    assert!(report.contains(&format!("Suffix grid {why}")), "{report}");
+    assert!(!report.contains("to confirm: `_100g`"), "{report}");
 }

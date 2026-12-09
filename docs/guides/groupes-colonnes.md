@@ -58,7 +58,10 @@ symbols:
   - MIN_REPEATED_BASES
   - apply_confirmed_grids
   - grid_decisions
-  - rest_fits
+  - refusal
+  - wide_rest
+  - GridRefusal
+  - GridRefusal::reason
   - keys_read
   - grid_candidates
   - may_split
@@ -202,7 +205,7 @@ plusieurs familles n'est confirmé que si un **signal de données** (tableau ci-
 | Sorties de `--suggest` | `to_toml`, `to_markdown` (`render.rs`) | non |
 | Grille proposée par `--suggest` : suffixes alternatifs, grille à l'envers (#199) | `split_alternatives`, `ASPECT_MIN_OVERLAP`, `CheckedGrid::turn_if_upside_down` (`suffixes.rs`), appelés par `suffix_grid` (`suggest.rs`) | non |
 | Liste numérotée sortie en table de lignes (#264) | détection : `numbered_unpivots`, `split_rank`, `fills_in_order`, `pairs_with`, `MIN_EVIDENCE_ROWS` (`numbered.rs`), sur les familles de `numbered_families` (`names.rs`) ; application : `apply_numbered_unpivots` (`numbered_unpivots.rs`), appelée par `apply_confirmed_lists`, sauf `toml_list_tables` (`auto.rs`) ; Pass 2 : `write_ranked_rows`, `written_as_column` (`insert.rs`) | non |
-| Grille appliquée seule avant les groupes (#243, #249) | `CheckedGrid::confirm_repeated`, `MIN_REPEATED_BASES` (`suffixes.rs`) ; `grid_decisions`, `rest_fits`, `keys_read`, `apply_confirmed_grids`, `toml_grid_tables` (`auto.rs`) | non |
+| Grille appliquée seule avant les groupes (#243, #249) | `CheckedGrid::confirm_repeated`, `MIN_REPEATED_BASES` (`suffixes.rs`) ; `grid_decisions`, `refusal`, `wide_rest`, `keys_read`, `apply_confirmed_grids`, `toml_grid_tables` (`auto.rs`) | non |
 | Règles d'un groupe appliqué | `apply_column_groups`, `judge`, `check_group`, `forbid_emptying`, `MIN_GROUP_COLUMNS` | non |
 | Nom des tables de groupe | `group_table_name` (`naming.rs`), `avoid_taken_names` | non |
 | Tables proposées | `eligible`, puis les filtres de `suggest` et de `name_proposals` (§ 3) | non |
@@ -239,7 +242,7 @@ CLI : post_process_schema (pipeline.rs)
        ├─ apply_confirmed_grids (sauf --no-suffix-unpivots, #243) → confirmed_grids → grid_decisions (#249) : sur
        │  sample_view (group_view, une table dépivotée y étant réduite au plancher), suffix_grid de chaque table eligible
        │  d'avant le split encore Columns, avec ses signaux (keys_read : ses propres clés pour une table réduite) ; une
-       │  grille qui applies (confirm_repeated, et rest_fits : ce qu'elle laisse n'est pas une table large) devient un
+       │  grille qui applies (confirm_repeated, et wide_rest : ce qu'elle laisse n'est pas une table large) devient un
        │  suffix_columns passé à apply_config ; sauf toml_grid_tables (suffix_columns, prefix_columns, strategy,
        │  column_groups propres)
        ├─ group_view (registry.rs), recalculée après les grilles : le split au vrai seuil (un unpivot reste un unpivot), chaque table coupée gardant
@@ -324,9 +327,13 @@ par `RowSampler` ; il est sauvé dans le snapshot (`SchemaSnapshot`, champ `samp
   lit la part (`TableSample::select`, #199), et ses fusions restent jugées sur les données. Seule une grille de suffixes
   s'applique ; une grille à l'envers (`prefixes`) reste proposée.
 - **L'identité d'une grille n'est plus coupée** (#249). Après `apply_suffix_unpivot_split`, la table d'identité est
-  `AutoSplit` et `may_split` la saute : toutes les clés hors grille restent des colonnes. `rest_fits` refuse donc une
+  `AutoSplit` et `may_split` la saute : toutes les clés hors grille restent des colonnes. `wide_rest` refuse donc une
   grille qui laisserait plus de `wide_column_threshold` colonnes ; la table garde alors ses groupes et son split. Une
   seule décision (`grid_decisions`) sert l'import et `--suggest` : un critère ajouté ailleurs recrée l'écart de #152.
+- **Confirmée n'est pas appliquée** (#269, point 3). `confirm_repeated` dit ce que voit l'échantillon ; `refusal`
+  garde à part pourquoi une grille confirmée ne s'applique pas (`CheckedGrid::refused` : `--no-suffix-unpivots`, forme
+  décidée par le TOML ou la stratégie, table large restante). `--suggest` (rapport, commentaire du TOML) et l'IHM
+  disent ce motif avec `GridRefusal::reason` ; « to confirm » reste pour une grille que l'échantillon ne confirme pas.
 - **Deux `_wide` ne prennent jamais la même clé** (#238). Le `_wide` d'un groupe ne prend que ses clés rares
   (`rare_keys` : les `medium_keys` de son `AutoSplit`) ; celui de la table laisse les colonnes et les clés rares de
   ses groupes (`written_as_column`) et prend tout le reste, même une clé que la Pass 1 n'a pas vue. La ligne d'un
