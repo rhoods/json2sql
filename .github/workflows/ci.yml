@@ -220,10 +220,21 @@ jobs:
           database: postgres
           port: 5432
 
+      # Corpus de vrais JSON (#270) : seul ce job le prépare et pose J2S_CORPUS_DIR ; ailleurs, tests/corpus.rs affiche [SKIP].
+      - name: Cache corpus
+        uses: actions/cache@v4
+        with:
+          path: target/corpus
+          key: corpus-${{ hashFiles('tests/corpus/SHA256SUMS') }}
+
+      - name: Corpus (downloads, SHA-256 checks)
+        run: scripts/corpus.sh
+
       - name: Integration tests (TEST_DATABASE_URL)
         run: cargo test --no-fail-fast --tests -- --nocapture
         env:
           TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
+          J2S_CORPUS_DIR: ${{ github.workspace }}/target/corpus
 
   # ── Integration tests — Windows (action-setup-postgres) ──────────────────────
   integration-windows:
