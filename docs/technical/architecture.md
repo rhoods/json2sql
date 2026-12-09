@@ -457,6 +457,7 @@ Tests d'intégration Rust qui testent des cas end-to-end sur une vraie base Post
 | `integration_schema.rs` | Inférence de schéma : tables, colonnes, types, normalisation |
 | `integration_strategies.rs` | Stratégies wide : AutoSplit, Unpivot, Jsonb, SuffixUnpivot, SiblingMerge |
 | `strategy_examples.rs` | DDL de `--dry-run` (sans base) des exemples de #200 : split, `sibling`, grilles de suffixes proposées par `--suggest` ou appliquées quand l'échantillon les confirme (#243) |
+| `corpus.rs` | Corpus de vrais JSON (#270 : OpenFoodFacts, OWID, GH Archive, préparés par `scripts/corpus.sh`) : DDL de `--dry-run` et lignes/anomalies par table après import, comparés à `tests/corpus/<jeu>.sql` et `.counts`. Ne tourne que si `J2S_CORPUS_DIR` est posée (job `integration-ubuntu` de la CI) ; `J2S_CORPUS_BLESS=1` réécrit les attendus |
 | `integration_overrides.rs` | Surcharges TOML : types forcés, stratégies manuelles |
 | `integration_anomalies.rs` | Pipeline d'anomalies : détection, rapport, max-anomaly-rate |
 | `common/` | Helpers partagés (connexion DB, setup/teardown de schéma) |

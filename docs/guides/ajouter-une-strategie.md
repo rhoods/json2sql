@@ -266,6 +266,9 @@ Le compilateur ne voit pas le reste :
 - [ ] Tests unitaires de la détection, dans son module.
 - [ ] Un test de bout en bout dans `tests/integration_strategies.rs` : Pass 1, application, Pass 2, puis requêtes sur
   PostgreSQL.
+- [ ] Le corpus de vrais JSON (`tests/corpus.rs`, #270) : si la stratégie change le schéma produit par défaut, ses
+  attendus changent. Les réécrire avec `J2S_CORPUS_BLESS=1`, relire le diff des `.sql` et `.counts`, et ajouter la ligne
+  au corps de #248 (CHANGELOG des défauts qui changent le schéma).
 
 ## 5. Vérifier
 
@@ -274,6 +277,7 @@ cargo check --workspace --all-targets
 cargo test --lib --bins
 cargo test --test header_consistency
 TEST_DATABASE_URL=postgres://user:pass@localhost/testdb cargo test --test integration_strategies
+scripts/corpus.sh && J2S_CORPUS_DIR=target/corpus TEST_DATABASE_URL=postgres://user:pass@localhost/testdb cargo test --test corpus
 cargo clippy --workspace --all-targets
 ```
 
