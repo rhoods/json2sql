@@ -22,13 +22,7 @@ use json2sql::pipeline::final_schemas;
 
 const JEUX: [&str; 3] = ["off", "owid", "gharchive"];
 
-const KNOWN: &[Known] = &[Known {
-    input: "off",
-    lost: 20,
-    extra: 0,
-    null_keys: 0,
-    issue: "#278",
-}];
+const KNOWN: &[Known] = &[];
 
 /// Le dossier du corpus, ou `None` (avec un `[SKIP]` visible) quand `J2S_CORPUS_DIR` n'est pas posée.
 fn corpus_dir() -> Option<PathBuf> {

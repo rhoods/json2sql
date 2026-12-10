@@ -888,8 +888,8 @@ async fn test_keyed_pivot_strategy() {
 
 // ---------------------------------------------------------------------------
 // SiblingMerge pure container — siblings dont les enfants sont eux-mêmes des
-// objets (pas de scalaires directs). L'union est vide mais data JSONB capture
-// la sous-structure complète.
+// objets (pas de scalaires directs). L'union est vide ; chaque NC_xxx n'est que
+// sous un génome, il n'a pas de table : une anomalie par ligne le signale (#276).
 //
 // Fixture : 2 enregistrements "graph", chacun avec un objet `genomes`
 // contenant 3 clés génome (gcf_001/002/003) qui valent chacune un objet
@@ -897,11 +897,11 @@ async fn test_keyed_pivot_strategy() {
 //
 // Assertions Pass 1 :
 //   - 2 schemas (graph + graph_genomes), gcf_* et NC_* absorbés
-//   - graph_genomes a SiblingMerge, union_cols vide, colonne data JSONB présente
+//   - graph_genomes a SiblingMerge, union_cols vide
 //
 // Assertions Pass 2 :
 //   - 6 lignes dans graph_genomes (2 records × 3 génomes)
-//   - id=1/gcf_001 → data contient {"NC_001": {"is_circular": false}}
+//   - 6 anomalies, une par NC_xxx (graph_genomes, champ NC_xxx)
 // ---------------------------------------------------------------------------
 #[tokio::test]
 async fn test_keyed_pivot_pure_container() {
@@ -964,7 +964,11 @@ async fn test_keyed_pivot_pure_container() {
 
         assert_eq!(*p2.rows_per_table.get("graph").unwrap(), 2);
         assert_eq!(*p2.rows_per_table.get("graph_genomes").unwrap(), 6);
-        assert_eq!(p2.anomaly_collector.total_anomalies(), 0);
+        assert_eq!(
+            p2.anomaly_collector.total_anomalies(),
+            6,
+            "un NC_xxx sans table est signalé (#276)"
+        );
     })
     .await;
 }

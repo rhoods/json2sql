@@ -224,7 +224,7 @@ Les écritures propres à chaque stratégie (`InferredStrategy`), appelées par 
 - `insert_suffix_unpivot_object()` : une ligne par base de la grille de suffixes `(name, value, suffixe1…)`
 - `insert_sibling_merge_object()` / `insert_sibling_merge_array_of_objects()` : tables sœurs fusionnées, une ligne par clé (et par élément quand les sœurs sont des tableaux d'objets)
 - `route_multi_collapse_children()` : `SiblingMergeByShape`, répartit les clés entre les tables pivot de chaque groupe
-- `dispatch_child_routes()` / `route_independent_child()` : envoient un sous-objet ou un tableau vers sa table cible (après une fusion de tables sœurs ; sous une table de routage `SiblingMergeByShape` pour le second, #193)
+- `dispatch_child_routes()` / `route_independent_child()` : envoient un sous-objet ou un tableau vers sa table cible (après une fusion de tables sœurs ; sous une table de routage `SiblingMergeByShape` pour le second, #193). Sous une ligne fusionnée, un sous-objet ou un tableau sans route laisse une anomalie `table` (`record_missing_table`, #276)
 - `insert_array()` : tableau d'objets, une ligne par élément objet (un tableau de scalaires n'y passe pas : c'est une colonne tableau, écrite avec les autres colonnes de sa table)
 
 ### `coercer.rs`

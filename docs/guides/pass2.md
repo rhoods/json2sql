@@ -186,7 +186,10 @@ se partager, et les PK/FK ne sont posées qu'à la fin.
   snapshot ; il y note aussi
   les clés de `child_routes` qui menaient à la table retirée). Même règle pour la table pivot d'un groupe
   `SiblingMergeByShape` absente (`route_multi_collapse_children`) et pour une cible de `child_routes` absente
-  (`dispatch_child_routes`, #177). Une nouvelle façon de retirer une table du schéma
+  (`dispatch_child_routes`, #177). Sous une ligne fusionnée, `dispatch_child_routes` passe aussi par
+  `record_missing_table` pour un objet ou un tableau sans route (#276, #277, #278) : une clé présente sous un seul
+  sibling (`NC_001` sous `gcf_001` seulement) ou une entrée restée hors fusion n'a pas de table, et se perdait sans
+  trace. Une nouvelle façon de retirer une table du schéma
   doit donc soit laisser sa trace sur le parent, soit accepter l'anomalie.
 - **Un sink absent est une erreur.** Les sinks et `path_map` viennent de la même liste `schemas` : `write_row` refuse
   d'écrire dans une table sans sink au lieu de compter la ligne et de la perdre. Le seul cas connu, un compagnon
