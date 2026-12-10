@@ -10,7 +10,7 @@
 //! - enum `AnomalyEvent` — événement envoyé d'un worker vers la tâche writer (Record/IncTotal).
 //! - struct `AnomalyProxy` — poignée channel-based vers le collecteur central.
 //! - fn `AnomalyProxy::new` — crée le proxy channel-based.
-//! - fn `AnomalyProxy::record` — implémente `AnomalyCollect` en envoyant un `AnomalyEvent::Record`.
+//! - fn `AnomalyProxy::record` / `record_covering` — implémentent `AnomalyCollect` en envoyant un `AnomalyEvent::Record`.
 //! - fn `AnomalyProxy::inc_total` — implémente `AnomalyCollect` en envoyant un `AnomalyEvent::IncTotal`.
 //! - struct `AnomalyExample` — une anomalie exemple conservée en mémoire pour affichage IHM.
 //! - struct `ColAnomalyStat` — statistiques par (table, colonne), tenues entièrement en RAM.
@@ -20,8 +20,10 @@
 //! - fn `AnomalyCollector::fmt` — implémente `std::fmt::Debug` sans exposer les writers ouverts.
 //! - fn `AnomalyCollector::drop` — flush best-effort si `finish()` n'a pas été appelé explicitement.
 //! - fn `AnomalyCollector::new` — crée le collecteur (streaming NDJSON optionnel si `anomaly_dir` est fourni).
-//! - fn `AnomalyCollector::record` — enregistre une anomalie (stats en mémoire + ligne NDJSON si activé).
+//! - fn `AnomalyCollector::record` — enregistre une anomalie qui couvre une valeur.
+//! - fn `AnomalyCollector::record_covering` — enregistre une anomalie qui couvre `values` valeurs (stats en mémoire + ligne NDJSON si activé).
 //! - fn `AnomalyCollector::stream_to_file` — écrit une ligne NDJSON, crée le fichier per-table au premier appel.
+//! - fn `AnomalyCollector::apply` — applique un `AnomalyEvent` reçu d'un proxy (la tâche writer).
 //! - fn `AnomalyCollector::inc_total` — incrémente le compteur de lignes total par table (dénominateur du taux).
 //! - fn `AnomalyCollector::total_anomalies` — nombre total d'anomalies (O(1)).
 //! - fn `AnomalyCollector::per_table_anomaly_counts` — total d'anomalies par table.
@@ -35,6 +37,7 @@
 //! - fn `AnomalyCollector::inc_total` — implémente `AnomalyCollect` en délégant à la méthode inhérente `inc_total`.
 //! - fn `sanitize_table_name` — nom de table sûr comme composant de chemin de fichier.
 //! - fn `truncate_value` — tronque une valeur à N caractères (affichage/NDJSON).
+//! - fn `content_values` — nombre de valeurs (feuilles qui ont un contenu) d'une valeur JSON, ce que couvre une anomalie (#270).
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -60,6 +63,9 @@ pub enum AnomalyEvent {
         expected_type: String,
         actual_value: String,
         actual_type: String,
+        /// How many values of the input the anomaly stands for (#270): 1 for a scalar, every value of a dropped
+        /// object, 0 when nothing is lost.
+        values: usize,
     },
     IncTotal {
         table: String,
@@ -78,6 +84,30 @@ pub trait AnomalyCollect {
         actual_value: &str,
         actual_type: &str,
     ) -> Result<()>;
+
+    /// `record` for an anomaly that stands for `values` values of the input (#270): a dropped object, the elements a
+    /// PG array replaced by `NULL`. The test fakes keep the default, which ignores the count.
+    #[allow(clippy::too_many_arguments)] // the fields of one NDJSON line
+    fn record_covering(
+        &mut self,
+        table: &str,
+        column: &str,
+        row_id: &str,
+        expected_type: &str,
+        actual_value: &str,
+        actual_type: &str,
+        values: usize,
+    ) -> Result<()> {
+        let _ = values;
+        self.record(
+            table,
+            column,
+            row_id,
+            expected_type,
+            actual_value,
+            actual_type,
+        )
+    }
 
     fn inc_total(&mut self, table: &str);
 }
@@ -105,6 +135,27 @@ impl AnomalyCollect for AnomalyProxy {
         actual_value: &str,
         actual_type: &str,
     ) -> Result<()> {
+        self.record_covering(
+            table,
+            column,
+            row_id,
+            expected_type,
+            actual_value,
+            actual_type,
+            1,
+        )
+    }
+
+    fn record_covering(
+        &mut self,
+        table: &str,
+        column: &str,
+        row_id: &str,
+        expected_type: &str,
+        actual_value: &str,
+        actual_type: &str,
+        values: usize,
+    ) -> Result<()> {
         self.tx
             .send(AnomalyEvent::Record {
                 table: table.to_string(),
@@ -113,6 +164,7 @@ impl AnomalyCollect for AnomalyProxy {
                 expected_type: expected_type.to_string(),
                 actual_value: actual_value.to_string(),
                 actual_type: actual_type.to_string(),
+                values,
             })
             .map_err(|e| J2sError::AnomalyReport(e.to_string()))
     }
@@ -173,6 +225,7 @@ struct AnomalyEntry<'a> {
     truncated_value: &'a str,
     char_len: usize,
     actual_type: &'a str,
+    values: usize,
 }
 
 /// Collects anomaly statistics during Pass 2 and optionally streams each
@@ -185,7 +238,7 @@ struct AnomalyEntry<'a> {
 /// Each line is a JSON object with the fields below:
 ///
 /// ```json
-/// {"table":"products","column":"price","row_id":"019...","expected_type":"double precision","actual_value":"\"gratuit\"","actual_value_len":8,"actual_type":"string"}
+/// {"table":"products","column":"price","row_id":"019...","expected_type":"double precision","actual_value":"\"gratuit\"","actual_value_len":8,"actual_type":"string","values":1}
 /// ```
 ///
 /// Tables with zero anomalies produce no file.
@@ -266,6 +319,57 @@ impl AnomalyCollector {
         actual_value: &str,
         actual_type: &str,
     ) -> Result<()> {
+        self.record_covering(
+            table,
+            column,
+            row_id,
+            expected_type,
+            actual_value,
+            actual_type,
+            1,
+        )
+    }
+
+    /// Apply one event a proxy sent (the writer task of Pass 2).
+    pub fn apply(&mut self, event: AnomalyEvent) -> Result<()> {
+        match event {
+            AnomalyEvent::Record {
+                table,
+                column,
+                row_id,
+                expected_type,
+                actual_value,
+                actual_type,
+                values,
+            } => self.record_covering(
+                &table,
+                &column,
+                &row_id,
+                &expected_type,
+                &actual_value,
+                &actual_type,
+                values,
+            ),
+            AnomalyEvent::IncTotal { table } => {
+                self.inc_total(&table);
+                Ok(())
+            }
+        }
+    }
+
+    /// [`Self::record`] for an anomaly that stands for `values` values of the input (#270), the `values` field of its
+    /// NDJSON line.
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)] // the fields of one NDJSON line, in one pass
+    pub fn record_covering(
+        &mut self,
+        table: &str,
+        column: &str,
+        row_id: &str,
+        expected_type: &str,
+        actual_value: &str,
+        actual_type: &str,
+        values: usize,
+    ) -> Result<()> {
         // Update in-memory stats (O(1) per call)
         let col_stats = self
             .stats
@@ -305,6 +409,7 @@ impl AnomalyCollector {
                     truncated_value: &truncated,
                     char_len,
                     actual_type,
+                    values,
                 })?;
             }
         }
@@ -341,6 +446,7 @@ impl AnomalyCollector {
         obj.insert("actual_value".into(), entry.truncated_value.into());
         obj.insert("actual_value_len".into(), entry.char_len.into());
         obj.insert("actual_type".into(), entry.actual_type.into());
+        obj.insert("values".into(), entry.values.into());
         writeln!(writer, "{}", serde_json::Value::Object(obj)).map_err(J2sError::Io)
     }
 
@@ -455,6 +561,28 @@ impl AnomalyCollect for AnomalyCollector {
         )
     }
 
+    fn record_covering(
+        &mut self,
+        table: &str,
+        column: &str,
+        row_id: &str,
+        expected_type: &str,
+        actual_value: &str,
+        actual_type: &str,
+        values: usize,
+    ) -> Result<()> {
+        Self::record_covering(
+            self,
+            table,
+            column,
+            row_id,
+            expected_type,
+            actual_value,
+            actual_type,
+            values,
+        )
+    }
+
     fn inc_total(&mut self, table: &str) {
         self.inc_total(table);
     }
@@ -463,6 +591,17 @@ impl AnomalyCollect for AnomalyCollector {
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+/// How many values `value` holds, the way the conservation check counts them (#270): its leaves that have a content
+/// (`has_content`: not `null`, not an empty or blank string), one per array element.
+#[must_use]
+pub fn content_values(value: &serde_json::Value) -> usize {
+    match value {
+        serde_json::Value::Array(items) => items.iter().map(content_values).sum(),
+        serde_json::Value::Object(map) => map.values().map(content_values).sum(),
+        leaf => usize::from(crate::schema::grouping::sample::has_content(leaf)),
+    }
+}
 
 /// Replace any character that is not ASCII alphanumeric or `_` with `_` so
 /// the table name is safe as a file-system component on all platforms.
@@ -696,7 +835,9 @@ mod tests {
                 expected_type,
                 actual_value,
                 actual_type,
+                values,
             } => {
+                assert_eq!(values, 1);
                 assert_eq!(table, "orders");
                 assert_eq!(column, "qty");
                 assert_eq!(row_id, "r1");
@@ -746,5 +887,34 @@ mod tests {
         assert_eq!(v["actual_value"], "hello!");
         assert_eq!(v["actual_value_len"], 6);
         assert_eq!(v["actual_type"], "string");
+        assert_eq!(v["values"], 1, "a plain record stands for one value (#270)");
+    }
+
+    /// `record_covering` writes its count, through the channel too (#270).
+    #[tokio::test]
+    async fn record_covering_writes_its_count() {
+        let dir = TempDir::new().unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        AnomalyProxy::new(tx)
+            .record_covering("t1", "o", "r", "table", "{}", "object", 7)
+            .unwrap();
+        let Some(AnomalyEvent::Record { values, .. }) = rx.recv().await else {
+            panic!("expected a Record event");
+        };
+        assert_eq!(values, 7);
+        let mut c = AnomalyCollector::new(Some(dir.path().to_path_buf()));
+        c.record_covering("t1", "o", "r", "table", "{}", "object", values)
+            .unwrap();
+        c.finish().unwrap();
+        let line = std::fs::read_to_string(&c.written_paths()["t1"]).unwrap();
+        let v: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
+        assert_eq!(v["values"], 7);
+    }
+
+    /// The values of a JSON value as the conservation check counts them: no `null`, no blank string, one per element.
+    #[test]
+    fn content_values_counts_the_leaves_with_a_content() {
+        let v = serde_json::json!({"a": 1, "b": null, "c": " ", "d": [true, "x", null], "e": {"f": 0, "g": {}}});
+        assert_eq!(content_values(&v), 4);
     }
 }

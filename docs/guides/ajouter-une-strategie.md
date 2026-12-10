@@ -269,6 +269,9 @@ Le compilateur ne voit pas le reste :
 - [ ] Le corpus de vrais JSON (`tests/corpus.rs`, #270) : si la stratégie change le schéma produit par défaut, ses
   attendus changent. Les réécrire avec `J2S_CORPUS_BLESS=1`, relire le diff des `.sql` et `.counts`, et ajouter la ligne
   au corps de #248 (CHANGELOG des défauts qui changent le schéma).
+- [ ] Le contrôle de conservation (`tests/conservation.rs`, #270) : chaque valeur des fixtures doit finir en base ou
+  dans une anomalie. Une colonne que la stratégie remplit avec une clé JSON (comme la colonne de clé d'une fusion sibling) se déclare dans
+  `key_columns` de `tests/common/conservation.rs`, sinon ses clés comptent comme des valeurs en trop.
 
 ## 5. Vérifier
 

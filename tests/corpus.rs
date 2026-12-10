@@ -4,6 +4,8 @@
 //! - DDL : `--dry-run` avec 1 puis 4 workers (même DDL attendu), comparé à `tests/corpus/<jeu>.sql`.
 //! - Compteurs : import dans PostgreSQL, puis une ligne par table `table lignes anomalies`, comparée à
 //!   `tests/corpus/<jeu>.counts`.
+//! - Conservation (méthode B) : sur ce même import, chaque valeur du fichier est en base ou couverte par une
+//!   anomalie (`common::conservation`) ; les écarts connus sont dans `KNOWN`, avec leur issue.
 //!
 //! Les fichiers sont préparés par `scripts/corpus.sh` ; le test ne tourne que si `J2S_CORPUS_DIR` les désigne.
 //! Variable posée et fichier absent : échec, jamais de `[SKIP]` silencieux. `J2S_CORPUS_BLESS=1` réécrit les
@@ -14,9 +16,19 @@ mod common;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use common::conservation::{covered_values, db_bag, input_bag, verdict, Known};
 use json2sql::db::connection;
+use json2sql::pipeline::final_schemas;
 
 const JEUX: [&str; 3] = ["off", "owid", "gharchive"];
+
+const KNOWN: &[Known] = &[Known {
+    input: "off",
+    lost: 20,
+    extra: 0,
+    null_keys: 0,
+    issue: "#278",
+}];
 
 /// Le dossier du corpus, ou `None` (avec un `[SKIP]` visible) quand `J2S_CORPUS_DIR` n'est pas posée.
 fn corpus_dir() -> Option<PathBuf> {
@@ -137,8 +149,24 @@ async fn corpus_counts() {
     for jeu in JEUX {
         let input = input(&dir, jeu);
         common::with_schema_url(|client, schema, url| async move {
-            let counts = import_counts(&client, &schema, &url, &input, jeu).await;
+            let anomalies = tempfile::tempdir().unwrap();
+            let counts = import_counts(&client, &schema, &url, &input, jeu, anomalies.path()).await;
             check_or_bless(&format!("{jeu}.counts"), &counts);
+            // The schema of the import, rebuilt in-process from the same options (Pass 1 only, no second import).
+            let schemas = final_schemas(common::cli_config(&[
+                "--input",
+                input.to_str().unwrap(),
+                "--table",
+                jeu,
+            ]))
+            .unwrap();
+            let (written, null_keys) = db_bag(&client, &schema, &schemas).await;
+            let covered = covered_values(anomalies.path());
+            if let Some(failure) =
+                verdict(jeu, &input_bag(&input), &written, null_keys, covered, KNOWN)
+            {
+                panic!("{failure}");
+            }
         })
         .await;
     }
@@ -150,7 +178,8 @@ async fn corpus_counts() {
 async fn counts_see_the_anomalies() {
     let input = common::fixture("anomalies.jsonl");
     common::with_schema_url(|client, schema, url| async move {
-        let counts = import_counts(&client, &schema, &url, &input, "t").await;
+        let anomalies = tempfile::tempdir().unwrap();
+        let counts = import_counts(&client, &schema, &url, &input, "t", anomalies.path()).await;
         let total: usize = counts
             .lines()
             .map(|l| l.rsplit(' ').next().unwrap().parse::<usize>().unwrap())
@@ -160,16 +189,16 @@ async fn counts_see_the_anomalies() {
     .await;
 }
 
-/// Importe `input` (table racine `table`) dans `schema` avec la CLI, puis rend une ligne par table, triée par
-/// octets (indépendant de la collation de la base) : `table lignes anomalies`.
+/// Importe `input` (table racine `table`) dans `schema` avec la CLI, anomalies sous `anomalies`, puis rend une ligne
+/// par table, triée par octets (indépendant de la collation de la base) : `table lignes anomalies`.
 async fn import_counts(
     client: &tokio_postgres::Client,
     schema: &str,
     url: &str,
     input: &Path,
     table: &str,
+    anomalies: &Path,
 ) -> String {
-    let anomalies = tempfile::tempdir().unwrap();
     json2sql(&[
         "--input".as_ref(),
         input.as_os_str(),
@@ -180,7 +209,7 @@ async fn import_counts(
         "--schema".as_ref(),
         schema.as_ref(),
         "--anomaly-dir".as_ref(),
-        anomalies.path().as_os_str(),
+        anomalies.as_os_str(),
     ]);
     let tables = client
         .query(
@@ -193,7 +222,7 @@ async fn import_counts(
     for row in tables {
         let name: String = row.get(0);
         let rows = common::row_count(client, schema, &name).await;
-        let n = anomaly_count(anomalies.path(), &name);
+        let n = anomaly_count(anomalies, &name);
         counts.push_str(&format!("{name} {rows} {n}\n"));
     }
     counts

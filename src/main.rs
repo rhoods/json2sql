@@ -1,6 +1,6 @@
 //! CLI entry point for json2sql.
 //!
-//! Parses arguments via [`cli`], converts to [`pipeline::PipelineConfig`], and dispatches
+//! Parses arguments via [`cli`], converts them with [`pipeline::PipelineConfig::from_cli`], and dispatches
 //! to [`pipeline::run_pipeline`]. The `inspect` subcommand and `--suggest` are handled inline here.
 //!
 //! Fonctions :
@@ -29,7 +29,6 @@ mod schema;
 use clap::Parser;
 use cli::{Cli, Commands};
 use error::Result;
-use schema::strategies::StrategyName;
 
 #[tokio::main]
 #[allow(clippy::too_many_lines)] // CLI dispatch: each branch handles a distinct subcommand
@@ -68,11 +67,6 @@ async fn main() -> anyhow::Result<()> {
                     "--disable-strategy no longer exists (#267): --no-sibling-merge turns the sibling merge off"
                 );
             }
-            let disabled_strategies: std::collections::HashSet<_> = if cli.no_sibling_merge {
-                [StrategyName::Sibling].into()
-            } else {
-                std::collections::HashSet::new()
-            };
             // A floor above the stable threshold would group fewer keys than the split keeps (#238).
             if !(cli.group_floor > 0.0 && cli.group_floor <= cli.stable_threshold) {
                 anyhow::bail!(
@@ -81,41 +75,9 @@ async fn main() -> anyhow::Result<()> {
                     cli.stable_threshold
                 );
             }
-            let root_table = cli.root_table_name();
-            let (suggest_groups, embedding_model) = (cli.suggest, cli.embedding_model);
-            let cfg = pipeline::PipelineConfig {
-                input: cli.input,
-                root_table,
-                db_url: cli.db_url,
-                pg_schema: cli.schema,
-                drop_existing: cli.drop_existing,
-                dry_run: cli.dry_run,
-                text_threshold: cli.text_threshold,
-                depth_limit: cli.depth_limit,
-                wide_column_threshold: cli.wide_column_threshold,
-                sibling_threshold: cli.sibling_threshold,
-                sibling_jaccard: cli.sibling_jaccard,
-                stable_threshold: cli.stable_threshold,
-                group_floor: cli.group_floor,
-                num_workers: cli.workers,
-                disabled_strategies,
-                parallel: cli.parallel,
-                anomaly_dir: cli.anomaly_dir,
-                limit: cli.limit,
-                anomaly_format: cli.anomaly_format,
-                anomaly_output: cli.anomaly_output,
-                max_anomaly_rate: cli.max_anomaly_rate,
-                schema_config: cli.schema_config,
-                schema_output: cli.schema_output,
-                schema_input: cli.schema_input,
-                schema_report: cli.schema_report,
-                schema_report_output: cli.schema_report_output,
-                skip_constraints: cli.no_constraints,
-                tune_wal: cli.tune_wal,
-                group_columns: !cli.no_group_columns,
-                suffix_unpivots: !cli.no_suffix_unpivots,
-                numbered_unpivots: !cli.no_numbered_unpivots,
-            };
+            let (suggest_groups, embedding_model) =
+                (cli.suggest.clone(), cli.embedding_model.clone());
+            let cfg = pipeline::PipelineConfig::from_cli(cli);
             let result = match suggest_groups {
                 Some(ref out) => run_suggest_groups(cfg, out, embedding_model.as_deref()),
                 None => pipeline::run_pipeline(cfg).await,

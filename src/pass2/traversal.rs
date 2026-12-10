@@ -13,6 +13,7 @@
 //! - fn `push_coerced` — coerce et écrit une valeur de colonne (avec anomalie si besoin).
 //! - fn `push_coerced_as` — idem pour une colonne donnée par son nom et son type.
 //! - fn `push_text` — écrit un texte échappé pour COPY (`NULL` s'il contient un octet nul).
+//! - fn `push_key` — écrit une clé JSON (colonne `key`, `name`, clé sibling) sans ses octets nuls (#270).
 //! - fn `write_row` — compte une ligne et l'écrit dans le sink de sa table ; sink absent → erreur (#167).
 //!
 //! Unpivot :
@@ -50,6 +51,8 @@
 //! Tableaux :
 //! - fn `keeps_scalars_in_array_column` — le parent garde-t-il les scalaires du champ dans une colonne tableau.
 //! - fn `record_dropped_scalar` — anomalie pour une valeur non objet là où un objet est attendu, sans table où aller (#86, #162, #169).
+//! - fn `record_dropped_values` — la même anomalie pour les scalaires d'un tableau : montre le premier, compte tous les jetés (#270).
+//! - fn `record_array_scalars` — l'anomalie unique d'un tableau dont des éléments n'ont pas où aller, nommée par son champ (#86, #169).
 //! - fn `record_missing_table` — anomalie pour une clé objet ou tableau sans table, sauf abandon voulu (#167).
 //! - fn `insert_array` — tableau d'objets : une ligne par élément (`ObjectArray`) ; scalaires → anomalie,
 //!   ou blob en `Jsonb` ; sous une table `Object` (snapshot d'avant #169) → une anomalie pour le tableau.
@@ -59,7 +62,7 @@ use std::collections::{BTreeMap, HashMap};
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::anomaly::collector::AnomalyCollect;
+use crate::anomaly::collector::{content_values, AnomalyCollect};
 use crate::db::copy_sink::RowBuilder;
 use crate::db::copy_text::escape_copy_text;
 use crate::error::{J2sError, Result};
@@ -117,27 +120,28 @@ pub(super) fn push_coerced_as<A: AnomalyCollect>(
             value,
             actual_value,
             actual_type,
-        } => (Some(value), Some((actual_value, actual_type))),
+            lost,
+        } => (Some(value), Some((actual_value, actual_type, lost))),
         CoerceResult::Anomaly {
             actual_value,
             actual_type,
-        } => (None, Some((actual_value, actual_type))),
+        } => (None, Some((actual_value, actual_type, content_values(val)))),
     };
     match value {
         Some(s) => builder.push_value(&s),
         None => builder.push_null(),
     }
-    let Some((actual_value, actual_type)) = anomaly else {
+    let Some((actual_value, actual_type, lost)) = anomaly else {
         return Ok(());
     };
-    let (row_id, expected) = (row_id.to_string(), pg_type.as_sql());
-    anomalies.record(
+    anomalies.record_covering(
         table_name,
         column,
-        &row_id,
-        &expected,
+        &row_id.to_string(),
+        &pg_type.as_sql(),
         &actual_value,
         actual_type,
+        lost,
     )
 }
 
@@ -146,6 +150,16 @@ pub(super) fn push_text(builder: &mut RowBuilder, text: &str) {
     match escape_copy_text(text) {
         Some(escaped) => builder.push_value(&escaped),
         None => builder.push_null(),
+    }
+}
+
+/// Push a JSON key (the `key` of an unpivot or a `_wide` table, the `name` of a suffix grid, a sibling key) without its
+/// null bytes: PostgreSQL cannot store them, and the rest of the name is the key (#270). A value keeps `push_text`.
+pub(super) fn push_key(builder: &mut RowBuilder, key: &str) {
+    if key.contains('\0') {
+        push_text(builder, &key.replace('\0', ""));
+    } else {
+        push_text(builder, key);
     }
 }
 
@@ -184,7 +198,7 @@ pub(super) fn insert_pivot_object<S: RowSink>(
             if col.is_generated {
                 push_generated_col_insert(&mut builder, col, child_id, Some(parent_id), order);
             } else if col.original_name == "key" {
-                push_text(&mut builder, key);
+                push_key(&mut builder, key);
             } else {
                 push_coerced(&mut builder, anomalies, &schema.name, col, child_id, val)?;
             }
@@ -286,7 +300,7 @@ fn write_suffix_unpivot_row<S: RowSink>(
             continue;
         }
         if col.original_name == "name" {
-            push_text(&mut builder, base);
+            push_key(&mut builder, base);
             continue;
         }
         // The bare base key (no suffix) fills the `value` column.
@@ -446,7 +460,7 @@ fn write_keyed_pivot_columns<A: AnomalyCollect>(
             continue;
         }
         if col.original_name == ctx.key_col_name {
-            push_text(builder, ctx.key);
+            push_key(builder, ctx.key);
             continue;
         }
         let json_val = ctx
@@ -587,7 +601,12 @@ pub(super) fn insert_sibling_merge_array_of_objects<S: RowSink>(
     for (key, value) in obj {
         let Value::Array(arr) = value else { continue };
         if let Some(item) = arr.iter().find(|v| !v.is_object() && !v.is_null()) {
-            record_dropped_scalar(anomalies, &schema.name, key, parent_id, item)?;
+            let lost = arr
+                .iter()
+                .filter(|v| !v.is_object())
+                .map(content_values)
+                .sum();
+            record_dropped_values(anomalies, &schema.name, key, parent_id, item, lost)?;
         }
         for (order, item) in arr.iter().enumerate() {
             let Value::Object(item_obj) = item else {
@@ -766,13 +785,34 @@ fn record_dropped_scalar(
     parent_id: Uuid,
     item: &Value,
 ) -> Result<()> {
-    anomalies.record(
+    record_dropped_values(
+        anomalies,
+        table,
+        column,
+        parent_id,
+        item,
+        content_values(item),
+    )
+}
+
+/// [`record_dropped_scalar`] for the scalars of an array: the anomaly shows `item`, the first one, and stands for
+/// the `values` dropped with it (#270).
+fn record_dropped_values(
+    anomalies: &mut impl AnomalyCollect,
+    table: &str,
+    column: &str,
+    parent_id: Uuid,
+    item: &Value,
+    values: usize,
+) -> Result<()> {
+    anomalies.record_covering(
         table,
         column,
         &parent_id.to_string(),
         "object",
         &item.to_string(),
         json_type_name(item),
+        values,
     )
 }
 
@@ -810,13 +850,14 @@ pub(super) fn record_missing_table(
     {
         return Ok(());
     }
-    anomalies.record(
+    anomalies.record_covering(
         &parent.name,
         field,
         &parent_id.to_string(),
         "table",
         &value.to_string(),
         json_type_name(value),
+        content_values(value),
     )
 }
 
@@ -835,16 +876,15 @@ pub(super) fn insert_array<S: RowSink>(
     if !matches!(schema.child_kind, Some(ChildKind::ObjectArray)) {
         // A snapshot saved before #169 keeps `Object` for a key first seen as an object: its arrays have no table.
         if !arr.iter().all(skipped) {
-            let field = schema.path.last().map_or("", String::as_str);
-            let array = Value::Array(arr.to_vec());
-            record_dropped_scalar(anomalies, &schema.name, field, parent_id, &array)?;
+            let lost = arr.iter().filter(|v| !skipped(v));
+            record_array_scalars(anomalies, schema, parent_id, &arr.to_vec().into(), lost)?;
         }
         return Ok(());
     }
     // An object element goes through the same dispatch as an object child (#172); in Jsonb a scalar element is
     // kept as a blob too (#45).
     let is_jsonb = matches!(*schema.effective_strategy(), InferredStrategy::Jsonb);
-    let mut dropped: Option<&Value> = None;
+    let mut dropped: Vec<&Value> = Vec::new();
     for (i, item) in arr.iter().enumerate() {
         let order = Some(i as i64);
         if skipped(item) {
@@ -857,14 +897,26 @@ pub(super) fn insert_array<S: RowSink>(
             insert_jsonb_object(path_map, sinks, anomalies, schema, item, parent_id, order)?;
         } else {
             // A scalar has no column in an ObjectArray table (#86).
-            dropped.get_or_insert(item);
+            dropped.push(item);
         }
     }
-    if let Some(item) = dropped {
-        let field = schema.path.last().map_or("", String::as_str);
-        record_dropped_scalar(anomalies, &schema.name, field, parent_id, item)?;
+    if let Some(&item) = dropped.first() {
+        record_array_scalars(anomalies, schema, parent_id, item, dropped.iter().copied())?;
     }
     Ok(())
+}
+
+/// The one anomaly of an array of `schema` whose `lost` elements have nowhere to go, shown as `shown` (#86, #169).
+fn record_array_scalars<'a>(
+    anomalies: &mut impl AnomalyCollect,
+    schema: &TableSchema,
+    parent_id: Uuid,
+    shown: &Value,
+    lost: impl Iterator<Item = &'a Value>,
+) -> Result<()> {
+    let field = schema.path.last().map_or("", String::as_str);
+    let values = lost.map(content_values).sum();
+    record_dropped_values(anomalies, &schema.name, field, parent_id, shown, values)
 }
 
 #[cfg(test)]
@@ -886,6 +938,8 @@ mod tests {
     pub(super) struct CountingAnomaly {
         pub records: Vec<(String, String)>, // (table, column)
         pub totals: HashMap<String, u64>,
+        /// The `values` count of each anomaly, in order (#270).
+        pub values: Vec<usize>,
     }
 
     impl AnomalyCollect for CountingAnomaly {
@@ -898,7 +952,21 @@ mod tests {
             _actual_value: &str,
             _actual_type: &str,
         ) -> Result<()> {
+            self.record_covering(table, column, "", "", "", "", 1)
+        }
+
+        fn record_covering(
+            &mut self,
+            table: &str,
+            column: &str,
+            _row_id: &str,
+            _expected_type: &str,
+            _actual_value: &str,
+            _actual_type: &str,
+            values: usize,
+        ) -> Result<()> {
             self.records.push((table.to_string(), column.to_string()));
+            self.values.push(values);
             Ok(())
         }
 
@@ -1116,7 +1184,9 @@ mod tests {
     }
 
     #[test]
-    fn pivot_null_byte_in_key_pushes_null_for_key() {
+    /// A JSON key is written without its null byte (#270): PostgreSQL cannot store the byte, the rest of the name
+    /// is kept, no anomaly (nothing of the value is lost).
+    fn pivot_null_byte_in_key_is_written_without_it() {
         let schema = make_pivot_schema("attrs", "root");
         let mut sinks = make_sinks(&["attrs"]);
         let mut anomalies = CountingAnomaly::default();
@@ -1139,7 +1209,7 @@ mod tests {
         let rows = &sinks["attrs"].0;
         assert_eq!(rows.len(), 1);
         let fields = parse_fields(&rows[0]);
-        assert_eq!(fields[2], r"\N", "null byte in key → \\N for key field");
+        assert_eq!(fields[2], "key", "the key without its null byte");
         assert!(
             anomalies.records.is_empty(),
             "null byte in key is not a type anomaly"
@@ -2170,6 +2240,11 @@ mod tests {
             anomalies.records,
             vec![("root_items".to_string(), "items".to_string())],
             "une anomalie par tableau, pas une perte silencieuse (#86)"
+        );
+        assert_eq!(
+            anomalies.values,
+            [2],
+            "the anomaly stands for both scalars, \"x\" and 2 (#270)"
         );
     }
 

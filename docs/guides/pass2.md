@@ -52,9 +52,9 @@ symbols:
   - recurse_children
   - insert_child_object
   - insert_array
+  - without_tabled_objects
   - insert_pivot_object
   - push_generated_col_insert
-  - push_data_col
   - TableSchema::column_keys
   - push_coerced
   - push_coerced_as
@@ -68,6 +68,11 @@ symbols:
   - infer_string_type
   - to_utc
   - AnomalyCollect
+  - push_key
+  - push_text
+  - AnomalyCollector::record_covering
+  - record_dropped_scalar
+  - content_values
   - AnomalyProxy
   - AnomalyCollector
   - Pass2Config
@@ -195,7 +200,10 @@ se partager, et les PK/FK ne sont posées qu'à la fin.
   `insert_sibling_merge_array_of_objects`) écrit une ligne par élément objet. Les éléments scalaires donnent **une
   anomalie par tableau** (#86), avec le premier comme valeur, sauf en stratégie `Jsonb`, où chacun devient un blob.
   Exception : si le parent a une colonne tableau pour ce champ (le champ vaut ailleurs un tableau de scalaires),
-  c'est elle qui garde les scalaires, et il n'y a pas d'anomalie. Un tableau de scalaires seul n'y passe pas : c'est
+  c'est elle qui garde les scalaires, et il n'y a pas d'anomalie. Les objets, eux, ne vont que dans la table
+  enfant (#279) : `without_tabled_objects` met `NULL` à leur place dans la colonne tableau, si bien qu'un scalaire
+  garde l'indice que `j2s_order` donne à l'objet dans sa table. Sans table enfant (Skip, snapshot d'avant #169), la
+  colonne garde l'objet en JSON texte (#87), sa seule place. Un tableau de scalaires seul n'y passe pas : c'est
   une colonne tableau, convertie par `coerce`. Sous une table `Object` (snapshot enregistré avant #169, où une clé
   vue d'abord comme objet gardait ce genre), un tableau n'a pas de table où aller : une anomalie pour le tableau
   entier, sauf s'il est vide ou que le parent garde ses scalaires.
@@ -213,6 +221,13 @@ se partager, et les PK/FK ne sont posées qu'à la fin.
   est donc écrite en heure UTC (`to_utc`, #194), dans une colonne comme dans un tableau ; `Z`, une heure sans fuseau
   et une date restent telles qu'écrites. Une colonne qui mêle heures sans fuseau et heures avec décalage mêle ainsi
   des heures écrites et des heures UTC. Une colonne DATE garde le jour écrit, décalage compris. Chaque ligne compte aussi dans le total de sa table (`inc_total`), dénominateur du taux d'anomalies.
+- **Une anomalie dit combien de valeurs de l'entrée elle représente** (#270) : le champ `values` de sa ligne
+  NDJSON, passé par `AnomalyCollector::record_covering` et compté par `content_values` (feuilles qui ont un contenu, une par élément de
+  tableau). 1 pour un scalaire, toutes les valeurs d'un objet ou d'un tableau jeté (`record_missing_table`,
+  `record_dropped_scalar`, blob JSONB à octet nul), chaque élément qu'un tableau PostgreSQL a remplacé par `NULL`
+  (`CoerceResult::OkWithAnomaly::lost`). Le contrôle de conservation des tests (`tests/conservation.rs`) vérifie que
+  les valeurs perdues sont exactement celles que les anomalies couvrent : une nouvelle anomalie doit passer le bon
+  compte, ou ce test échoue.
 - **Un blob `jsonb` ne contient jamais d'octet nul** (#192). Dans le JSON, l'octet nul s'écrit `\u0000`, que le type
   `jsonb` refuse : le `COPY` échouerait, et tout l'import avec. `push_jsonb_col` (colonne `JSONB`, table enfant en
   `Jsonb`) et `write_root_jsonb` (racine en `Jsonb`) cherchent donc l'octet nul dans les chaînes et les clés de la
@@ -221,6 +236,10 @@ se partager, et les PK/FK ne sont posées qu'à la fin.
   en `Jsonb`, c'est tout l'enregistrement : le rapport n'en garde que 200 caractères. Une nouvelle écriture de JSON
   vers une colonne `jsonb` doit faire le même test, sur la valeur et pas sur le JSON écrit : une chaîne qui contient
   le texte `\u0000` devient `\\u0000` dans le JSON, où une recherche de `\u0000` la prendrait à tort pour un octet nul.
+- **Une clé JSON écrite en colonne perd ses octets nuls** (#270). La colonne « key » d'un unpivot ou d'un compagnon
+  `_wide`, `name` d'une grille de suffixes et la clé d'une fusion sibling passent par `push_key`, qui retire l'octet
+  et garde le reste du nom (`"d\u0000e"` → `de`), sans anomalie : aucune valeur ne se perd. Avant, la clé valait
+  `NULL`, en silence. Une valeur, elle, passe par `push_text` : un octet nul y donne `NULL` et une anomalie.
 - **La stratégie lue est `TableSchema::effective_strategy`**, pas `inferred_strategy` (voir la fiche des stratégies).
 - **Deux points d'entrée.** La CLI (`run_pass2`) et le worker de l'IHM (`run_pipeline` de `json2sql-worker`) appellent
   tous deux `run_interruptible`, chacun après son propre DDL, lui-même précédé de `check_before_ddl` (table racine

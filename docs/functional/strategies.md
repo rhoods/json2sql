@@ -191,6 +191,9 @@ n'y est pas écrit : sa colonne `data` vaut `NULL`, et l'objet est rapporté com
 (`string_contains_null_byte`). L'import continue. Sur la table racine, c'est tout l'enregistrement qui manque ; le
 rapport d'anomalies n'en garde que les 200 premiers caractères.
 
+Une clé JSON que json2sql écrit dans une colonne (`key` d'un unpivot ou d'une fusion sibling, `name` d'une grille de
+suffixes) perd ses octets nuls : `"d\u0000e"` s'écrit `de`, sans anomalie (#270). Avant, la colonne valait `NULL`.
+
 ---
 
 ## Grille de suffixes (`suffix_columns`) : des clés à suffixes en lignes typées

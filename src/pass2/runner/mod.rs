@@ -821,28 +821,7 @@ mod tests {
             tokio::task::spawn_blocking(move || {
                 let mut collector = AnomalyCollector::new(anomaly_dir);
                 while let Some(event) = anomaly_rx.blocking_recv() {
-                    match event {
-                        AnomalyEvent::Record {
-                            table,
-                            column,
-                            row_id,
-                            expected_type,
-                            actual_value,
-                            actual_type,
-                        } => {
-                            collector.record(
-                                &table,
-                                &column,
-                                &row_id,
-                                &expected_type,
-                                &actual_value,
-                                &actual_type,
-                            )?;
-                        }
-                        AnomalyEvent::IncTotal { table } => {
-                            collector.inc_total(&table);
-                        }
-                    }
+                    collector.apply(event)?;
                 }
                 Ok(collector)
             });
