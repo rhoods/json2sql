@@ -26,6 +26,7 @@ const KNOWN: &[Known] = &[Known {
     input: "off",
     lost: 20,
     extra: 0,
+    null_keys: 0,
     issue: "#278",
 }];
 

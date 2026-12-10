@@ -57,6 +57,8 @@ fn number(n: &serde_json::Number) -> String {
 
 /// L'instant d'une date-heure RFC 3339 en UTC, sans fuseau (`2024-01-15T08:30:00`), comme PostgreSQL relit une
 /// colonne `TIMESTAMP` ; `None` pour toute autre chaîne.
+// shortcut: chrono writes `.500` where PostgreSQL writes `.5`, so fractional seconds show as one lost + one extra
+// (loud, never hidden); trim trailing zeros when a fixture or the corpus has them.
 fn instant(s: &str) -> Option<String> {
     let utc = chrono::DateTime::parse_from_rfc3339(s).ok()?.naive_utc();
     Some(utc.format("%Y-%m-%dT%H:%M:%S%.f").to_string())
@@ -191,6 +193,7 @@ pub struct Known {
     pub input: &'static str,
     pub lost: i64,
     pub extra: i64,
+    pub null_keys: usize,
     pub issue: &'static str,
 }
 
@@ -207,11 +210,11 @@ pub fn verdict(
     let lost = minus(read, written);
     let extra = minus(written, read);
     let (n_lost, n_extra) = (lost.values().sum::<i64>(), extra.values().sum::<i64>());
-    let (k_lost, k_extra) = known
+    let (k_lost, k_extra, k_keys) = known
         .iter()
         .find(|k| k.input == name)
-        .map_or((0, 0), |k| (k.lost, k.extra));
-    if n_lost - covered == k_lost && n_extra == k_extra && null_keys == 0 {
+        .map_or((0, 0, 0), |k| (k.lost, k.extra, k.null_keys));
+    if n_lost - covered == k_lost && n_extra == k_extra && null_keys == k_keys {
         return None;
     }
     let first = |b: &Bag| {
@@ -223,7 +226,7 @@ pub fn verdict(
     };
     Some(format!(
         "{name} : {n_lost} valeurs perdues pour {covered} couvertes par les anomalies (écart connu {k_lost}), \
-         {n_extra} en trop (connu {k_extra}), {null_keys} clés à NULL\n  perdues : {}\n  en trop : {}",
+         {n_extra} en trop (connu {k_extra}), {null_keys} clés à NULL (connu {k_keys})\n  perdues : {}\n  en trop : {}",
         first(&lost),
         first(&extra)
     ))

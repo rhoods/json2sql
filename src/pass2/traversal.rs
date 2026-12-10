@@ -50,6 +50,8 @@
 //! Tableaux :
 //! - fn `keeps_scalars_in_array_column` — le parent garde-t-il les scalaires du champ dans une colonne tableau.
 //! - fn `record_dropped_scalar` — anomalie pour une valeur non objet là où un objet est attendu, sans table où aller (#86, #162, #169).
+//! - fn `record_dropped_values` — la même anomalie pour les scalaires d'un tableau : montre le premier, compte tous les jetés (#270).
+//! - fn `record_array_scalars` — l'anomalie unique d'un tableau dont des éléments n'ont pas où aller, nommée par son champ (#86, #169).
 //! - fn `record_missing_table` — anomalie pour une clé objet ou tableau sans table, sauf abandon voulu (#167).
 //! - fn `insert_array` — tableau d'objets : une ligne par élément (`ObjectArray`) ; scalaires → anomalie,
 //!   ou blob en `Jsonb` ; sous une table `Object` (snapshot d'avant #169) → une anomalie pour le tableau.
@@ -588,7 +590,12 @@ pub(super) fn insert_sibling_merge_array_of_objects<S: RowSink>(
     for (key, value) in obj {
         let Value::Array(arr) = value else { continue };
         if let Some(item) = arr.iter().find(|v| !v.is_object() && !v.is_null()) {
-            record_dropped_scalar(anomalies, &schema.name, key, parent_id, item)?;
+            let lost = arr
+                .iter()
+                .filter(|v| !v.is_object())
+                .map(content_values)
+                .sum();
+            record_dropped_values(anomalies, &schema.name, key, parent_id, item, lost)?;
         }
         for (order, item) in arr.iter().enumerate() {
             let Value::Object(item_obj) = item else {
@@ -767,6 +774,26 @@ fn record_dropped_scalar(
     parent_id: Uuid,
     item: &Value,
 ) -> Result<()> {
+    record_dropped_values(
+        anomalies,
+        table,
+        column,
+        parent_id,
+        item,
+        content_values(item),
+    )
+}
+
+/// [`record_dropped_scalar`] for the scalars of an array: the anomaly shows `item`, the first one, and stands for
+/// the `values` dropped with it (#270).
+fn record_dropped_values(
+    anomalies: &mut impl AnomalyCollect,
+    table: &str,
+    column: &str,
+    parent_id: Uuid,
+    item: &Value,
+    values: usize,
+) -> Result<()> {
     anomalies.record_covering(
         table,
         column,
@@ -774,7 +801,7 @@ fn record_dropped_scalar(
         "object",
         &item.to_string(),
         json_type_name(item),
-        content_values(item),
+        values,
     )
 }
 
@@ -838,16 +865,15 @@ pub(super) fn insert_array<S: RowSink>(
     if !matches!(schema.child_kind, Some(ChildKind::ObjectArray)) {
         // A snapshot saved before #169 keeps `Object` for a key first seen as an object: its arrays have no table.
         if !arr.iter().all(skipped) {
-            let field = schema.path.last().map_or("", String::as_str);
-            let array = Value::Array(arr.to_vec());
-            record_dropped_scalar(anomalies, &schema.name, field, parent_id, &array)?;
+            let lost = arr.iter().filter(|v| !skipped(v));
+            record_array_scalars(anomalies, schema, parent_id, &arr.to_vec().into(), lost)?;
         }
         return Ok(());
     }
     // An object element goes through the same dispatch as an object child (#172); in Jsonb a scalar element is
     // kept as a blob too (#45).
     let is_jsonb = matches!(*schema.effective_strategy(), InferredStrategy::Jsonb);
-    let mut dropped: Option<&Value> = None;
+    let mut dropped: Vec<&Value> = Vec::new();
     for (i, item) in arr.iter().enumerate() {
         let order = Some(i as i64);
         if skipped(item) {
@@ -860,14 +886,26 @@ pub(super) fn insert_array<S: RowSink>(
             insert_jsonb_object(path_map, sinks, anomalies, schema, item, parent_id, order)?;
         } else {
             // A scalar has no column in an ObjectArray table (#86).
-            dropped.get_or_insert(item);
+            dropped.push(item);
         }
     }
-    if let Some(item) = dropped {
-        let field = schema.path.last().map_or("", String::as_str);
-        record_dropped_scalar(anomalies, &schema.name, field, parent_id, item)?;
+    if let Some(&item) = dropped.first() {
+        record_array_scalars(anomalies, schema, parent_id, item, dropped.iter().copied())?;
     }
     Ok(())
+}
+
+/// The one anomaly of an array of `schema` whose `lost` elements have nowhere to go, shown as `shown` (#86, #169).
+fn record_array_scalars<'a>(
+    anomalies: &mut impl AnomalyCollect,
+    schema: &TableSchema,
+    parent_id: Uuid,
+    shown: &Value,
+    lost: impl Iterator<Item = &'a Value>,
+) -> Result<()> {
+    let field = schema.path.last().map_or("", String::as_str);
+    let values = lost.map(content_values).sum();
+    record_dropped_values(anomalies, &schema.name, field, parent_id, shown, values)
 }
 
 #[cfg(test)]
@@ -889,6 +927,8 @@ mod tests {
     pub(super) struct CountingAnomaly {
         pub records: Vec<(String, String)>, // (table, column)
         pub totals: HashMap<String, u64>,
+        /// The `values` count of each anomaly, in order (#270).
+        pub values: Vec<usize>,
     }
 
     impl AnomalyCollect for CountingAnomaly {
@@ -901,7 +941,21 @@ mod tests {
             _actual_value: &str,
             _actual_type: &str,
         ) -> Result<()> {
+            self.record_covering(table, column, "", "", "", "", 1)
+        }
+
+        fn record_covering(
+            &mut self,
+            table: &str,
+            column: &str,
+            _row_id: &str,
+            _expected_type: &str,
+            _actual_value: &str,
+            _actual_type: &str,
+            values: usize,
+        ) -> Result<()> {
             self.records.push((table.to_string(), column.to_string()));
+            self.values.push(values);
             Ok(())
         }
 
@@ -2173,6 +2227,11 @@ mod tests {
             anomalies.records,
             vec![("root_items".to_string(), "items".to_string())],
             "une anomalie par tableau, pas une perte silencieuse (#86)"
+        );
+        assert_eq!(
+            anomalies.values,
+            [2],
+            "the anomaly stands for both scalars, \"x\" and 2 (#270)"
         );
     }
 

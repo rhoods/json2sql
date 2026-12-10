@@ -72,7 +72,8 @@ rustls-native-certs = "0.8"
 [dev-dependencies]
 # Dates of the conservation check (#270): an instant read in the JSON and as PostgreSQL writes it back, in one form.
 chrono = { version = "0.4", default-features = false, features = ["std"] }
-# Exact number reads on both sides of that check (0.09259259259259259 stays itself); json2sql reads its input with simd-json.
+# Exact number reads on both sides of that check (0.09259259259259259 stays itself). It does not change what is
+# tested: json2sql reads its input with simd-json; serde_json only parses the snapshot, IPC and embedding files.
 serde_json = { version = "1", features = ["float_roundtrip"] }
 testcontainers = "0.27"
 testcontainers-modules = { version = "0.15", features = ["postgres"] }

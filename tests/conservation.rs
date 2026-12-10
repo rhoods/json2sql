@@ -15,19 +15,30 @@ const KNOWN: &[Known] = &[
         input: "keyed_pivot_pure_container.jsonl",
         lost: 6,
         extra: 0,
+        null_keys: 0,
         issue: "#276",
     },
     Known {
         input: "sibling_pure_diluter.jsonl",
         lost: 3,
         extra: 0,
+        null_keys: 0,
         issue: "#277",
     },
     Known {
         input: "multi_collapse_object_array.jsonl",
         lost: 0,
         extra: 1,
+        null_keys: 0,
         issue: "#279",
+    },
+    // Une clé JSON à octet nul : PostgreSQL ne peut pas l'écrire, la colonne `key` reçoit NULL, sans anomalie.
+    Known {
+        input: "sibling_key_null_byte.jsonl",
+        lost: 0,
+        extra: 0,
+        null_keys: 1,
+        issue: "#270",
     },
 ];
 
