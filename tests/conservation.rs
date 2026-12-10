@@ -25,13 +25,6 @@ const KNOWN: &[Known] = &[
         null_keys: 0,
         issue: "#277",
     },
-    Known {
-        input: "multi_collapse_object_array.jsonl",
-        lost: 0,
-        extra: 1,
-        null_keys: 0,
-        issue: "#279",
-    },
 ];
 
 #[tokio::test]

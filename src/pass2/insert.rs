@@ -37,7 +37,7 @@
 //! - fn `write_companion_rows` — les scalaires d'un objet qui ne sont pas des colonnes, en lignes EAV du compagnon `_wide`
 //!   (table `AutoSplit`, ou table fusionnée coupée, #137).
 //! - fn `write_eav_rows` — une ligne EAV (clé, valeur) par clé moyenne du compagnon `AutoSplit`.
-//! - fn `push_data_col` — résout et coerce la valeur d'une colonne de données (flatten, JSONB, coercition).
+//! - fn `without_tabled_objects` — la valeur d'une colonne tableau sans les objets qu'une table enfant reçoit (`NULL` à leur place, #279).
 //! - fn `push_data_value` — écrit une valeur JSON déjà lue dans une colonne de données (JSONB, objet ou tableau à NULL, coercition).
 //! - fn `push_generated_col_insert` — écrit une colonne générée (`j2s_id`, `j2s_parent_id`, `j2s_order`).
 //! - fn `push_jsonb_col` — sérialise une valeur JSON brute en colonne JSONB ; octet nul (jsonb refuse `\u0000`) →
@@ -55,7 +55,7 @@ use crate::error::Result;
 use crate::pass2::coercer::contains_null_byte;
 use crate::pass2::sink::RowSink;
 use crate::schema::grouping::sample::{has_content, is_present};
-use crate::schema::table_schema::{InferredStrategy, TableSchema};
+use crate::schema::table_schema::{ChildKind, InferredStrategy, TableSchema};
 use crate::schema::PATH_SEP;
 
 use super::traversal::{
@@ -97,22 +97,37 @@ fn column_value<'a>(
     &Value::Null
 }
 
-fn push_data_col<A: AnomalyCollect>(
-    builder: &mut RowBuilder,
-    anomalies: &mut A,
-    schema: &TableSchema,
+/// The value of an array column without the objects a table of `owner` receives (#279): each one becomes `NULL`, so
+/// a scalar keeps its index, the `j2s_order` the object gets in that table. Without such a table (Skip, a snapshot
+/// from before #169), the TEXT[] keeps the object as JSON text (#87): it is its only place.
+fn without_tabled_objects<'v>(
+    path_map: &HashMap<String, TableSchema>,
+    owner: &TableSchema,
     col: &crate::schema::table_schema::ColumnSchema,
-    obj: &serde_json::Map<String, Value>,
-    row_id: Uuid,
-) -> Result<()> {
-    push_data_value(
-        builder,
-        anomalies,
-        &schema.name,
-        col,
-        row_id,
-        column_value(schema, col, obj),
-    )
+    value: &'v Value,
+) -> std::borrow::Cow<'v, Value> {
+    let tabled = || {
+        let owner_key = owner.path.join(&PATH_SEP.to_string());
+        child_table(path_map, owner, &owner_key, &col.original_name)
+            .is_some_and(|t| matches!(t.child_kind, Some(ChildKind::ObjectArray)))
+    };
+    match value {
+        Value::Array(items)
+            if matches!(col.pg_type, crate::schema::type_tracker::PgType::Array(_))
+                && items.iter().any(Value::is_object)
+                && tabled() =>
+        {
+            let kept = items.iter().map(|v| {
+                if v.is_object() {
+                    Value::Null
+                } else {
+                    v.clone()
+                }
+            });
+            std::borrow::Cow::Owned(Value::Array(kept.collect()))
+        }
+        _ => std::borrow::Cow::Borrowed(value),
+    }
 }
 
 /// Pushes `json_val` into the data column `col` of `table`: raw JSON for a JSONB column, `NULL` for an object or an
@@ -157,7 +172,15 @@ pub fn insert_object<S: RowSink, A: AnomalyCollect>(
         return write_root_jsonb(path_map, ctx, schema, obj, row_id);
     }
 
-    write_row_of(ctx, schema, obj, row_id, parent_id, order)?;
+    write_row_of(
+        path_map,
+        ctx,
+        (schema, schema),
+        obj,
+        row_id,
+        parent_id,
+        order,
+    )?;
 
     // For SiblingMergeByShape, the row above IS the routing row.
     // Delegate child routing using row_id as routing_id (no second emit_routing_row).
@@ -182,9 +205,12 @@ pub fn insert_object<S: RowSink, A: AnomalyCollect>(
 }
 
 /// Write the row of `schema` for `obj`: its generated columns, then its data columns. It counts as a row written.
+/// `owner` is the table whose children receive the objects of `obj`: `schema` itself, or the table a column group
+/// was split off.
 fn write_row_of<S: RowSink, A: AnomalyCollect>(
+    path_map: &HashMap<String, TableSchema>,
     ctx: &mut InsertCtx<'_, S, A>,
-    schema: &TableSchema,
+    (owner, schema): (&TableSchema, &TableSchema),
     obj: &serde_json::Map<String, Value>,
     row_id: Uuid,
     parent_id: Option<Uuid>,
@@ -196,7 +222,15 @@ fn write_row_of<S: RowSink, A: AnomalyCollect>(
             push_generated_col_insert(&mut builder, col, row_id, parent_id, order);
             continue;
         }
-        push_data_col(&mut builder, ctx.anomalies, schema, col, obj, row_id)?;
+        let value = without_tabled_objects(path_map, owner, col, column_value(schema, col, obj));
+        push_data_value(
+            &mut builder,
+            ctx.anomalies,
+            &schema.name,
+            col,
+            row_id,
+            &value,
+        )?;
     }
     write_row(ctx.sinks, ctx.anomalies, &schema.name, builder)
 }
@@ -229,7 +263,8 @@ pub(super) fn write_group_rows<S: RowSink, A: AnomalyCollect>(
                 .data_columns()
                 .any(|col| is_present(column_value(group, col, obj)))
         {
-            write_row_of(ctx, group, obj, row_id, Some(row_id), None)?;
+            let tables = (schema, group);
+            write_row_of(path_map, ctx, tables, obj, row_id, Some(row_id), None)?;
             if let Some((keys, wide)) = rare {
                 if let Some(companion) = path_map.get(wide) {
                     let mine = obj
@@ -1520,8 +1555,8 @@ mod tests {
     /// Under a `SiblingMergeByShape` routing table (#193), a key with its own `ObjectArray` table, always an array of
     /// objects (`tags`) or an object in one row and an array in the other (`links`, #169), gets one row per element; so
     /// does an array under a sibling key, which `dispatch_child_routes` routes (`sizes`). The scalars of `labels` are
-    /// kept by its array column on the routing table, a `TEXT[]` that also keeps its object element as JSON text (#87):
-    /// no anomaly.
+    /// kept by its array column on the routing table, a `TEXT[]`; its object element goes to `p_images_labels` only,
+    /// `NULL` in its place in the `TEXT[]` (#279): no anomaly, no double write.
     #[test]
     fn an_array_of_objects_under_a_routing_table_reaches_its_table() {
         let fixture = "multi_collapse_object_array.jsonl";
@@ -1569,11 +1604,29 @@ mod tests {
             .iter()
             .map(|(t, c, _)| (t.as_str(), c.as_str()))
             .collect();
-        assert_eq!(
-            lost,
-            [],
-            "a TEXT[] takes the object element of labels (#87)"
-        );
+        assert_eq!(lost, [], "no anomaly: the object of labels has its table");
+        // The object element of `labels` goes to its table only (#279): its place in the TEXT[] is NULL, so a scalar
+        // keeps its index, the one `j2s_order` gives the object in p_images_labels.
+        let images = by_name("p_images");
+        let at = images
+            .columns
+            .iter()
+            .position(|c| c.name == "labels")
+            .unwrap();
+        let mut labels: Vec<String> = sinks["p_images"]
+            .0
+            .iter()
+            .map(|r| {
+                String::from_utf8_lossy(r)
+                    .trim_end_matches('\n')
+                    .split('\t')
+                    .nth(at)
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect();
+        labels.sort();
+        assert_eq!(labels, [r#"{"c","d"}"#, r#"{NULL,"b"}"#]);
         // (value, j2s_order) of each row
         for (table, column, expected) in [
             ("p_images_tags", "name", &["a 0", "b 1", "c 0"][..]),

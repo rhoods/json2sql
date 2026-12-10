@@ -52,9 +52,9 @@ symbols:
   - recurse_children
   - insert_child_object
   - insert_array
+  - without_tabled_objects
   - insert_pivot_object
   - push_generated_col_insert
-  - push_data_col
   - TableSchema::column_keys
   - push_coerced
   - push_coerced_as
@@ -200,7 +200,10 @@ se partager, et les PK/FK ne sont posées qu'à la fin.
   `insert_sibling_merge_array_of_objects`) écrit une ligne par élément objet. Les éléments scalaires donnent **une
   anomalie par tableau** (#86), avec le premier comme valeur, sauf en stratégie `Jsonb`, où chacun devient un blob.
   Exception : si le parent a une colonne tableau pour ce champ (le champ vaut ailleurs un tableau de scalaires),
-  c'est elle qui garde les scalaires, et il n'y a pas d'anomalie. Un tableau de scalaires seul n'y passe pas : c'est
+  c'est elle qui garde les scalaires, et il n'y a pas d'anomalie. Les objets, eux, ne vont que dans la table
+  enfant (#279) : `without_tabled_objects` met `NULL` à leur place dans la colonne tableau, si bien qu'un scalaire
+  garde l'indice que `j2s_order` donne à l'objet dans sa table. Sans table enfant (Skip, snapshot d'avant #169), la
+  colonne garde l'objet en JSON texte (#87), sa seule place. Un tableau de scalaires seul n'y passe pas : c'est
   une colonne tableau, convertie par `coerce`. Sous une table `Object` (snapshot enregistré avant #169, où une clé
   vue d'abord comme objet gardait ce genre), un tableau n'a pas de table où aller : une anomalie pour le tableau
   entier, sauf s'il est vide ou que le parent garde ses scalaires.

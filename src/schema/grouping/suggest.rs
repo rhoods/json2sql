@@ -5,7 +5,7 @@
 //! rule of the automatic groups (`auto.rs`, #152): the same view (`group_view`), the same Pass 1 sample, the grids
 //! the sample confirms first; the input is not read again. A table without a sample (under an array, an older
 //! snapshot, `--limit 0`) is proposed from its names alone and the report says why. Pass 1 reads the columns
-//! like Pass 2 does (`push_data_col`): through `flatten_sources` when the column was inlined from a child, else by
+//! like Pass 2 does (`column_value`): through `flatten_sources` when the column was inlined from a child, else by
 //! its original name. Both the sample and the proposal take a table's columns sorted by name, so that the proposal
 //! does not depend on the order Pass 1 gave them (it varies with several workers, #90) and the signals of a column
 //! stay on that column.
@@ -28,7 +28,7 @@
 //! - fn `root_of` — table racine d'une table, en remontant ses parents.
 //! - struct `SamplePlan` — où lire une table dans les lignes gardées par le Pass 1, et son échantillon en cours.
 //! - fn `data_columns_by_name` — colonnes de données d'une table triées par nom : l'ordre de l'échantillon et de la proposition.
-//! - fn `key_path` — chemin de clés d'une colonne dans l'objet de sa table, comme `push_data_col`.
+//! - fn `key_path` — chemin de clés d'une colonne dans l'objet de sa table, comme `column_value` en Pass 2.
 //! - fn `object_path` — pas à suivre depuis une ligne racine jusqu'aux objets de la table, si aucun tableau n'est traversé (tous les objets sœurs d'une table fusionnée, #238).
 //! - fn `ancestry` — la table et ses parents, la racine d'abord.
 

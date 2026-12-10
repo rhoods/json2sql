@@ -165,7 +165,6 @@ symbols:
   - insert_object
   - write_group_rows
   - column_value
-  - push_data_col
 ---
 
 # Groupes de colonnes : proposer et appliquer
