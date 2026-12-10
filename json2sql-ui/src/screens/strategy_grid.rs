@@ -5,7 +5,7 @@
 //! Fonctions :
 //! - struct `GridView` — ce que la section montre d'une grille : son état, ses suffixes, les suffixes écartés, les préfixes d'une grille à l'envers.
 //! - fn `grid_view` — l'état de la grille d'une table, d'après le TOML, la décision du dernier recalcul et le réglage de Setup.
-//! - fn `not_applied` — pourquoi une grille trouvée n'est pas appliquée : réglage de Setup, pas de signaux, règles de la grille automatique.
+//! - fn `not_applied` — pourquoi une grille trouvée n'est pas appliquée : réglage de Setup, pas de signaux, pas confirmée, ou le motif d'un refus (#269).
 //! - fn `candidates` — les suffixes à cocher : ceux de la grille, puis ceux écartés.
 //! - fn `parse_suffixes` — les suffixes d'une saisie, séparés par des virgules ou des espaces.
 //! - fn `SuffixGridSection` — la section du panneau de droite : état, colonnes `_unpivot`, cases des suffixes, ajout d'un suffixe, boutons Apply / Keep as columns / Automatic.
@@ -53,7 +53,10 @@ pub fn grid_view(
             "Applied automatically: the Pass 1 sample confirms it.".to_string()
         }
         (None, Some((grid, data))) if !grid.aspects.is_empty() => {
-            format!("Proposed, not applied: {}.", not_applied(data, grids_on))
+            format!(
+                "Proposed, not applied: {}.",
+                not_applied(grid, data, grids_on)
+            )
         }
         (None, Some((grid, _))) if !grid.prefixes.is_empty() || !grid.alternatives.is_empty() => {
             "No grid applied.".to_string()
@@ -72,14 +75,16 @@ pub fn grid_view(
     })
 }
 
-/// Why a grid found is not applied: the Setup switch, no data signals, or the rules of the automatic grid.
-fn not_applied(data: &DataStatus, grids_on: bool) -> String {
-    match data {
+/// Why a grid found is not applied: the Setup switch, no data signals, the sample does not confirm it, or why a grid it
+/// confirms is left out (#269, point 3).
+fn not_applied(grid: &CheckedGrid, data: &DataStatus, grids_on: bool) -> String {
+    match (data, grid.refused) {
         _ if !grids_on => "the suffix unpivots are off in Setup".to_string(),
-        DataStatus::Off(reason) => format!("no data signals ({reason})"),
-        DataStatus::On { .. } => {
-            "not confirmed by the sample, or it would leave a wide table".to_string()
+        (DataStatus::Off(reason), _) => format!("no data signals ({reason})"),
+        (DataStatus::On { .. }, Some(refused)) => {
+            format!("confirmed by the sample, but {}", refused.reason())
         }
+        (DataStatus::On { .. }, None) => "not confirmed by the sample".to_string(),
     }
 }
 
@@ -264,6 +269,7 @@ pub fn SuffixGridSection(state: Signal<AppState>, table: String) -> Element {
 #[allow(clippy::disallowed_methods)]
 mod tests {
     use super::*;
+    use json2sql::schema::grouping::suffixes::GridRefusal;
 
     fn decided(aspects: &[&str], applies: bool, data: DataStatus) -> (CheckedGrid, DataStatus) {
         let grid = CheckedGrid {
@@ -308,6 +314,27 @@ mod tests {
             names_only.status.contains("an older snapshot"),
             "{}",
             names_only.status
+        );
+    }
+
+    #[test]
+    fn a_confirmed_grid_left_out_says_the_true_reason() {
+        // #269, point 3 : confirmée par l'échantillon, refusée parce qu'elle laisserait une table large
+        let (mut grid, data) = decided(&["_a", "_b"], false, on());
+        grid.refused = Some(GridRefusal::WideRest {
+            left: 26,
+            threshold: 15,
+        });
+        let view = grid_view(None, Some(&(grid, data)), true).unwrap();
+        assert_eq!(
+            view.status,
+            "Proposed, not applied: confirmed by the sample, but it would leave 26 columns, more than --wide-column-threshold (15)."
+        );
+        let unconfirmed =
+            grid_view(None, Some(&decided(&["_a", "_b"], false, on())), true).unwrap();
+        assert_eq!(
+            unconfirmed.status,
+            "Proposed, not applied: not confirmed by the sample."
         );
     }
 

@@ -17,6 +17,8 @@
 //! - fn `CheckedGrid::turn_if_upside_down` — une grille qui a plus de suffixes que de bases devient ses préfixes (#199, point 5).
 //! - const `MIN_REPEATED_BASES` — bases qui doivent porter au moins deux aspects pour que la grille s'applique seule (#243).
 //! - fn `CheckedGrid::confirm_repeated` — marque la grille à appliquer : au moins deux aspects, portés ensemble par assez de bases (#243).
+//! - enum `GridRefusal` — pourquoi une grille que l'échantillon confirme ne s'applique pas seule (#269, point 3).
+//! - fn `GridRefusal::reason` — ce motif en une phrase, avec les noms des options de la CLI, pour `--suggest` et l'IHM.
 //! - fn `sampled_bases` — base → colonne de l'échantillon, par suffixe.
 //! - fn `overlap` — part des lignes de la clé la plus rare où deux suffixes sont remplis ensemble, sur leurs noms communs.
 
@@ -47,6 +49,37 @@ pub struct CheckedGrid {
     pub prefixes: Vec<String>,
     /// Applied before the column groups, not only proposed (#243): see [`CheckedGrid::confirm_repeated`].
     pub applies: bool,
+    /// Why a grid the sample confirms is not applied (#269, point 3); `None` when it applies or the sample does not
+    /// confirm it.
+    pub refused: Option<GridRefusal>,
+}
+
+/// Why a grid the sample confirms is not applied by itself: kept apart from the confirmation, so that `--suggest` and
+/// the IHM do not say « to confirm » of a grid the sample confirms (#269, point 3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GridRefusal {
+    /// `--no-suffix-unpivots` (the Setup switch in the IHM).
+    Off,
+    /// The shape of the table is decided elsewhere: its TOML section, or a strategy other than `Columns`.
+    Decided,
+    /// The columns the grid leaves (`left`) would make a wide table: more than `threshold`
+    /// (`--wide-column-threshold`). The identity of a grid is never split again.
+    WideRest { left: usize, threshold: usize },
+}
+
+impl GridRefusal {
+    /// The reason in one phrase, after « confirmed by the sample, not applied »: the same words in `--suggest` and the
+    /// IHM, those of the CLI options.
+    #[must_use]
+    pub fn reason(self) -> String {
+        match self {
+            Self::Off => "--no-suffix-unpivots".to_string(),
+            Self::Decided => "the TOML or the strategy of the table decides its shape".to_string(),
+            Self::WideRest { left, threshold } => format!(
+                "it would leave {left} columns, more than --wide-column-threshold ({threshold})"
+            ),
+        }
+    }
 }
 
 /// The aspects and the alternatives of the grid `suffixes` of `keys`: a suffix filled together with the most filled

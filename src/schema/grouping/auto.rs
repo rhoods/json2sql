@@ -29,7 +29,8 @@
 //! - fn `grid_decisions` — la grille de chaque table éligible et ses signaux : une seule décision pour l'import et `--suggest`, tables dépivotées comprises (#152, #249).
 //! - fn `keys_read` — les clés où chercher la grille d'une table : toutes pour une table coupée par fréquence, les siennes pour une table dépivotée réduite au plancher (#249).
 //! - fn `grid_candidates` — les tables éligibles dont la grille est décidée, sans celles qu'une config a déjà découpées.
-//! - fn `rest_fits` — vrai si les colonnes que laisse la grille ne font pas une table large : l'identité d'une grille n'est plus coupée.
+//! - fn `refusal` — pourquoi une grille que l'échantillon confirme ne s'applique pas : option coupée, forme décidée ailleurs, ou table large (#269).
+//! - fn `wide_rest` — le refus d'une grille dont les colonnes restantes feraient une table large : l'identité d'une grille n'est plus coupée.
 //! - fn `toml_grid_tables` — tables dont le TOML décide déjà la forme : `suffix_columns`, `prefix_columns`, `strategy` ou ses propres `column_groups`.
 //! - fn `apply_auto_groups` — groupes automatiques des tables voulues, proposés sur la vue au plancher et appliqués avant le split (#238).
 //! - fn `group_proposals` — propositions des groupes automatiques sur la vue au plancher, avec l'échantillon de la Pass 1 : la même règle pour l'import et pour `--suggest` (#152).
@@ -44,7 +45,7 @@ use super::numbered::numbered_unpivots;
 use super::proposal::data_status;
 use super::proposal::{DataSignals, DataStatus, Status, TableProposal};
 use super::sample::StoredSample;
-use super::suffixes::CheckedGrid;
+use super::suffixes::{CheckedGrid, GridRefusal};
 use super::suggest::{data_columns_by_name, eligible, proposal_for, suffix_grid};
 use crate::error::Result;
 use crate::schema::column_groups::apply_column_groups;
@@ -384,7 +385,7 @@ pub type GridDecisions = HashMap<String, (CheckedGrid, DataStatus)>;
 /// the table of the group view, or the cut of a table the split unpivots (#249); without either (an older snapshot), on
 /// the pre-split table from its names alone. `applies` when `grids`, the table is still `Columns`, the TOML does not
 /// decide it, the sample confirms the grid ([`CheckedGrid::confirm_repeated`]) and what the grid leaves fits as
-/// columns ([`rest_fits`]).
+/// columns ([`wide_rest`]). A grid the sample confirms but that does not apply carries why (`refused`, #269).
 pub fn grid_decisions(
     schemas: &[TableSchema],
     stats: &[ColumnStats],
@@ -412,10 +413,12 @@ pub fn grid_decisions(
             let keys = observed.get(pre.name.as_str());
             let read = keys.map(|keys| keys_read(table, keys));
             let mut grid = suffix_grid(table, read.as_deref(), data.as_ref().ok());
-            grid.applies &= grids
-                && matches!(pre.inferred_strategy, InferredStrategy::Columns)
-                && !owned.contains(&pre.name)
-                && keys.is_some_and(|keys| rest_fits(pre, &grid, keys, registry));
+            // the confirmation of the sample stays apart from the refusal: --suggest and the IHM say which (#269)
+            let confirmed = grid.applies && keys.is_some();
+            grid.refused = keys.filter(|_| confirmed).and_then(|keys| {
+                refusal(pre, &grid, keys, registry, grids, owned.contains(&pre.name))
+            });
+            grid.applies = confirmed && grid.refused.is_none();
             Some((pre.name.clone(), (grid, seen)))
         })
         .collect()
@@ -455,22 +458,42 @@ fn grid_candidates(schemas: &[TableSchema]) -> impl Iterator<Item = &TableSchema
     })
 }
 
-/// The data columns `grid` leaves in `table` make no wide table (`registry.wide_column_threshold`, 0: no limit): the
-/// identity of a grid is never split again, so they would all stay columns, rare or not. Failing that, the table gets
-/// its groups and the split, as without the grid. shortcut: a second companion of the identity would let the split
-/// cut what is left; add one if large grids beside many rare keys come up.
-fn rest_fits(
+/// Why the grid of `pre` that the sample confirms does not apply: `--no-suffix-unpivots` (`grids` false), its shape
+/// decided elsewhere (`owned` by the TOML, or not `Columns`), or what it leaves makes a wide table. `None`: it applies.
+fn refusal(
+    pre: &TableSchema,
+    grid: &CheckedGrid,
+    keys: &ObservedKeys,
+    registry: &RegistryConfig,
+    grids: bool,
+    owned: bool,
+) -> Option<GridRefusal> {
+    if !grids {
+        Some(GridRefusal::Off)
+    } else if owned || !matches!(pre.inferred_strategy, InferredStrategy::Columns) {
+        Some(GridRefusal::Decided)
+    } else {
+        wide_rest(pre, grid, keys, registry)
+    }
+}
+
+/// The refusal of `grid` when the data columns it leaves in `table` make a wide table (more than
+/// `registry.wide_column_threshold`, 0: no limit): the identity of a grid is never split again, so they would all stay
+/// columns, rare or not. The table then gets its groups and the split, as without the grid. shortcut: a second
+/// companion of the identity would let the split cut what is left; add one if large grids beside many rare keys come up.
+fn wide_rest(
     table: &TableSchema,
     grid: &CheckedGrid,
     keys: &ObservedKeys,
     registry: &RegistryConfig,
-) -> bool {
+) -> Option<GridRefusal> {
     let (_, grid_keys) = build_suffix_schema_from_list(&grid.aspects, GridSide::Suffix, keys);
-    let rest = table
+    let left = table
         .data_columns()
         .filter(|c| !grid_keys.contains(&c.original_name))
         .count();
-    registry.wide_column_threshold == 0 || rest <= registry.wide_column_threshold
+    let threshold = registry.wide_column_threshold;
+    (threshold != 0 && left > threshold).then_some(GridRefusal::WideRest { left, threshold })
 }
 
 /// The tables whose TOML section already decides their shape: a grid of its own (`suffix_columns`, `prefix_columns`),
