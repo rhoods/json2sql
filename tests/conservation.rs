@@ -10,22 +10,7 @@ use std::path::Path;
 use common::conservation::{covered_values, db_bag, input_bag, verdict, Known};
 use json2sql::pipeline::{final_schemas, run_pipeline};
 
-const KNOWN: &[Known] = &[
-    Known {
-        input: "keyed_pivot_pure_container.jsonl",
-        lost: 6,
-        extra: 0,
-        null_keys: 0,
-        issue: "#276",
-    },
-    Known {
-        input: "sibling_pure_diluter.jsonl",
-        lost: 3,
-        extra: 0,
-        null_keys: 0,
-        issue: "#277",
-    },
-];
+const KNOWN: &[Known] = &[];
 
 #[tokio::test]
 // Pure counting logic: the OS-dependent parts (files, PostgreSQL) are already covered on all three by the other

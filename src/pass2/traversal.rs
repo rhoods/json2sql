@@ -356,6 +356,14 @@ pub(super) fn dispatch_child_routes<S: RowSink>(
     child_obj: &serde_json::Map<String, Value>,
     row_id: Uuid,
 ) -> Result<()> {
+    // A sub-object with no route has no table (a key under a single sibling, #276): reported, as on any table.
+    for (sub_key, sub_value) in child_obj {
+        if (sub_value.is_object() || sub_value.is_array())
+            && !schema.child_routes.contains_key(sub_key)
+        {
+            record_missing_table(path_map, anomalies, schema, sub_key, row_id, sub_value)?;
+        }
+    }
     for (sub_key, child_table_name) in &schema.child_routes {
         let Some(sub_value) = child_obj.get(sub_key) else {
             continue;
@@ -2526,6 +2534,33 @@ mod tests {
         assert_eq!(
             anomalies.records,
             vec![("root".to_string(), "sizes".to_string())]
+        );
+    }
+
+    /// A sub-object of a merged row with no route is reported, not dropped (#276, #277): a key under a single sibling
+    /// (`NC_001` under `gcf_001` only) has no table of its own.
+    #[test]
+    fn a_sub_object_without_a_route_leaves_an_anomaly() {
+        let parent = TableSchema::new("root".to_string(), vec!["root".to_string()], 0);
+        let mut sinks = make_sinks(&[]);
+        let mut anomalies = CountingAnomaly::default();
+        let obj: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_str(r#"{"NC_001": {"is_circular": false}, "x": 1, "empty": {}}"#)
+                .unwrap();
+
+        super::dispatch_child_routes(
+            &HashMap::new(),
+            &mut sinks,
+            &mut anomalies,
+            &parent,
+            &obj,
+            dummy_parent_id(),
+        )
+        .unwrap();
+
+        assert_eq!(
+            anomalies.records,
+            vec![("root".to_string(), "NC_001".to_string())]
         );
     }
 
