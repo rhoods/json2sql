@@ -245,7 +245,9 @@ Les overrides TOML, appliqués entre les deux temps, passent aussi par `exclude_
   ne change pas les regroupements. `make_pivot_preamble` écrit encore la colonne parente à la main, sans l'assertion
   de `ColumnSchema::parent_fk`.
 - **Rattacher une table à un autre parent passe par `reparent`** (#183). La cascade rattache sans fusion trois genres
-  de table : le seul co-sibling d'un groupe (`handle_single_co_sibling`), le petit-enfant présent sous une seule des
+  de table : le seul co-sibling d'un groupe (`handle_single_co_sibling` ; dès la vague 0, une clé présente sous une
+  seule table absorbée, comme `no` sous `front` seulement sur OFF, fait un groupe d'un, sinon elle n'a ni table ni
+  route, #276), le petit-enfant présent sous une seule des
   tables fusionnées (`cascade_grandchildren_to_next_wave`) et l'enfant unique d'un sous-pivot
   (`collect_pivot_co_siblings`). `reparent` change `parent_table` et refait la colonne parente avec
   `ColumnSchema::parent_fk`. Écrire `parent_table` à la main garde `j2s_{ancien parent}_id` : le DDL et la Pass 2

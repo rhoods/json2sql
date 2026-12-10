@@ -587,7 +587,8 @@ fn test_cascade_wave1_child_route_target_survives_keyed_pivot_parent() {
 // Fixture : uploaded.{1,2,3} data-bearing (x, y) + uploaded.4 pure container
 // avec 1 seul enfant (inner → non-significant). Sans fix : Jaccard = 0 car 4
 // est pur → pas de collapse. Avec fix : Jaccard calculé sur data_bearing
-// uniquement → 1.0 → collapse de tous (1, 2, 3, 4).
+// uniquement → 1.0 → collapse de tous (1, 2, 3, 4). `inner`, présent sous le
+// seul sibling 4, garde sa table, routée depuis root_uploaded (#277).
 // ---------------------------------------------------------------------------
 #[test]
 fn test_sibling_pure_diluter_absorbed() {
@@ -625,10 +626,11 @@ fn test_sibling_pure_diluter_absorbed() {
         "y manquant dans root_uploaded; cols: {cols:?}"
     );
 
-    // Tous les enfants (1, 2, 3, 4) doivent être absorbés.
-    assert!(
-        !names.iter().any(|n| n.starts_with("root_uploaded_")),
-        "root_uploaded_N doivent être absorbés; schemas: {names:?}"
+    // Les enfants (1, 2, 3, 4) sont absorbés ; `inner` n'est que sous 4 : sa table reste, routée (#277).
+    assert_eq!(names, ["root", "root_uploaded", "root_uploaded_4_inner"]);
+    assert_eq!(
+        uploaded.child_routes.get("inner").map(String::as_str),
+        Some("root_uploaded_4_inner")
     );
 }
 

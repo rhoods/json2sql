@@ -889,19 +889,20 @@ async fn test_keyed_pivot_strategy() {
 // ---------------------------------------------------------------------------
 // SiblingMerge pure container — siblings dont les enfants sont eux-mêmes des
 // objets (pas de scalaires directs). L'union est vide ; chaque NC_xxx n'est que
-// sous un génome, il n'a pas de table : une anomalie par ligne le signale (#276).
+// sous un génome : routé depuis graph_genomes, il rejoint la fusion des autres
+// dans graph_genomes_key (clé = NC_xxx, is_circular), #276.
 //
 // Fixture : 2 enregistrements "graph", chacun avec un objet `genomes`
 // contenant 3 clés génome (gcf_001/002/003) qui valent chacune un objet
 // contig {NC_xxx: {is_circular: bool}} — pure containers.
 //
 // Assertions Pass 1 :
-//   - 2 schemas (graph + graph_genomes), gcf_* et NC_* absorbés
+//   - 3 schemas (graph, graph_genomes, graph_genomes_key), gcf_* et NC_* absorbés
 //   - graph_genomes a SiblingMerge, union_cols vide
 //
 // Assertions Pass 2 :
 //   - 6 lignes dans graph_genomes (2 records × 3 génomes)
-//   - 6 anomalies, une par NC_xxx (graph_genomes, champ NC_xxx)
+//   - 6 lignes dans graph_genomes_key, aucune anomalie
 // ---------------------------------------------------------------------------
 #[tokio::test]
 async fn test_keyed_pivot_pure_container() {
@@ -909,12 +910,9 @@ async fn test_keyed_pivot_pure_container() {
         let path = common::fixture("keyed_pivot_pure_container.jsonl");
         let p1 = pass1::runner::run(&path, &common::pass1_config("graph"), None).unwrap();
 
-        // gcf_* et NC_* absorbés → exactement 2 schemas
-        assert_eq!(
-            p1.schemas.len(),
-            2,
-            "2 schemas attendus (graph + graph_genomes)"
-        );
+        // gcf_* et NC_* absorbés ; les NC_* fusionnés dans graph_genomes_key (#276)
+        let names: Vec<&str> = p1.schemas.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["graph", "graph_genomes", "graph_genomes_key"]);
         assert!(
             p1.schemas.iter().any(|s| s.name == "graph"),
             "table graph manquante"
@@ -964,11 +962,8 @@ async fn test_keyed_pivot_pure_container() {
 
         assert_eq!(*p2.rows_per_table.get("graph").unwrap(), 2);
         assert_eq!(*p2.rows_per_table.get("graph_genomes").unwrap(), 6);
-        assert_eq!(
-            p2.anomaly_collector.total_anomalies(),
-            6,
-            "un NC_xxx sans table est signalé (#276)"
-        );
+        assert_eq!(*p2.rows_per_table.get("graph_genomes_key").unwrap(), 6);
+        assert_eq!(p2.anomaly_collector.total_anomalies(), 0);
     })
     .await;
 }

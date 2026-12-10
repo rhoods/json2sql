@@ -83,8 +83,9 @@ fn key_column(name: &str) -> ColumnSchema {
     ColumnSchema::data(name, PgType::Text, true)
 }
 
-/// Groups of at least two tables sharing a JSON key under the `absorbed` tables: they become
-/// siblings of `parent_name` (the pivot table) for the next cascade wave.
+/// Groups of tables sharing a JSON key under the `absorbed` tables: they become siblings of `parent_name` (the pivot
+/// table) for the next cascade wave. A key under a single absorbed table is a group too: re-parented and routed
+/// (`handle_single_co_sibling`), else its values have no table (`NC_001` under `gcf_001` only, #276).
 fn co_sibling_groups(
     schemas: &[TableSchema],
     absorbed: &[usize],
@@ -94,7 +95,6 @@ fn co_sibling_groups(
 ) -> Vec<CoSiblingGroup> {
     cascade::collect_children_by_key(schemas, absorbed, obj_map, arr_map)
         .into_iter()
-        .filter(|(_, siblings, _)| siblings.len() >= 2)
         .map(
             |(json_key, sibling_indices, array_children)| CoSiblingGroup {
                 synthetic_parent_name: parent_name.to_string(),

@@ -227,7 +227,7 @@ Une table fusionnée peut être large : l'union des colonnes de ses sœurs. Le s
 
 ### Conteneurs purs
 
-Quand les tables sœurs sont elles-mêmes des conteneurs purs (ex. `genome → contig → is_circular`, où `contig` n'a pas de champ scalaire direct), l'union des colonnes est vide : la table fusionnée ne garde que la clé, et la structure imbriquée passe par les vagues suivantes de la cascade.
+Quand les tables sœurs sont elles-mêmes des conteneurs purs (ex. `genome → contig → is_circular`, où `contig` n'a pas de champ scalaire direct), l'union des colonnes est vide : la table fusionnée ne garde que la clé, et la structure imbriquée passe par les vagues suivantes de la cascade. Une clé imbriquée présente sous une seule sœur (`NC_001` sous `gcf_001` seulement) est rattachée à la table fusionnée par une route ; si plusieurs le sont, la vague 0 bis les fusionne à leur tour (`{table}_key` : `key = NC_001`, `is_circular`), #276.
 
 ### Types de clés détectés (`KeyShape`)
 
