@@ -250,6 +250,7 @@ Tests d'intégration end-to-end (Pass 1 + Pass 2 sur une vraie base PostgreSQL).
 | `integration_strategies.rs` | Tests des stratégies wide : AutoSplit, Unpivot, Jsonb, SuffixUnpivot, KeyedPivot |
 | `integration_overrides.rs` | Tests des surcharges TOML : types forcés, stratégies manuelles |
 | `integration_anomalies.rs` | Tests du pipeline d'anomalies : détection, rapport, max-anomaly-rate |
+| `conservation.rs` | Contrôle de conservation (#270) : chaque valeur des fixtures est en base ou couverte par une anomalie |
 | `common/` | Helpers partagés entre les fichiers de tests |
 | `fixtures/` | Fichiers JSON/NDJSON utilisés comme entrées de test |
 

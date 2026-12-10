@@ -59,7 +59,7 @@ use std::collections::{BTreeMap, HashMap};
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::anomaly::collector::AnomalyCollect;
+use crate::anomaly::collector::{content_values, AnomalyCollect};
 use crate::db::copy_sink::RowBuilder;
 use crate::db::copy_text::escape_copy_text;
 use crate::error::{J2sError, Result};
@@ -117,27 +117,28 @@ pub(super) fn push_coerced_as<A: AnomalyCollect>(
             value,
             actual_value,
             actual_type,
-        } => (Some(value), Some((actual_value, actual_type))),
+            lost,
+        } => (Some(value), Some((actual_value, actual_type, lost))),
         CoerceResult::Anomaly {
             actual_value,
             actual_type,
-        } => (None, Some((actual_value, actual_type))),
+        } => (None, Some((actual_value, actual_type, content_values(val)))),
     };
     match value {
         Some(s) => builder.push_value(&s),
         None => builder.push_null(),
     }
-    let Some((actual_value, actual_type)) = anomaly else {
+    let Some((actual_value, actual_type, lost)) = anomaly else {
         return Ok(());
     };
-    let (row_id, expected) = (row_id.to_string(), pg_type.as_sql());
-    anomalies.record(
+    anomalies.record_covering(
         table_name,
         column,
-        &row_id,
-        &expected,
+        &row_id.to_string(),
+        &pg_type.as_sql(),
         &actual_value,
         actual_type,
+        lost,
     )
 }
 
@@ -766,13 +767,14 @@ fn record_dropped_scalar(
     parent_id: Uuid,
     item: &Value,
 ) -> Result<()> {
-    anomalies.record(
+    anomalies.record_covering(
         table,
         column,
         &parent_id.to_string(),
         "object",
         &item.to_string(),
         json_type_name(item),
+        content_values(item),
     )
 }
 
@@ -810,13 +812,14 @@ pub(super) fn record_missing_table(
     {
         return Ok(());
     }
-    anomalies.record(
+    anomalies.record_covering(
         &parent.name,
         field,
         &parent_id.to_string(),
         "table",
         &value.to_string(),
         json_type_name(value),
+        content_values(value),
     )
 }
 

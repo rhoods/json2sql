@@ -13,7 +13,7 @@ Vue d'ensemble du pipeline `json2sql` et documentation détaillée de chaque mod
 
 ```
 src/
-├── main.rs              # point d'entrée CLI : parse les arguments, construit PipelineConfig
+├── main.rs              # point d'entrée CLI : parse les arguments, PipelineConfig::from_cli
 ├── pipeline.rs          # orchestration indépendante de clap (stdin → Pass 1 → overrides → Pass 2)
 ├── ipc.rs               # IPC IHM ↔ worker (socket Unix, Linux/macOS uniquement)
 ├── lib.rs               # déclaration des modules publics
@@ -34,7 +34,7 @@ src/
 
 ## `src/main.rs` et `src/pipeline.rs`
 
-`main.rs` parse les arguments CLI, gère la sous-commande `inspect`, puis construit un `PipelineConfig` (sans type `clap`) et appelle `pipeline::run_pipeline()`. Cette séparation permet aux tests et au worker IHM d'appeler le pipeline sans passer par la CLI.
+`main.rs` parse les arguments CLI, gère la sous-commande `inspect`, puis obtient un `PipelineConfig` (sans type `clap`) par `PipelineConfig::from_cli` et appelle `pipeline::run_pipeline()`. Cette séparation permet aux tests et au worker IHM d'appeler le pipeline sans passer par la CLI.
 
 Séquence de `run_pipeline()` :
 
@@ -95,7 +95,7 @@ Gestion des anomalies de type : valeurs qui ne peuvent pas être converties vers
 ### `collector.rs`
 
 - **`AnomalyExample`** : un exemple d'anomalie conservé en mémoire (row_id, valeur tronquée à 200 chars, type)
-- **`AnomalyCollector`** : accumulateur d'anomalies pendant la Pass 2. Consommation mémoire bornée : compteurs + max 5 exemples par `(table, colonne)`. Si `anomaly_dir` est fourni, chaque anomalie est streamée dans `<dir>/<AAAA-MM-JJ_HHMMSS>/<table>_anomalies.ndjson` (un sous-dossier par import, #71).
+- **`AnomalyCollector`** : accumulateur d'anomalies pendant la Pass 2. Consommation mémoire bornée : compteurs + max 5 exemples par `(table, colonne)`. Si `anomaly_dir` est fourni, chaque anomalie est streamée dans `<dir>/<AAAA-MM-JJ_HHMMSS>/<table>_anomalies.ndjson` (un sous-dossier par import, #71), avec `values`, le nombre de valeurs de l'entrée qu'elle représente (#270).
   - `record()` → `Result<()>` : fast-path quand les exemples sont cappés et qu'il n'y a pas de streaming fichier
   - Méthodes : `record()`, `inc_total()`, `summaries()`, `total_anomalies()` O(1), `finish()` (flush + idempotent), `written_paths()`, `overall_anomaly_rate()`
 - **`AnomalySummary`** : statistiques agrégées par `(table, colonne)` : count, total_rows, taux, jusqu'à 5 exemples
@@ -457,7 +457,8 @@ Tests d'intégration Rust qui testent des cas end-to-end sur une vraie base Post
 | `integration_schema.rs` | Inférence de schéma : tables, colonnes, types, normalisation |
 | `integration_strategies.rs` | Stratégies wide : AutoSplit, Unpivot, Jsonb, SuffixUnpivot, SiblingMerge |
 | `strategy_examples.rs` | DDL de `--dry-run` (sans base) des exemples de #200 : split, `sibling`, grilles de suffixes proposées par `--suggest` ou appliquées quand l'échantillon les confirme (#243) |
-| `corpus.rs` | Corpus de vrais JSON (#270 : OpenFoodFacts, OWID, GH Archive, préparés par `scripts/corpus.sh`) : DDL de `--dry-run` et lignes/anomalies par table après import, comparés à `tests/corpus/<jeu>.sql` et `.counts`. Ne tourne que si `J2S_CORPUS_DIR` est posée (job `integration-ubuntu` de la CI) ; `J2S_CORPUS_BLESS=1` réécrit les attendus |
+| `corpus.rs` | Corpus de vrais JSON (#270 : OpenFoodFacts, OWID, GH Archive, préparés par `scripts/corpus.sh`) : DDL de `--dry-run` et lignes/anomalies par table après import, comparés à `tests/corpus/<jeu>.sql` et `.counts`. Ne tourne que si `J2S_CORPUS_DIR` est posée (job `integration-ubuntu` de la CI) ; `J2S_CORPUS_BLESS=1` réécrit les attendus. Sur le même import, le contrôle de conservation de `conservation.rs` (écart connu de OFF : #278) |
+| `conservation.rs` | Contrôle de conservation (#270, méthode B) : chaque fixture `.jsonl` importée avec les réglages par défaut ; chaque valeur du fichier est en base ou couverte par une anomalie, rien n'est écrit en trop, aucune clé n'est `NULL` (`common/conservation.rs`). Les écarts connus sont listés avec leur issue |
 | `integration_overrides.rs` | Surcharges TOML : types forcés, stratégies manuelles |
 | `integration_anomalies.rs` | Pipeline d'anomalies : détection, rapport, max-anomaly-rate |
 | `common/` | Helpers partagés (connexion DB, setup/teardown de schéma) |

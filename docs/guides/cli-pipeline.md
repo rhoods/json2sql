@@ -25,7 +25,9 @@ symbols:
   - build_inspect_registry
   - run_suggest_groups
   - PipelineConfig
+  - PipelineConfig::from_cli
   - run_pipeline
+  - final_schemas
   - suggest_groups
   - finalized_schema
   - resolve_input
@@ -72,7 +74,7 @@ et la Pass 2 ont leurs propres fiches : [pass1.md](pass1.md), [pass2.md](pass2.m
 
 ## Rôle
 
-`Cli` (clap) lit les options ; `main` les recopie dans un `PipelineConfig`, qui ne connaît plus clap ;
+`Cli` (clap) lit les options ; `PipelineConfig::from_cli` les recopie dans un `PipelineConfig`, qui ne connaît plus clap ;
 `run_pipeline` (celui de `src/pipeline.rs`) enchaîne la Pass 1 ou un snapshot, les surcharges, le DDL, la Pass 2 et
 les rapports. La zone décide **de l'ordre des étapes et de ce qui sort où** ; elle n'infère ni n'insère rien elle-même.
 
@@ -80,7 +82,7 @@ les rapports. La zone décide **de l'ordre des étapes et de ce qui sort où** ;
 
 | Changement | Où | Le compilateur aide ? |
 |---|---|---|
-| Nouvelle option d'import | un champ de `Cli`, sa recopie dans `main`, un champ de `PipelineConfig`, l'étape qui le lit | **non** pour la recopie dans `main` (§ 3) ; oui ensuite, `PipelineConfig` est construit en littéral partout |
+| Nouvelle option d'import | un champ de `Cli`, sa recopie dans `PipelineConfig::from_cli`, un champ de `PipelineConfig`, l'étape qui le lit | **non** pour la recopie (§ 3) ; oui ensuite, `PipelineConfig` est construit en littéral partout |
 | Nouvelle option de la Pass 1 | en plus : `RegistryConfig` dans `run_pass1_workers`, puis la fiche [pass1.md](pass1.md) | oui pour `RegistryConfig` (littéral) |
 | Nouvelle option de la Pass 2 | en plus : `Pass2Config` dans `run_pass2`, et côté IHM `WorkerConfig::into_pass2_config` (voir [pass2.md](pass2.md)) | oui pour `Pass2Config` (littéral) |
 | Nouvelle étape sur le schéma (après la Pass 1, avant le DDL) | `post_process_schema`, à sa place dans l'ordre (§ 3) | non |
@@ -95,7 +97,7 @@ les rapports. La zone décide **de l'ordre des étapes et de ce qui sort où** ;
 ```text
 main (src/main.rs)
 ├─ Commands::Inspect → run_inspect (main.rs) → pass1::runner::run_inspect : Pass 1 sur N objets, sans stratégie
-└─ sans sous-commande : parse_disabled_strategies, Cli → PipelineConfig
+└─ sans sous-commande : Cli → PipelineConfig (PipelineConfig::from_cli, src/pipeline.rs)
    ├─ --suggest → run_suggest_groups → suggest_groups → finalized_schema (sans le split) → proposition (aucune base)
    └─ sinon → run_pipeline (src/pipeline.rs)
         ├─ finalized_schema
@@ -112,6 +114,10 @@ main (src/main.rs)
         └─ finalize_pass2 : report_pass2_results, write_report, contrôle de --max-anomaly-rate
 ```
 
+`final_schemas` rend le schéma final d'un import, celui de son DDL, sans base : le contrôle de conservation des
+tests (#270) y lit quelles colonnes reçoivent des clés JSON. Les tests construisent leur config comme la CLI avec
+`common::cli_config`, qui passe par `from_cli`.
+
 L'IHM n'emprunte pas ce chemin : elle lance la Pass 1 elle-même (`json2sql-ui/src/screens/analysis.rs`), applique le
 TOML du projet, les groupes automatiques et le split (`derive`, `json2sql-ui/src/state/mod.rs`, avec la même règle de
 groupes que la CLI : `split_with_groups`, #217), puis envoie les schémas finis au worker dans un `WorkerConfig` ; le `run_pipeline` du
@@ -120,10 +126,10 @@ worker (`json2sql-worker/src/pipeline.rs`, un autre que celui de `src/pipeline.r
 
 ## 3. Invariants et pièges
 
-- **Une option de `Cli` non recopiée dans `main` est acceptée et sans effet, en silence.** Les champs de `Cli` sont
+- **Une option de `Cli` non recopiée dans `PipelineConfig::from_cli` est acceptée et sans effet, en silence.** Les champs de `Cli` sont
   publics : le compilateur ne signale pas un champ jamais lu. C'est le cas aujourd'hui de `--batch-size` et
   `--transaction`, parsés puis ignorés (usage.md les marque « sans effet »). La suite, elle, est protégée :
-  `PipelineConfig` est construit en littéral dans `main`, dans les tests de `pipeline.rs` et dans les `tests/tc_*.rs`,
+  `PipelineConfig` est construit en littéral dans `from_cli`, dans les tests de `pipeline.rs` et dans les `tests/tc_*.rs`,
   qui cassent tous à l'ajout d'un champ.
 - **Deux chaînes, CLI et IHM.** Une option ajoutée à la CLI n'existe pas dans l'IHM : ni `PipelineConfig`, ni
   `post_process_schema`, ni les rapports de `finalize_pass2` n'y servent. Les défauts des seuils, eux, sont les mêmes
@@ -164,7 +170,7 @@ Les endroits prévus sont au § 1. Trois demandent des étapes que le compilateu
 
 - [ ] le champ dans `Cli`, avec son aide (`///`) et son défaut ; les exclusions entre options en `conflicts_with` /
   `requires` ;
-- [ ] sa recopie dans le littéral `PipelineConfig` de `main` (rien ne la force, § 3) ;
+- [ ] sa recopie dans le littéral de `PipelineConfig::from_cli` (rien ne la force, § 3) ;
 - [ ] l'étape qui la lit, et `RegistryConfig` ou `Pass2Config` si elle descend dans une passe ;
 - [ ] une ligne `` | `--option` | défaut | description | `` dans le bon tableau de usage.md (le test
   `cli_options_documented` le vérifie) ;
@@ -177,7 +183,7 @@ passe par `finalized_schema` (mêmes Pass 1, snapshot et surcharges que l'import
 résultat sur stdout ou dans le fichier, la progression sur stderr.
 
 **Nouvelle stratégie désactivable.** Chacune a son option `--no-…` (#267) : `StrategyName::switch` en donne le nom,
-l'option booléenne est dans `cli.rs` et `main.rs` la traduit en `disabled_strategies` ; sa ligne de usage.md et la
+l'option booléenne est dans `cli.rs` et `PipelineConfig::from_cli` la traduit en `disabled_strategies` ; sa ligne de usage.md et la
 colonne « Désactivable » de la fiche des stratégies sont vérifiées par `tests/guides_consistency.rs`. Le reste est dans
 [ajouter-une-strategie.md](ajouter-une-strategie.md).
 

@@ -53,11 +53,12 @@ pub enum CoerceResult {
         actual_type: &'static str,
     },
     /// PG array written with at least one element replaced by `NULL`. Carries the literal and the
-    /// first faulty element: the caller records one anomaly for the whole cell (#84).
+    /// first faulty element: the caller records one anomaly for the whole cell (#84), covering `lost` values (#270).
     OkWithAnomaly {
         value: CopyEscaped,
         actual_value: String,
         actual_type: &'static str,
+        lost: usize,
     },
 }
 
@@ -184,6 +185,7 @@ fn coerce_numeric_string(s: &str, pg_type: &PgType, scale: &NumericScale) -> Coe
 fn coerce_pg_array(arr: &[Value], elem_type: &PgType) -> CoerceResult {
     let mut parts = Vec::with_capacity(arr.len());
     let mut first_bad: Option<(String, &'static str)> = None;
+    let mut lost = 0;
     for item in arr {
         if matches!(item, Value::Null) {
             parts.push("NULL".to_string());
@@ -194,6 +196,7 @@ fn coerce_pg_array(arr: &[Value], elem_type: &PgType) -> CoerceResult {
             Err(bad) => {
                 parts.push("NULL".to_string());
                 first_bad.get_or_insert(bad);
+                lost += crate::anomaly::collector::content_values(item);
             }
         }
     }
@@ -209,6 +212,7 @@ fn coerce_pg_array(arr: &[Value], elem_type: &PgType) -> CoerceResult {
             value: escaped,
             actual_value,
             actual_type,
+            lost,
         },
     }
 }
@@ -746,11 +750,13 @@ mod tests {
             value,
             actual_value,
             actual_type,
+            lost,
         } = result
         else {
             panic!("expected OkWithAnomaly");
         };
         assert_eq!(value.as_str(), r#"{NULL,"normal"}"#);
+        assert_eq!(lost, 1, "one value replaced by NULL (#270)");
         assert_eq!(actual_type, "string_contains_null_byte");
         assert!(
             actual_value.contains("hello"),
@@ -906,6 +912,17 @@ mod tests {
 
     // ── issue #84 : un élément non convertible → NULL dans le tableau + UNE anomalie par cellule ──
 
+    /// The single anomaly of a cell stands for every element it replaced by `NULL`, not only the first (#270).
+    #[test]
+    fn test_pg_array_anomaly_counts_every_lost_element() {
+        let arr = serde_json::json!([1, "x", 2, "y", "z"]);
+        let CoerceResult::OkWithAnomaly { lost, .. } = coerce(&arr, &array_of(PgType::Integer))
+        else {
+            panic!("expected OkWithAnomaly");
+        };
+        assert_eq!(lost, 3);
+    }
+
     fn array_of(elem: PgType) -> PgType {
         PgType::Array(Box::new(elem))
     }
@@ -917,6 +934,7 @@ mod tests {
                 value,
                 actual_value,
                 actual_type,
+                ..
             } => (value.as_str().to_owned(), actual_value, actual_type),
             _ => panic!("expected OkWithAnomaly"),
         }

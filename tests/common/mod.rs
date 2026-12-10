@@ -13,6 +13,17 @@
 //! avec une connexion fraîche, puis resume le panic pour que le test soit marqué FAILED.
 #![allow(clippy::disallowed_methods)]
 
+#[allow(dead_code)]
+pub mod conservation;
+
+/// La config d'import de la CLI pour `args` (réglages par défaut sinon), comme `main` la construit.
+#[allow(dead_code)]
+pub fn cli_config(args: &[&str]) -> json2sql::pipeline::PipelineConfig {
+    use clap::Parser;
+    let argv = std::iter::once("json2sql").chain(args.iter().copied());
+    json2sql::pipeline::PipelineConfig::from_cli(json2sql::cli::Cli::try_parse_from(argv).unwrap())
+}
+
 use std::future::Future;
 use std::path::PathBuf;
 
@@ -72,6 +83,7 @@ pub fn unique_schema() -> String {
     format!("j2s_test_{}", &id[20..32])
 }
 
+#[allow(dead_code)]
 pub async fn row_count(client: &tokio_postgres::Client, schema: &str, table: &str) -> i64 {
     let sql = format!("SELECT COUNT(*) FROM \"{schema}\".\"{table}\"");
     let row = client.query_one(&sql, &[]).await.unwrap();

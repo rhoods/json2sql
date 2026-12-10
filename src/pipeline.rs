@@ -7,6 +7,8 @@
 //! Fonctions :
 //! - struct `PipelineConfig` — tous les paramètres résolus d'un import complet json2sql.
 //! - fn `run_pipeline` — enchaîne stdin → Pass 1 → overrides → dry-run ou vérifications d'avant DDL → DB → Pass 2 → rapport.
+//! - fn `PipelineConfig::from_cli` — la config d'un import tirée des options de la ligne de commande.
+//! - fn `final_schemas` — le schéma final d'un import (celui du DDL), sans base : pour les tests de conservation (#270).
 //!
 //! Pass 2 :
 //! - fn `pass2_config` — la config de Pass 2 tirée de la ligne de commande et du format détecté en Pass 1.
@@ -166,6 +168,61 @@ pub async fn run_pipeline(mut cfg: PipelineConfig) -> Result<()> {
             .await?;
     let pass2 = run_pass2(&input_path, &pass1, &client, db_url, &pass2_cfg).await?;
     finalize_pass2(&pass2, &cfg)
+}
+
+impl PipelineConfig {
+    /// The config of an import from the command-line options (`main` and the tests that run the CLI's import).
+    #[must_use]
+    #[allow(clippy::too_many_lines)] // one line per option
+    pub fn from_cli(cli: crate::cli::Cli) -> Self {
+        let disabled_strategies: HashSet<_> = if cli.no_sibling_merge {
+            [StrategyName::Sibling].into()
+        } else {
+            HashSet::new()
+        };
+        let root_table = cli.root_table_name();
+        Self {
+            input: cli.input,
+            root_table,
+            db_url: cli.db_url,
+            pg_schema: cli.schema,
+            drop_existing: cli.drop_existing,
+            dry_run: cli.dry_run,
+            text_threshold: cli.text_threshold,
+            depth_limit: cli.depth_limit,
+            wide_column_threshold: cli.wide_column_threshold,
+            sibling_threshold: cli.sibling_threshold,
+            sibling_jaccard: cli.sibling_jaccard,
+            stable_threshold: cli.stable_threshold,
+            group_floor: cli.group_floor,
+            num_workers: cli.workers,
+            disabled_strategies,
+            parallel: cli.parallel,
+            anomaly_dir: cli.anomaly_dir,
+            limit: cli.limit,
+            anomaly_format: cli.anomaly_format,
+            anomaly_output: cli.anomaly_output,
+            max_anomaly_rate: cli.max_anomaly_rate,
+            schema_config: cli.schema_config,
+            schema_output: cli.schema_output,
+            schema_input: cli.schema_input,
+            schema_report: cli.schema_report,
+            schema_report_output: cli.schema_report_output,
+            skip_constraints: cli.no_constraints,
+            tune_wal: cli.tune_wal,
+            group_columns: !cli.no_group_columns,
+            suffix_unpivots: !cli.no_suffix_unpivots,
+            numbered_unpivots: !cli.no_numbered_unpivots,
+        }
+    }
+}
+
+/// The final schema of an import, the one its DDL creates, without touching a database: the tests that check every
+/// value of the input lands somewhere (#270) read which columns hold JSON keys from it.
+#[allow(dead_code)] // the binary compiles this module too: only the tests of tests/ call it
+pub fn final_schemas(mut cfg: PipelineConfig) -> Result<Vec<TableSchema>> {
+    let (_stdin_temp, _input_path, pass1) = finalized_schema(&mut cfg, true)?;
+    Ok(pass1.schemas)
 }
 
 /// Propose a split of every wide table instead of importing (`--suggest`, #78): the same Pass 1 (or

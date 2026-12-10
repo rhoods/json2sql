@@ -68,6 +68,9 @@ symbols:
   - infer_string_type
   - to_utc
   - AnomalyCollect
+  - AnomalyCollector::record_covering
+  - record_dropped_scalar
+  - content_values
   - AnomalyProxy
   - AnomalyCollector
   - Pass2Config
@@ -213,6 +216,13 @@ se partager, et les PK/FK ne sont posées qu'à la fin.
   est donc écrite en heure UTC (`to_utc`, #194), dans une colonne comme dans un tableau ; `Z`, une heure sans fuseau
   et une date restent telles qu'écrites. Une colonne qui mêle heures sans fuseau et heures avec décalage mêle ainsi
   des heures écrites et des heures UTC. Une colonne DATE garde le jour écrit, décalage compris. Chaque ligne compte aussi dans le total de sa table (`inc_total`), dénominateur du taux d'anomalies.
+- **Une anomalie dit combien de valeurs de l'entrée elle représente** (#270) : le champ `values` de sa ligne
+  NDJSON, passé par `AnomalyCollector::record_covering` et compté par `content_values` (feuilles qui ont un contenu, une par élément de
+  tableau). 1 pour un scalaire, toutes les valeurs d'un objet ou d'un tableau jeté (`record_missing_table`,
+  `record_dropped_scalar`, blob JSONB à octet nul), chaque élément qu'un tableau PostgreSQL a remplacé par `NULL`
+  (`CoerceResult::OkWithAnomaly::lost`). Le contrôle de conservation des tests (`tests/conservation.rs`) vérifie que
+  les valeurs perdues sont exactement celles que les anomalies couvrent : une nouvelle anomalie doit passer le bon
+  compte, ou ce test échoue.
 - **Un blob `jsonb` ne contient jamais d'octet nul** (#192). Dans le JSON, l'octet nul s'écrit `\u0000`, que le type
   `jsonb` refuse : le `COPY` échouerait, et tout l'import avec. `push_jsonb_col` (colonne `JSONB`, table enfant en
   `Jsonb`) et `write_root_jsonb` (racine en `Jsonb`) cherchent donc l'octet nul dans les chaînes et les clés de la

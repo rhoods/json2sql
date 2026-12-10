@@ -48,7 +48,7 @@ use std::collections::HashMap;
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::anomaly::collector::AnomalyCollect;
+use crate::anomaly::collector::{content_values, AnomalyCollect};
 use crate::db::copy_sink::RowBuilder;
 use crate::db::copy_text::CopyEscaped;
 use crate::error::Result;
@@ -354,13 +354,14 @@ pub(super) fn push_jsonb_col<A: AnomalyCollect>(
     let json = serde_json::to_string(json_val).unwrap_or_default();
     if contains_null_byte(json_val) {
         builder.push_null();
-        return anomalies.record(
+        return anomalies.record_covering(
             table,
             column,
             &row_id.to_string(),
             "JSONB",
             &json,
             "string_contains_null_byte",
+            content_values(json_val),
         );
     }
     push_text(builder, &json);
@@ -385,13 +386,16 @@ fn write_root_jsonb<S: RowSink, A: AnomalyCollect>(
         .any(|(k, v)| k.contains('\0') || contains_null_byte(v))
     {
         builder.push_null();
-        ctx.anomalies.record(
+        // shortcut: counts the whole object, though its child fields still reach their tables; upgrade when a root
+        // `Jsonb` table stops writing its children twice (blob and tables, #279).
+        ctx.anomalies.record_covering(
             &schema.name,
             "data",
             &row_id.to_string(),
             "JSONB",
             &json,
             "string_contains_null_byte",
+            obj.values().map(content_values).sum(),
         )?;
     } else {
         push_text(&mut builder, &json);
