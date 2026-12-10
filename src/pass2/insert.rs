@@ -61,8 +61,8 @@ use crate::schema::PATH_SEP;
 use super::traversal::{
     insert_array, insert_jsonb_object, insert_pivot_object, insert_sibling_merge_object,
     insert_suffix_unpivot_object, keeps_scalars_in_array_column, push_coerced, push_coerced_as,
-    push_text, record_missing_table, route_multi_collapse_children, write_keyed_route_row,
-    write_row,
+    push_key, push_text, record_missing_table, route_multi_collapse_children,
+    write_keyed_route_row, write_row,
 };
 
 /// Mutable context for the recursive insert pass.
@@ -483,7 +483,7 @@ fn write_wide_row<S: RowSink, A: AnomalyCollect>(
     let mut wb = RowBuilder::new();
     wb.push_uuid(wide_id);
     wb.push_uuid(row_id);
-    push_text(&mut wb, key);
+    push_key(&mut wb, key);
     match value_type {
         Some(pg_type) => {
             push_coerced_as(

@@ -13,6 +13,7 @@
 //! - fn `push_coerced` — coerce et écrit une valeur de colonne (avec anomalie si besoin).
 //! - fn `push_coerced_as` — idem pour une colonne donnée par son nom et son type.
 //! - fn `push_text` — écrit un texte échappé pour COPY (`NULL` s'il contient un octet nul).
+//! - fn `push_key` — écrit une clé JSON (colonne `key`, `name`, clé sibling) sans ses octets nuls (#270).
 //! - fn `write_row` — compte une ligne et l'écrit dans le sink de sa table ; sink absent → erreur (#167).
 //!
 //! Unpivot :
@@ -152,6 +153,16 @@ pub(super) fn push_text(builder: &mut RowBuilder, text: &str) {
     }
 }
 
+/// Push a JSON key (the `key` of an unpivot or a `_wide` table, the `name` of a suffix grid, a sibling key) without its
+/// null bytes: PostgreSQL cannot store them, and the rest of the name is the key (#270). A value keeps `push_text`.
+pub(super) fn push_key(builder: &mut RowBuilder, key: &str) {
+    if key.contains('\0') {
+        push_text(builder, &key.replace('\0', ""));
+    } else {
+        push_text(builder, key);
+    }
+}
+
 /// Count one row for `table`, then write it to the table's sink. Every table of the schema has a sink, so a missing
 /// one is a routing bug: an error rather than a row counted and lost (#167).
 pub(super) fn write_row<S: RowSink>(
@@ -187,7 +198,7 @@ pub(super) fn insert_pivot_object<S: RowSink>(
             if col.is_generated {
                 push_generated_col_insert(&mut builder, col, child_id, Some(parent_id), order);
             } else if col.original_name == "key" {
-                push_text(&mut builder, key);
+                push_key(&mut builder, key);
             } else {
                 push_coerced(&mut builder, anomalies, &schema.name, col, child_id, val)?;
             }
@@ -289,7 +300,7 @@ fn write_suffix_unpivot_row<S: RowSink>(
             continue;
         }
         if col.original_name == "name" {
-            push_text(&mut builder, base);
+            push_key(&mut builder, base);
             continue;
         }
         // The bare base key (no suffix) fills the `value` column.
@@ -449,7 +460,7 @@ fn write_keyed_pivot_columns<A: AnomalyCollect>(
             continue;
         }
         if col.original_name == ctx.key_col_name {
-            push_text(builder, ctx.key);
+            push_key(builder, ctx.key);
             continue;
         }
         let json_val = ctx
@@ -1173,7 +1184,9 @@ mod tests {
     }
 
     #[test]
-    fn pivot_null_byte_in_key_pushes_null_for_key() {
+    /// A JSON key is written without its null byte (#270): PostgreSQL cannot store the byte, the rest of the name
+    /// is kept, no anomaly (nothing of the value is lost).
+    fn pivot_null_byte_in_key_is_written_without_it() {
         let schema = make_pivot_schema("attrs", "root");
         let mut sinks = make_sinks(&["attrs"]);
         let mut anomalies = CountingAnomaly::default();
@@ -1196,7 +1209,7 @@ mod tests {
         let rows = &sinks["attrs"].0;
         assert_eq!(rows.len(), 1);
         let fields = parse_fields(&rows[0]);
-        assert_eq!(fields[2], r"\N", "null byte in key → \\N for key field");
+        assert_eq!(fields[2], "key", "the key without its null byte");
         assert!(
             anomalies.records.is_empty(),
             "null byte in key is not a type anomaly"

@@ -32,14 +32,6 @@ const KNOWN: &[Known] = &[
         null_keys: 0,
         issue: "#279",
     },
-    // Une clé JSON à octet nul : PostgreSQL ne peut pas l'écrire, la colonne `key` reçoit NULL, sans anomalie.
-    Known {
-        input: "sibling_key_null_byte.jsonl",
-        lost: 0,
-        extra: 0,
-        null_keys: 1,
-        issue: "#270",
-    },
 ];
 
 #[tokio::test]

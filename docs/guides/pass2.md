@@ -68,6 +68,8 @@ symbols:
   - infer_string_type
   - to_utc
   - AnomalyCollect
+  - push_key
+  - push_text
   - AnomalyCollector::record_covering
   - record_dropped_scalar
   - content_values
@@ -231,6 +233,10 @@ se partager, et les PK/FK ne sont posées qu'à la fin.
   en `Jsonb`, c'est tout l'enregistrement : le rapport n'en garde que 200 caractères. Une nouvelle écriture de JSON
   vers une colonne `jsonb` doit faire le même test, sur la valeur et pas sur le JSON écrit : une chaîne qui contient
   le texte `\u0000` devient `\\u0000` dans le JSON, où une recherche de `\u0000` la prendrait à tort pour un octet nul.
+- **Une clé JSON écrite en colonne perd ses octets nuls** (#270). La colonne « key » d'un unpivot ou d'un compagnon
+  `_wide`, `name` d'une grille de suffixes et la clé d'une fusion sibling passent par `push_key`, qui retire l'octet
+  et garde le reste du nom (`"d\u0000e"` → `de`), sans anomalie : aucune valeur ne se perd. Avant, la clé valait
+  `NULL`, en silence. Une valeur, elle, passe par `push_text` : un octet nul y donne `NULL` et une anomalie.
 - **La stratégie lue est `TableSchema::effective_strategy`**, pas `inferred_strategy` (voir la fiche des stratégies).
 - **Deux points d'entrée.** La CLI (`run_pass2`) et le worker de l'IHM (`run_pipeline` de `json2sql-worker`) appellent
   tous deux `run_interruptible`, chacun après son propre DDL, lui-même précédé de `check_before_ddl` (table racine
