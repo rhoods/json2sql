@@ -43,6 +43,9 @@ const KNOWN: &[Known] = &[
 ];
 
 #[tokio::test]
+// Pure counting logic: the OS-dependent parts (files, PostgreSQL) are already covered on all three by the other
+// integration tests; ~2 min saved on the Windows and macOS jobs.
+#[cfg_attr(not(target_os = "linux"), ignore = "Linux only: OS-independent logic")]
 async fn every_value_of_the_fixtures_lands_or_has_an_anomaly() {
     if common::db_url().is_none() {
         eprintln!("[SKIP] conservation : TEST_DATABASE_URL non posée");
