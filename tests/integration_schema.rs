@@ -635,6 +635,66 @@ fn test_sibling_pure_diluter_absorbed() {
 }
 
 // ---------------------------------------------------------------------------
+// Post-pass keyed-pivot par forme : les langues partagées (fr, en, de) sous
+// front/nutri/pack fusionnent dans root_sel_key ; `zz`, présent sous nutri
+// seul et d'une autre forme (q, r), garde sa table au lieu d'empêcher la
+// fusion des autres.
+// ---------------------------------------------------------------------------
+#[test]
+fn test_keyed_post_pass_leaves_an_odd_key_apart() {
+    let path = common::fixture("keyed_pivot_odd_key.jsonl");
+    let p1 = pass1::runner::run(&path, &common::pass1_config("root"), None).unwrap();
+    let names: Vec<&str> = p1.schemas.iter().map(|s| s.name.as_str()).collect();
+
+    let sel = p1.schemas.iter().find(|s| s.name == "root_sel").unwrap();
+    let route = |key: &str| sel.child_routes.get(key).map(String::as_str);
+    for lang in ["fr", "en", "de"] {
+        assert_eq!(
+            route(lang),
+            Some("root_sel_key"),
+            "{lang}; schemas: {names:?}"
+        );
+    }
+    assert_eq!(route("zz"), Some("root_sel_nutri_zz"), "schemas: {names:?}");
+    for lang in ["fr", "en", "de"] {
+        assert!(
+            !names.contains(&format!("root_sel_{lang}").as_str()),
+            "{lang} fusionnée; schemas: {names:?}"
+        );
+    }
+}
+
+// Deux formes de langues partagées (fr/en/de : a, b ; it/es/pt : q, r, s) :
+// une table par forme, root_sel_key et root_sel_key_2, au lieu de six tables.
+#[test]
+fn test_keyed_post_pass_merges_each_shape_apart() {
+    let path = common::fixture("keyed_pivot_two_shapes.jsonl");
+    let p1 = pass1::runner::run(&path, &common::pass1_config("root"), None).unwrap();
+    let names: Vec<&str> = p1.schemas.iter().map(|s| s.name.as_str()).collect();
+    let sel = p1.schemas.iter().find(|s| s.name == "root_sel").unwrap();
+    let route = |key: &str| sel.child_routes.get(key).map(String::as_str);
+    for (langs, table) in [
+        (["fr", "en", "de"], "root_sel_key"),
+        (["it", "es", "pt"], "root_sel_key_2"),
+    ] {
+        for lang in langs {
+            assert_eq!(route(lang), Some(table), "{lang}; schemas: {names:?}");
+        }
+    }
+    let path_of = |t: &str| {
+        p1.schemas
+            .iter()
+            .find(|s| s.name == t)
+            .map(|s| s.path.join("."))
+    };
+    assert_eq!(
+        path_of("root_sel_key_2").as_deref(),
+        Some("root.sel.key_2"),
+        "two sub-pivots, two paths"
+    );
+}
+
+// ---------------------------------------------------------------------------
 // ---------------------------------------------------------------------------
 // T3: is_mixed fallback unifié — quand ni le sous-groupe numérique (< threshold)
 // ni le sous-groupe texte (< threshold) n'est suffisant, mais que le groupe

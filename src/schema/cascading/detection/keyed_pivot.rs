@@ -5,6 +5,7 @@
 //! Fonctions :
 //! - fn `run_keyed_pivot_children_wave` — détecte et traite ces orphelins.
 //! - fn `collect_keyed_pivot_work_items` — collecte les items de travail keyed-pivot.
+//! - fn `shape_clusters` — les groupes de même forme à fusionner, un sous-pivot chacun.
 //! - fn `process_keyed_pivot_work_item` — traite un item de travail keyed-pivot.
 //! - fn `resolve_pivot_key_info` — résout la clé/forme, les colonnes et le nom du sous-pivot.
 //! - fn `build_sub_pivot_columns` — construit les colonnes union du sous-pivot.
@@ -17,7 +18,7 @@ use super::super::super::table_schema::{
 };
 use super::super::super::type_tracker::PgType;
 use super::super::super::wide_strategies::{build_union_columns, classify_key_shape};
-use super::super::scoring::{pairwise_jaccard_min, unique_cluster_suffix};
+use super::super::scoring::{greedy_schema_clusters, pairwise_jaccard_min, unique_cluster_suffix};
 use super::{cascade, CoSiblingGroup};
 
 /// Post-pass: merge `Columns` children of `SiblingMerge` parents into a synthetic sub-pivot.
@@ -76,9 +77,10 @@ fn build_sub_pivot_schema(
     schema
 }
 
+/// One sub-pivot under the parent at `parent_idx`, at the path segment `segment` (`key`, `key_2`…).
 fn process_keyed_pivot_work_item(
     schemas: &mut [TableSchema],
-    parent_idx: usize,
+    (parent_idx, segment): (usize, String),
     child_indices: &[usize],
     min_jaccard: f64,
     obj_map: &std::collections::HashMap<String, Vec<usize>>,
@@ -89,9 +91,9 @@ fn process_keyed_pivot_work_item(
     }
     let parent = &schemas[parent_idx];
     let (parent_name, parent_depth) = (parent.name.clone(), parent.depth);
-    let sub_path = [parent.path.as_slice(), &["key".to_string()]].concat();
     let (sibling_schema, cols, pivot_name) =
         resolve_pivot_key_info(schemas, child_indices, &parent_name);
+    let sub_path = [schemas[parent_idx].path.as_slice(), &[segment]].concat();
     let co_sibs = collect_pivot_co_siblings(schemas, child_indices, &pivot_name, obj_map, arr_map);
     let merged_from = super::apply::merged_sources(schemas, child_indices);
     reparent_and_update_routes(schemas, parent_idx, child_indices, &pivot_name);
@@ -125,23 +127,51 @@ pub(super) fn run_keyed_pivot_children_wave(
 
     let mut co_siblings: Vec<CoSiblingGroup> = Vec::new();
 
-    for (parent_idx, child_indices) in work {
-        if let Some((t_schema, co_sibs)) = process_keyed_pivot_work_item(
-            schemas,
-            parent_idx,
-            &child_indices,
-            min_jaccard,
-            &obj_map,
-            &arr_map,
-        ) {
-            // Pushed now: the next parent's `unique_cluster_suffix` must see this name, which two long parents
-            // can both derive once `derived_table_name` drops their first words (#136).
-            schemas.push(t_schema);
-            co_siblings.extend(co_sibs);
+    for (parent_idx, children) in work {
+        let clusters = shape_clusters(schemas, &children, min_jaccard, threshold);
+        for (rank, cluster) in clusters.iter().enumerate() {
+            // The path segment counts the groups of this parent only (`key`, `key_2`); the name may take another
+            // suffix, unique among all tables (#136).
+            let segment = if rank == 0 {
+                "key".to_string()
+            } else {
+                format!("key_{}", rank + 1)
+            };
+            if let Some((t_schema, co_sibs)) = process_keyed_pivot_work_item(
+                schemas,
+                (parent_idx, segment),
+                cluster,
+                min_jaccard,
+                &obj_map,
+                &arr_map,
+            ) {
+                // Pushed now: the next sub-pivot's `unique_cluster_suffix` must see this name, which two long
+                // parents can both derive once `derived_table_name` drops their first words (#136).
+                schemas.push(t_schema);
+                co_siblings.extend(co_sibs);
+            }
         }
     }
 
     co_siblings
+}
+
+/// The groups of `children` to merge, one sub-pivot each: all of them when they look alike, else their groups of
+/// one shape, as wave 0 does (`greedy_schema_clusters`). A child alike to no other keeps its own table and route:
+/// one odd key (`zz` beside `fr`, `en`, `de`) no longer stops the others from merging.
+fn shape_clusters(
+    schemas: &[TableSchema],
+    children: &[usize],
+    min_jaccard: f64,
+    threshold: usize,
+) -> Vec<Vec<usize>> {
+    if pairwise_jaccard_min(schemas, children) >= min_jaccard {
+        return vec![children.to_vec()];
+    }
+    greedy_schema_clusters(schemas, children, min_jaccard, threshold)
+        .into_iter()
+        .filter(|c| pairwise_jaccard_min(schemas, c) >= min_jaccard)
+        .collect()
 }
 
 fn collect_pivot_co_siblings(

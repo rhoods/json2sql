@@ -66,6 +66,8 @@ symbols:
   - run_sibling_wave
   - drain_cascade_waves
   - run_keyed_pivot_children_wave
+  - shape_clusters
+  - greedy_schema_clusters
   - should_skip_parent
   - handle_single_co_sibling
   - cascade_grandchildren_to_next_wave
@@ -233,6 +235,13 @@ Les overrides TOML, appliqués entre les deux temps, passent aussi par `exclude_
   sans changer son chemin. La passe keyed-pivot ajoute chaque sous-pivot dès sa création, pour que
   `unique_cluster_suffix` le voie au parent suivant (`…_key_2`). Avant #136, la seconde table était retirée : sur un
   test, 9 lignes perdues, et 27 lignes écrites dans la table de l'autre parent, dont la FK était refusée.
+- **La passe keyed-pivot fusionne par forme** (#276). Ses candidates sous un parent (tables de la cascade et clés
+  présentes sous une seule sœur) fusionnent toutes quand elles se ressemblent ; sinon `shape_clusters` les répartit
+  en groupes de même forme avec `greedy_schema_clusters`, comme la vague 0, un sous-pivot par groupe (`…_key`,
+  `…_key_2`). Le dernier segment de son chemin compte les groupes de ce parent seulement (« key », « key_2 ») ; son
+  nom peut prendre un autre suffixe, unique parmi toutes les tables (#136). Une table qui ne ressemble à aucune autre garde sa
+  table et sa route : une clé isolée (`zz` à côté de `fr`, `en`, `de`, fixture `keyed_pivot_odd_key`) n'empêche plus
+  la fusion des autres. Avant, c'était tout ou rien.
 - **Les noms synthétiques passent par `derived_table_name`** (#180). `NamingRegistry` limite un nom de table à
   53 octets (`PG_TABLE_MAX_IDENT`), pour que `pk_…`, `fk_…_parent` et `j2s_…_id` tiennent dans les 63 de PostgreSQL.
   Un nom construit en ajoutant un suffixe (`{parent}_key`, `_num_2`, `_cluster_N`, `{table}_unpivot`, table fusionnée
