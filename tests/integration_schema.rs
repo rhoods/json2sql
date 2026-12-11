@@ -587,7 +587,8 @@ fn test_cascade_wave1_child_route_target_survives_keyed_pivot_parent() {
 // Fixture : uploaded.{1,2,3} data-bearing (x, y) + uploaded.4 pure container
 // avec 1 seul enfant (inner → non-significant). Sans fix : Jaccard = 0 car 4
 // est pur → pas de collapse. Avec fix : Jaccard calculé sur data_bearing
-// uniquement → 1.0 → collapse de tous (1, 2, 3, 4).
+// uniquement → 1.0 → collapse de tous (1, 2, 3, 4). `inner`, présent sous le
+// seul sibling 4, garde sa table, routée depuis root_uploaded (#277).
 // ---------------------------------------------------------------------------
 #[test]
 fn test_sibling_pure_diluter_absorbed() {
@@ -625,10 +626,71 @@ fn test_sibling_pure_diluter_absorbed() {
         "y manquant dans root_uploaded; cols: {cols:?}"
     );
 
-    // Tous les enfants (1, 2, 3, 4) doivent être absorbés.
-    assert!(
-        !names.iter().any(|n| n.starts_with("root_uploaded_")),
-        "root_uploaded_N doivent être absorbés; schemas: {names:?}"
+    // Les enfants (1, 2, 3, 4) sont absorbés ; `inner` n'est que sous 4 : sa table reste, routée (#277).
+    assert_eq!(names, ["root", "root_uploaded", "root_uploaded_4_inner"]);
+    assert_eq!(
+        uploaded.child_routes.get("inner").map(String::as_str),
+        Some("root_uploaded_4_inner")
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Post-pass keyed-pivot par forme : les langues partagées (fr, en, de) sous
+// front/nutri/pack fusionnent dans root_sel_key ; `zz`, présent sous nutri
+// seul et d'une autre forme (q, r), garde sa table au lieu d'empêcher la
+// fusion des autres.
+// ---------------------------------------------------------------------------
+#[test]
+fn test_keyed_post_pass_leaves_an_odd_key_apart() {
+    let path = common::fixture("keyed_pivot_odd_key.jsonl");
+    let p1 = pass1::runner::run(&path, &common::pass1_config("root"), None).unwrap();
+    let names: Vec<&str> = p1.schemas.iter().map(|s| s.name.as_str()).collect();
+
+    let sel = p1.schemas.iter().find(|s| s.name == "root_sel").unwrap();
+    let route = |key: &str| sel.child_routes.get(key).map(String::as_str);
+    for lang in ["fr", "en", "de"] {
+        assert_eq!(
+            route(lang),
+            Some("root_sel_key"),
+            "{lang}; schemas: {names:?}"
+        );
+    }
+    assert_eq!(route("zz"), Some("root_sel_nutri_zz"), "schemas: {names:?}");
+    for lang in ["fr", "en", "de"] {
+        assert!(
+            !names.contains(&format!("root_sel_{lang}").as_str()),
+            "{lang} fusionnée; schemas: {names:?}"
+        );
+    }
+}
+
+// Deux formes de langues partagées (fr/en/de : a, b ; it/es/pt : q, r, s) :
+// une table par forme, root_sel_key et root_sel_key_2, au lieu de six tables.
+#[test]
+fn test_keyed_post_pass_merges_each_shape_apart() {
+    let path = common::fixture("keyed_pivot_two_shapes.jsonl");
+    let p1 = pass1::runner::run(&path, &common::pass1_config("root"), None).unwrap();
+    let names: Vec<&str> = p1.schemas.iter().map(|s| s.name.as_str()).collect();
+    let sel = p1.schemas.iter().find(|s| s.name == "root_sel").unwrap();
+    let route = |key: &str| sel.child_routes.get(key).map(String::as_str);
+    for (langs, table) in [
+        (["fr", "en", "de"], "root_sel_key"),
+        (["it", "es", "pt"], "root_sel_key_2"),
+    ] {
+        for lang in langs {
+            assert_eq!(route(lang), Some(table), "{lang}; schemas: {names:?}");
+        }
+    }
+    let path_of = |t: &str| {
+        p1.schemas
+            .iter()
+            .find(|s| s.name == t)
+            .map(|s| s.path.join("."))
+    };
+    assert_eq!(
+        path_of("root_sel_key_2").as_deref(),
+        Some("root.sel.key_2"),
+        "two sub-pivots, two paths"
     );
 }
 
