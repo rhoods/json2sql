@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "enabledPlugins": {
+    "methode@rhoods-outils": true
+  },
+  "permissions": {
+    "allow": [
+      "Bash(make check)",
+      "Bash(make fmt-check)",
+      "Bash(make lint)",
+      "Bash(make test)",
+      "Bash(TEST_DATABASE_URL=* cargo test *)",
+      "Bash(cargo run *)",
+      "Bash(./target/debug/json2sql *)",
+      "Bash(./target/release/json2sql *)",
+      "Bash(scripts/corpus.sh *)",
+      "Bash(pg_isready *)"
+    ]
+  },
+  "env": {
+    "CARGO_TERM_COLOR": "always"
+  }
+}
