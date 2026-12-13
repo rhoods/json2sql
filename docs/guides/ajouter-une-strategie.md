@@ -272,6 +272,8 @@ Le compilateur ne voit pas le reste :
 - [ ] Le contrôle de conservation (`tests/conservation.rs`, #270) : chaque valeur des fixtures doit finir en base ou
   dans une anomalie. Une colonne que la stratégie remplit avec une clé JSON (comme la colonne de clé d'une fusion sibling) se déclare dans
   `key_columns` de `tests/common/conservation.rs`, sinon ses clés comptent comme des valeurs en trop.
+  Chaque fixture y passe aussi avec 4 workers et 4 connexions, et avec son `.toml` du même nom s'il en a un : une
+  fixture qui teste un réglage TOML de la stratégie est donc contrôlée avec ce réglage.
 
 ## 5. Vérifier
 

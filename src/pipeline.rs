@@ -612,7 +612,9 @@ fn warn_overflow(warnings: &[OverflowWarning]) {
             w.table_name, w.original_column_count
         );
     }
-    eprintln!("  Their child tables are preserved and will still receive data.");
+    eprintln!(
+        "  Their sub-objects stay inside the JSONB column: no child table is created for them."
+    );
 }
 
 fn warn_skip_cascade(warnings: &[SkipCascadeWarning]) {

@@ -1,0 +1,3 @@
+# meta en JSONB alors qu il a une table enfant (sub) : #270, valeurs écrites deux fois ?
+[doc_meta]
+strategy = "jsonb"
