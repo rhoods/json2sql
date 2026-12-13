@@ -1,8 +1,10 @@
 /target
-/.claude
+# Claude Code : .claude/settings.json et CLAUDE.md sont versionnés, le reste reste local
+/.claude/*
+!/.claude/settings.json
 /_bmad
 /_bmad-output
 schema_off.json
 /.mcp.json
-/.mcp.json
 /_brain
+/_mcp-access.log
